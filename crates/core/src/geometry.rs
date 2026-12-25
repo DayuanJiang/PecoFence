@@ -74,6 +74,22 @@ pub fn monitor_model(id: &str) -> Option<&str> {
         .filter(|m| !m.is_empty())
 }
 
+/// A connected screen as Windows names it now: GDI name, monitor rectangle (left, top, right,
+/// bottom) and DPI.
+pub type Screen = (String, (i32, i32, i32, i32), u32);
+
+/// Whether `known`, the monitors the fences are laid out for, are the screens connected
+/// `now`: the same GDI names at the same places, resolutions and scales. A work area alone may
+/// differ (the taskbar). False from a display change until the fences are placed for it.
+pub fn same_screens(known: &[WorkArea], now: &[Screen]) -> bool {
+    known.len() == now.len()
+        && known.iter().all(|k| {
+            let rect = (k.mon_left, k.mon_top, k.mon_right, k.mon_bottom);
+            let same = |(name, r, dpi): &Screen| *name == k.gdi_name && *r == rect && *dpi == k.dpi;
+            now.iter().any(same)
+        })
+}
+
 /// A window rectangle in physical (virtual-screen) pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PxRect {
@@ -95,32 +111,23 @@ impl PxRect {
     }
 }
 
-/// Horizontal side of `work_w` that a span `[x, x + w]` is closest to, matching [`pick_anchor`].
-fn pick_horizontal_side(x: f32, w: f32, work_w: f32, edge: f32) -> HorizontalAnchor {
-    let left = x;
-    let right = work_w - (x + w);
-    let hcenter = (x + w / 2.0 - work_w / 2.0).abs();
-    if hcenter < left.min(right) * 0.5 && left.min(right) > edge {
-        HorizontalAnchor::Center
-    } else if left <= right {
-        HorizontalAnchor::Left
-    } else {
-        HorizontalAnchor::Right
-    }
-}
-
 /// Picks the anchor by which edges the fence is closest to. A fence that reaches to within
 /// `EDGE_GAP_MAX_DIP` of both ends of an axis (a column as tall as the screen, a fence cut to
 /// fit) hangs from its nearer edge, the left or top one when they are equal: held by the
 /// middle it would float in the middle of a longer work area.
 fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f32) -> Anchor {
+    let left = x;
+    let right = work_w - (x + w);
     let top = y;
     let bottom = work_h - (y + h);
+    let hcenter = (x + w / 2.0 - work_w / 2.0).abs();
     let vcenter = (y + h / 2.0 - work_h / 2.0).abs();
-    let h_side = match pick_horizontal_side(x, w, work_w, edge) {
-        HorizontalAnchor::Center => 0,
-        HorizontalAnchor::Left => 1,
-        HorizontalAnchor::Right => 2,
+    let h_side = if hcenter < left.min(right) * 0.5 && left.min(right) > edge {
+        0 // centre
+    } else if left <= right {
+        1
+    } else {
+        2
     };
     let v_side = if vcenter < top.min(bottom) * 0.5 && top.min(bottom) > edge {
         0
@@ -142,12 +149,9 @@ fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f
     }
 }
 
-/// Horizontal anchor of a physical rectangle on `work`, using the same rule as [`normalize`].
+/// The side edge a rolled-up row as wide as its title keeps at `rect` ([`Anchor::horizontal`]).
 pub fn horizontal_anchor(rect: PxRect, work: &WorkArea) -> HorizontalAnchor {
-    let s = work.scale();
-    let x = (rect.left - work.left) as f32 / s;
-    let w = (rect.width() as f32 / s).clamp(MIN_W_DIP, MAX_DIP);
-    pick_horizontal_side(x, w, work.width_dip(), edge_gap_max())
+    normalize(rect, work).anchor.horizontal()
 }
 
 /// Converts a physical rectangle on `work` into monitor-relative DIPs.
@@ -402,6 +406,44 @@ mod tests {
             mon_right: w,
             mon_bottom: h,
         }
+    }
+
+    /// GitHub #340: a remote tool takes a 2560 x 1440 screen at 125 % to 1920 x 1080 at 100 %.
+    /// Until the fences are placed for it, the monitors the layout knows are not the screens
+    /// there are; a taskbar that hides itself leaves them the same.
+    #[test]
+    fn the_known_monitors_are_the_screens_until_a_mode_changes() {
+        const NAME: &str = r"\\.\DISPLAY1";
+        let mut local = work(120, 2560, 1390);
+        local.gdi_name = NAME.into();
+        local.mon_bottom = 1440;
+        let screen = |w: i32, h: i32, dpi: u32| (NAME.to_string(), (0, 0, w, h), dpi);
+        assert!(same_screens(
+            std::slice::from_ref(&local),
+            &[screen(2560, 1440, 120)]
+        ));
+        let mut taskbar_hidden = local.clone();
+        taskbar_hidden.bottom = 1440;
+        assert!(same_screens(&[taskbar_hidden], &[screen(2560, 1440, 120)]));
+        // Another resolution and scale, the scale alone, the resolution alone.
+        for now in [
+            screen(1920, 1080, 96),
+            screen(2560, 1440, 96),
+            screen(1920, 1080, 120),
+        ] {
+            assert!(!same_screens(std::slice::from_ref(&local), &[now]));
+        }
+        // A second screen came, the screen has another name, no screen at all.
+        let second = (r"\\.\DISPLAY2".to_string(), (2560, 0, 4480, 1080), 96);
+        assert!(!same_screens(
+            std::slice::from_ref(&local),
+            &[screen(2560, 1440, 120), second.clone()]
+        ));
+        assert!(!same_screens(
+            std::slice::from_ref(&local),
+            &[(second.0, (0, 0, 2560, 1440), 120)]
+        ));
+        assert!(!same_screens(&[local], &[]));
     }
 
     #[test]
@@ -769,26 +811,23 @@ mod tests {
         };
         assert_eq!(horizontal_anchor(left_compact, &wa), HorizontalAnchor::Left);
 
-        // Center-anchored.
+        // In the middle: the left edge, open and as a row.
         let center_rect = PxRect {
             left: 1420,
             top: 12,
             right: 2420,
             bottom: 524,
         };
-        assert_eq!(
-            horizontal_anchor(center_rect, &wa),
-            HorizontalAnchor::Center
-        );
+        assert_eq!(horizontal_anchor(center_rect, &wa), HorizontalAnchor::Left);
         let center_compact = PxRect {
-            left: 1420 + (1000 - 282) / 2,
+            left: 1420,
             top: 12,
-            right: 1420 + (1000 - 282) / 2 + 282,
+            right: 1420 + 282,
             bottom: 66,
         };
         assert_eq!(
             horizontal_anchor(center_compact, &wa),
-            HorizontalAnchor::Center
+            HorizontalAnchor::Left
         );
     }
 }

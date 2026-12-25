@@ -1,9 +1,11 @@
 # Owner round 2026-11-12, package glass-looks: three looks found on a PC with a GPU.
 # Parts (run.sh --var Part=...):
-#   R  a name box takes the colour of the text it replaces and a field that fits it: an item's
-#      box and the fence's title box, both colour modes over a light and a dark wallpaper, both
-#      styles, 文字颜色 白色 / 黑色. In dark mode over a light wallpaper the names are dark on a
-#      light plate and the box was a dark block. The note editor is only read and logged.
+#   R  a name box goes with the colour mode, light with dark text or dark with light text: an
+#      item's box and the fence's title box, both modes over a light and a dark wallpaper, both
+#      styles, 文字颜色 白色 / 黑色. The text keeps the colour of the name where that reads on the
+#      field. (0.4.0 to 0.5.6: the field went with the colour of the name. The names in Liquid
+#      Glass are white in light mode too since, and the box was a black block there.) The note
+#      editor is only read and logged.
 #   H  Liquid Glass with dark text (a bright plate): the hover fill shows, and a selected item
 #      still looks different from a hovered one. Its white fill showed nothing on a bright plate.
 #   S  the expanded scrollbar ends before the fence's rounded corner (Liquid Glass: 16 DIPs;
@@ -24,16 +26,17 @@ public static class GLook {
   static int Lum(int c) { return (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000; }
   static string Rgb(int c) { return ((c >> 16) & 255) + "," + ((c >> 8) & 255) + "," + (c & 255); }
   // A crop of text on a plate: the plate is the pixel of median brightness, the text the pixel
-  // farthest from it. "plate rgb|text rgb|plate brightness|text brightness".
-  public static string Text(Bitmap b) {
+  // farthest from it; for text known to be white or black (side 1 or -1) the one farthest on that
+  // side, because its edge can be farther on the other. "plate rgb|text rgb|plate brightness|text brightness".
+  public static string Text(Bitmap b, int side) {
     var px = Px(b); var lum = new int[px.Length];
     for (int i = 0; i < px.Length; i++) lum[i] = Lum(px[i]);
     var sorted = (int[])lum.Clone(); Array.Sort(sorted);
     int med = sorted[sorted.Length / 2], plate = 0, ink = 0, near = 999, far = -1;
     for (int i = 0; i < px.Length; i++) {
-      int diff = Math.Abs(lum[i] - med);
+      int diff = Math.Abs(lum[i] - med), to = side == 0 ? diff : side * (lum[i] - med);
       if (diff < near) { near = diff; plate = i; }
-      if (diff > far) { far = diff; ink = i; }
+      if (to > far) { far = to; ink = i; }
     }
     return Rgb(px[plate]) + "|" + Rgb(px[ink]) + "|" + lum[plate] + "|" + lum[ink];
   }
@@ -70,9 +73,9 @@ function GlWallpaper($name) {
   # PecoFence looks at the wallpaper every 5 seconds.
   Start-Sleep -Seconds 8
 }
-function GlRead($kind, $x, $y, $w, $h) {
+function GlRead($kind, $x, $y, $w, $h, $side = 0) {
   $b = [Px]::Grab([int]$x, [int]$y, [int]$w, [int]$h)
-  $r = if ($kind -eq 'box') { [GLook]::Box($b) } else { [GLook]::Text($b) }
+  $r = if ($kind -eq 'box') { [GLook]::Box($b) } else { [GLook]::Text($b, $side) }
   $b.Dispose()
   $p = $r -split '\|'
   return [pscustomobject]@{ Back = $p[0]; Ink = $p[1]; BackLum = [int]$p[2]; InkLum = [int]$p[3]; DarkText = ([int]$p[3] -lt [int]$p[2]); Text = "text $($p[1]) on $($p[0])" }
@@ -136,8 +139,10 @@ if ($Part -match 'R') {
     $w = GlWin '文档'; $c = CellPt '文档' 1
     # Nothing selected: a click on the fence's empty lower part.
     [G]::Click(($w.x + $w.w - 40), ($w.y + $w.h - 30)); GlPark
-    $name = GlRead 'text' ($c[0] - 36) ($c[1] + 28) 72 30
-    $title = GlRead 'text' ($w.x + 12) ($w.y + 8) 120 22
+    # (Liquid Glass writes white names on every wallpaper.)
+    $known = @{ white = 1; black = -1 }[$label]; if ($style -eq 'liquidGlass' -and $label -eq 'auto') { $known = 1 }
+    $name = GlRead 'text' ($c[0] - 36) ($c[1] + 28) 72 30 ([int]$known)
+    $title = GlRead 'text' ($w.x + 12) ($w.y + 8) 120 22 ([int]$known)
     "$tag/name`t$($name.Text)" | Add-Content "$PfShots\boxes.tsv" -Encoding UTF8
     "$tag/title`t$($title.Text)" | Add-Content "$PfShots\boxes.tsv" -Encoding UTF8
     # The item's box (F2 on the selected item).
@@ -145,22 +150,21 @@ if ($Part -match 'R') {
     [G]::Press(0x71)
     $q = GlOpenBox "$tag/item box" 3 6
     Crop "R-$tag-item" $w.x $w.y $w.w $w.h | Out-Null
-    $side = if ($name.DarkText) { 'dark' } else { 'light' }
-    Check "the item's name box has $side text, like the name it covers" ($q -and $q.DarkText -eq $name.DarkText) "name: $($name.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
+    $dark = $mode -eq 'light'; $side = if ($dark) { 'dark' } else { 'light' }
+    Check "the item's name box has $side text in $mode mode" ($q -and $q.DarkText -eq $dark) "name: $($name.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
     # The same colour as the name: a text colour with some transparency (Fluent's dark text) is
     # blended over the box's field there and over the plate here, hence the 32 levels of room.
-    Check "the item's name box has the name's own text colour" ($q -and (GlApart $q.Ink $name.Ink) -le 32) "name text $($name.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })"
-    Check "the item's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $name.DarkText) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
+    if ($name.DarkText -eq $dark) { Check "the item's name box has the name's own text colour" ($q -and (GlApart $q.Ink $name.Ink) -le 32) "name text $($name.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })" }
+    Check "the item's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $dark) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
     [G]::Press(0x1B); Start-Sleep -Milliseconds 500
     # The title's box (the fence menu's 重命名).
     [G]::RClick([int]($w.x + $w.w / 2), ($w.y + 14)); Start-Sleep -Milliseconds 700
     MenuPick '^重命名' (MenuWin 5) | Out-Null
     $q = GlOpenBox "$tag/title box" 2 2
     Crop "R-$tag-title" $w.x $w.y $w.w $w.h | Out-Null
-    $side = if ($title.DarkText) { 'dark' } else { 'light' }
-    Check "the title's name box has $side text, like the title it covers" ($q -and $q.DarkText -eq $title.DarkText) "title: $($title.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
-    Check "the title's name box has the title's own text colour" ($q -and (GlApart $q.Ink $title.Ink) -le 32) "title text $($title.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })"
-    Check "the title's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $title.DarkText) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
+    Check "the title's name box has $side text in $mode mode" ($q -and $q.DarkText -eq $dark) "title: $($title.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
+    if ($title.DarkText -eq $dark) { Check "the title's name box has the title's own text colour" ($q -and (GlApart $q.Ink $title.Ink) -le 32) "title text $($title.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })" }
+    Check "the title's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $dark) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
     [G]::Press(0x1B); Start-Sleep -Milliseconds 500
     if ($Note) {
       # The note editor: read only (its look belongs to another change).
@@ -254,6 +258,8 @@ if ($Part -match 'S') {
     trap { PfTrap $_; continue }
     Case "scrollbar end: $style style"
     Pf settings set themeStyle $style | Out-Null
+    # The style's own corners, 16 px in Liquid Glass (every fence has 8 px without a choice).
+    Pf settings set fenceCorners followTheme | Out-Null
     # Dark mode over a light wallpaper: the bar's dark track shows clearly on the light plate.
     Pf settings set theme dark | Out-Null
     GlWallpaper 'light'

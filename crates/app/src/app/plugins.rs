@@ -107,6 +107,8 @@ pub(super) struct Plugins {
     local_request: Option<uuid::Uuid>,
     restoring: HashMap<String, uuid::Uuid>,
     local_preview: Option<(local_plugin::Prepared, Option<String>)>,
+    /// The watched folders of the local light plugins, by plugin (`sync_local_watches`).
+    watches: HashMap<String, (PathBuf, pecofence_platform::watcher::DirWatcher)>,
     /// Plugins updated a moment ago: the version they came from, when, and the errors of the
     /// new version that escaped a handler since.
     trial: HashMap<String, (String, Instant, u32)>,
@@ -127,8 +129,13 @@ pub(super) struct Plugins {
 }
 
 enum Done {
-    Local(uuid::Uuid, Result<Box<local_plugin::Prepared>, String>),
+    Local(
+        uuid::Uuid,
+        Result<Box<local_plugin::Prepared>, local_plugin::Refused>,
+    ),
     Restored(LocalRestore, Option<Box<Manifest>>),
+    /// A local light plugin's main.js or plugin.json was saved: its folder as read again.
+    Changed(String, Result<Box<Manifest>, local_plugin::Refused>),
     /// The index, and its bytes to keep; Err(true, why) when it came but was not taken (its
     /// signature, an older one), Err(false, why) when no address answered with it.
     Index(Result<(Index, Vec<u8>), (bool, String)>),
@@ -170,8 +177,19 @@ fn clear_unconfirmed_folders(
 
 impl LocalRestore {
     fn verify(&self) -> Option<Box<Manifest>> {
-        let m = local_plugin::from_dir(&self.path).ok()?;
-        (m.id == self.id && list::shown_key(&m) == self.key).then(|| Box::new(m))
+        let m = match local_plugin::from_dir(&self.path) {
+            Ok(m) => m,
+            Err((reason, _)) => {
+                tracing::info!(reason, "plugins: a local plugin's folder no longer loads");
+                return None;
+            }
+        };
+        let same = m.id == self.id && list::shown_key(&m) == self.key;
+        if !same {
+            let reason = "its plugin.json is not the approved one any more";
+            tracing::info!(reason, "plugins: a local plugin's folder no longer loads");
+        }
+        same.then(|| Box::new(m))
     }
 }
 
@@ -517,7 +535,7 @@ fn read_installed(root: &Path, id: &str) -> Option<Installed> {
     let vdir = dir.join(&version);
     let manifest = list::parse_manifest(&std::fs::read(vdir.join("plugin.json")).ok()?).ok();
     let manifest = manifest.filter(|m| m.id == id && m.version == version)?;
-    let running = env!("CARGO_PKG_VERSION");
+    let running = list::running_version();
     let newer = list::needs_newer_app(&manifest, running);
     if newer {
         tracing::warn!(
@@ -571,16 +589,22 @@ impl Plugins {
         &self,
         manifest: &Manifest,
         registered: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, local_plugin::Refused> {
         let id = manifest.id.as_str();
         if self.busy.contains_key(id) {
-            return Err(format!("{id}: another install is in progress"));
+            return Err((
+                "another install of this id is under way",
+                i18n::format("{0}：另一次安装正在进行。", &[id.to_string()]),
+            ));
         }
         if let Some(mine) = self.installed.get(id) {
             if !mine.local_source {
-                return Err(i18n::format(
-                    "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
-                    &[id.to_string()],
+                return Err((
+                    "a store plugin of this id is installed",
+                    i18n::format(
+                        "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
+                        &[id.to_string()],
+                    ),
                 ));
             }
             return Ok(Some(mine.manifest.version.clone()));
@@ -592,9 +616,12 @@ impl Plugins {
             || self.index.as_ref().is_some_and(|i| i.get(id).is_some())
             || self.root.join(id).exists()
         {
-            return Err(i18n::format(
-                "“{0}”这个 id 已经被插件商店里的插件占用，请给本地插件换一个 id。",
-                &[id.to_string()],
+            return Err((
+                "the id belongs to a plugin of the store",
+                i18n::format(
+                    "“{0}”这个 id 已经被插件商店里的插件占用，请给本地插件换一个 id。",
+                    &[id.to_string()],
+                ),
             ));
         }
         Ok(None)
@@ -641,6 +668,12 @@ impl Plugins {
             "plugins: read"
         );
         p
+    }
+
+    /// The log file of local plugin `id`, for its author (`light_host::dev_log`).
+    pub(super) fn local_log(&self, id: &str) -> PathBuf {
+        let logs = self.root.with_file_name("local-plugin-logs");
+        logs.join(format!("{id}.log"))
     }
 
     fn approval(&self, id: &str) -> PathBuf {
@@ -725,7 +758,7 @@ impl Plugins {
                 disabled: None,
                 failed: None,
                 // One that needs a newer PecoFence is refused before it is registered
-                // (`local_plugin::web_manifest`).
+                // (`local_plugin::local_manifest`).
                 newer: false,
             },
         );
@@ -778,17 +811,14 @@ impl App {
         for id in local {
             for fence in self.plugin_fences(&id) {
                 self.stop_script(fence);
-                let host = self.state.host_of(fence);
-                if let Some(w) = self
-                    .fences
-                    .get(&host)
-                    .filter(|w| w.web().is_some_and(|p| p.fence == fence))
-                {
-                    w.set_web(None);
+                // Its page, shown or kept for its hidden tab.
+                if let Some(w) = self.window_for(fence) {
+                    w.drop_web(fence);
                 }
             }
             self.plugins.reload(&id);
         }
+        self.sync_local_watches();
     }
 
     pub(super) fn restore_plugin_inventory(&mut self) {
@@ -907,6 +937,16 @@ impl App {
             }) => Some(i18n::format("已下架：{0}", std::slice::from_ref(why))),
             Some(p) if p.newer => Some(i18n::text("需要更新 PecoFence").to_string()),
             Some(p) if p.ready => None,
+            // A local plugin that is listed and does not run (checked at the start, or after
+            // a saved plugin.json): why, and where it is loaded again.
+            None if self.state.config.plugins.local.contains_key(id)
+                && !self.plugins.restoring.contains_key(id) =>
+            {
+                let text = i18n::text(
+                    "这个本地插件没有运行：文件夹不在了，或者 plugin.json 要的权限变了。请在 设置 › 小工具 里用“加载本地插件…”再加载一次。",
+                );
+                Some(text.to_string())
+            }
             _ => Some(
                 i18n::text("这个插件还没有安装。右键这个栅栏，选“插件详情”去安装。").to_string(),
             ),
@@ -1069,11 +1109,17 @@ impl App {
                     if runs {
                         self.drop_plain_secrets();
                         self.sync_plugin_keys();
+                        self.sync_local_watches();
+                        // A light plugin's fence starts its main.js now (the start of every
+                        // script came before the folder was checked); a web plugin's page
+                        // starts with its view.
                         for fence in self.plugin_fences(&id) {
+                            self.start_script(fence);
                             self.push_tool_view(self.state.host_of(fence));
                         }
                     }
                 }
+                Done::Changed(id, read) => self.local_changed(&id, read.map(|m| *m)),
                 Done::Downloaded(id, n, by_user, result) => {
                     self.plugin_downloaded(&id, n, by_user, result);
                     self.migrate_tools(false);
@@ -1115,7 +1161,7 @@ impl App {
 
     /// Takes down what the index marks disabled and updates what may update by itself.
     fn apply_plugin_index(&mut self) {
-        let app = env!("CARGO_PKG_VERSION");
+        let app = list::running_version();
         // A first install under way of a plugin taken down now: its result will be dropped.
         let index = self.plugins.index.as_ref();
         let down: Vec<String> = (self.plugins.busy.keys())
@@ -1192,7 +1238,7 @@ impl App {
             return;
         }
         let mine = self.plugin(id);
-        let app = env!("CARGO_PKG_VERSION");
+        let app = list::running_version();
         // Not asked for by the user, an installed plugin changes only as an automatic update
         // does, or comes again as it was (its code gone, the same version as it was OK'd).
         let unasked = |p: &Installed| {
@@ -1523,12 +1569,47 @@ impl App {
         }
     }
 
-    /// A fence of plugin `id` titled after it, placed near (`x`, `y`).
+    /// A fence of plugin `id` titled after it, placed near (`x`, `y`). It is made 280 by
+    /// 240 DIPs, before its plugin has shown anything; once its first rows are drawn it
+    /// becomes as tall as they are and 16 DIPs more ([`Self::fit_first_rows`]).
     fn plugin_fence_at(&mut self, id: &str, x: i32, y: i32) -> Option<FenceId> {
         let rect = self.place_new_tool(280.0, 240.0, x, y);
         let title = self.plugin_name(id);
         let tool = super::tools::NewTool::Script(format!("plugin:{id}"));
-        self.create_tool_fence(tool, Some(&title), Some(rect), x, y)
+        let made = self.create_tool_fence(tool, Some(&title), Some(rect), x, y);
+        if let Some(w) = made.and_then(|fence| self.fences.get(&fence)) {
+            w.fit_first_rows();
+        }
+        made
+    }
+
+    /// A new plugin fence drew its first rows (`FirstRowsDrawn`): it takes the height they
+    /// need, `height` px, at most down to its work area's bottom. Not when it was rolled up
+    /// meanwhile. (Also a fence that is too short for a message of PecoFence's own.) `fence`
+    /// is the fence its window shows. A window with several tabs has one size for all of
+    /// them and keeps it: a plugin's wish for a height counts only in a window of its own.
+    pub(super) fn fit_first_rows(&mut self, fence: FenceId, height: i32) {
+        let tabs = self.state.tabs_of(self.state.host_of(fence)).len();
+        if tabs > 1 {
+            tracing::info!(%fence, tabs, height, "plugins: a fence's first rows ask for a height, its window has other tabs and keeps its height");
+            return;
+        }
+        let Some(w) = self.fences.get(&fence) else {
+            return;
+        };
+        let r = w.rect();
+        let work = (self.state.work_areas.iter())
+            .find(|a| r.left >= a.left && r.left < a.right && r.top >= a.top && r.top < a.bottom);
+        let to_h = work.map_or(height, |a| height.min(a.bottom - r.top));
+        let from_h = r.bottom - r.top;
+        let rolled = w.is_rolled();
+        tracing::info!(%fence, from_h, to_h, rolled, "plugins: a new fence takes the height of its first rows");
+        if rolled || to_h == from_h || to_h <= 0 {
+            return;
+        }
+        let rect = w.apply_height(to_h, !self.fits_at_once);
+        self.record_bounds(fence, rect, false, to_h, "first rows");
+        self.schedule_save();
     }
 
     /// 升级为插件 (`migrate.rs`): installs plugins `ids` without a fence or a notice, from the
@@ -1642,6 +1723,8 @@ impl App {
         }
         crate::web_plugin::delete_profile(id);
         self.forget_light(id);
+        let _ = std::fs::remove_file(self.plugins.local_log(id));
+        self.sync_local_watches();
         let mut dirs = vec![self.plugins_data().join(id)];
         if !local {
             dirs.push(self.plugins.root.join(id));
@@ -1823,19 +1906,21 @@ impl App {
                 });
             }
             Ok(None) => tracing::info!("plugins: local source not picked"),
-            Err(e) => self.local_error(&e.to_string()),
+            Err(e) => self.local_error(("the folder dialog failed", e.to_string())),
         }
     }
 
-    fn local_error(&self, why: &str) {
-        tracing::info!(why, "plugins: local plugin not loaded");
-        self.settings_error(&i18n::format("无法加载本地插件：{0}", &[why.to_string()]));
+    /// A folder is not loaded as a local plugin: `reason` goes to the log (a fixed sentence,
+    /// which the shareable log keeps), the text to Settings.
+    fn local_error(&self, (reason, why): local_plugin::Refused) {
+        tracing::info!(reason, why, "plugins: local plugin not loaded");
+        self.settings_error(&i18n::format("无法加载本地插件：{0}", &[why]));
     }
 
     fn preview_local(
         &mut self,
         request: uuid::Uuid,
-        result: Result<Box<local_plugin::Prepared>, String>,
+        result: Result<Box<local_plugin::Prepared>, local_plugin::Refused>,
     ) {
         if self.plugins.local_request != Some(request) {
             return;
@@ -1843,7 +1928,7 @@ impl App {
         let Some(host) = &self.settings else { return };
         let preview = match result {
             Ok(p) => *p,
-            Err(why) => return self.local_error(&why),
+            Err(why) => return self.local_error(why),
         };
         let before = match self.plugins.local_before(
             &preview.manifest,
@@ -1854,7 +1939,7 @@ impl App {
                 .contains_key(&preview.manifest.id),
         ) {
             Ok(before) => before,
-            Err(why) => return self.local_error(&why),
+            Err(why) => return self.local_error(why),
         };
         let mut p = manifest_details(&preview.manifest);
         p["token"] = serde_json::json!(request);
@@ -1903,8 +1988,13 @@ impl App {
                 .local
                 .contains_key(&preview.manifest.id),
         ) {
-            Err(why) => return self.local_error(&why),
-            Ok(now) if now != expected => return self.local_error("Installed version changed"),
+            Err(why) => return self.local_error(why),
+            Ok(now) if now != expected => {
+                return self.local_error((
+                    "the installed version changed since the question",
+                    i18n::text("已安装的版本在确认之后变了，请重新加载。").into(),
+                ));
+            }
             Ok(_) => {}
         }
         let id = &preview.manifest.id;
@@ -1918,6 +2008,7 @@ impl App {
             "plugins-data",
             "plugins-host",
             "local-plugin-approvals",
+            "local-plugin-logs",
         ];
         let target_real = crate::state::canonical_path(target.clone());
         if reserved.iter().any(|n| {
@@ -1925,8 +2016,10 @@ impl App {
                 self.plugins.root.with_file_name(n),
             ))
         }) {
-            return self
-                .local_error("Choose a folder outside PecoFence's managed plugin directories");
+            return self.local_error((
+                "the folder is inside PecoFence's own plugin folders",
+                i18n::text("请选 PecoFence 自己的插件文件夹之外的文件夹。").into(),
+            ));
         }
         let reg = LocalRegistration { path: target };
         let previously_writable = self
@@ -1936,7 +2029,7 @@ impl App {
         if writes && !previously_writable && !folders_saved {
             // Nothing changes when its plugin.json is no longer the one the question showed.
             if let Err(e) = preview.load(|| Ok(())) {
-                return self.local_error(&e);
+                return self.local_error(e);
             }
             if clear_unconfirmed_folders(&mut self.state.config, id, previously_writable, writes) {
                 self.state.mark_dirty();
@@ -1951,7 +2044,10 @@ impl App {
                     if written {
                         app.load_local(preview, expected, true);
                     } else {
-                        app.local_error("Could not save folder permissions");
+                        app.local_error((
+                            "the configuration could not be saved",
+                            i18n::text("文件夹的访问权限没能保存，请再试一次。").into(),
+                        ));
                     }
                 },
             );
@@ -1959,7 +2055,7 @@ impl App {
         }
         let dir = match preview.load(|| self.plugins.record_approval(&reg, &preview.manifest)) {
             Ok(dir) => dir,
-            Err(e) => return self.local_error(&e),
+            Err(e) => return self.local_error(e),
         };
         let id = id.clone();
         let fences = self.plugin_fences(&id);
@@ -1979,7 +2075,145 @@ impl App {
         for &fence in &fences {
             self.push_tool_view(self.state.host_of(fence));
         }
+        self.sync_local_watches();
         tracing::info!(id, fences = fences.len(), "plugins: local plugin loaded");
+    }
+
+    /// The folder of every local light plugin is watched, and no other: a saved main.js or
+    /// plugin.json starts the plugin again (`local_changed`), as a develop mode does. An
+    /// editor saves in several steps, so the folder is read 0.3 s after the last of them, on
+    /// a thread of its own. Called whenever the local plugins that run may have changed.
+    pub(super) fn sync_local_watches(&mut self) {
+        use pecofence_platform::watcher::{DirWatcher, FsEvent};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let local = (self.plugins.installed.iter())
+            .filter(|(_, p)| p.local_source && p.manifest.layer == "light");
+        let want: Vec<(String, PathBuf)> =
+            local.map(|(id, p)| (id.clone(), p.dir.clone())).collect();
+        let stays = |id: &String, dir: &PathBuf| want.iter().any(|(i, d)| i == id && d == dir);
+        self.plugins.watches.retain(|id, (dir, _)| stays(id, dir));
+        for (id, dir) in want {
+            if self.plugins.watches.contains_key(&id) {
+                continue;
+            }
+            let (done, control) = (self.plugins.done.clone(), self.control.hwnd().0 as isize);
+            let (last, of, at) = (Arc::new(AtomicU64::new(0)), id.clone(), dir.clone());
+            let watch = DirWatcher::start(&dir, move |events| {
+                let ours = |p: &PathBuf| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+                    matches!(name.as_deref(), Some("main.js" | "plugin.json"))
+                };
+                let saved = events.iter().any(|e| match e {
+                    FsEvent::Overflow => true,
+                    FsEvent::Added(p) | FsEvent::Removed(p) | FsEvent::Modified(p) => ours(p),
+                    FsEvent::RenamedOld(p) | FsEvent::RenamedNew(p) => ours(p),
+                });
+                if !saved {
+                    return;
+                }
+                let mine = last.fetch_add(1, Ordering::SeqCst) + 1;
+                let (last, done, id, dir) = (last.clone(), done.clone(), of.clone(), at.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    if last.load(Ordering::SeqCst) != mine {
+                        return;
+                    }
+                    let read = local_plugin::from_dir(&dir).map(Box::new);
+                    if let Ok(mut d) = done.lock() {
+                        d.push(Done::Changed(id, read));
+                    }
+                    let control = HWND(control as *mut core::ffi::c_void);
+                    window::post_message(control, super::WM_APP_COMMAND, 0, 0);
+                });
+            });
+            match watch {
+                Ok(watch) => drop(self.plugins.watches.insert(id, (dir, watch))),
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "plugins: a local plugin's folder is not watched")
+                }
+            }
+        }
+    }
+
+    /// The folder of local light plugin `id` was saved and read again (`read`). main.js alone:
+    /// its fences start again. A plugin.json that asks for no more (another version, name,
+    /// settings): taken at once with its approval, as a store update that asks for no more.
+    /// One that asks for more, or names another author or layer: the plugin stops until 加载本地插件…
+    /// has asked again, as at the start of PecoFence. A folder that does not load (a file
+    /// half saved, a plugin.json that is none): what runs goes on, and the log says why.
+    fn local_changed(&mut self, id: &str, read: Result<Manifest, local_plugin::Refused>) {
+        let Some(mine) = self.plugin(id).filter(|p| p.local_source) else {
+            return;
+        };
+        let (dir, old, log) = (
+            mine.dir.clone(),
+            mine.manifest.clone(),
+            self.plugins.local_log(id),
+        );
+        let say = move |level: &'static str, text: String| {
+            std::thread::spawn(move || super::light_host::dev_log(&log, level, &text));
+        };
+        let new = match read {
+            Ok(new) => new,
+            Err((reason, why)) => {
+                tracing::info!(
+                    id,
+                    reason,
+                    "plugins: a local plugin's folder was saved and does not load, the plugin runs on"
+                );
+                return say(
+                    "error",
+                    format!("saved, and the folder does not load: {why}. What ran goes on."),
+                );
+            }
+        };
+        let fences = self.plugin_fences(id);
+        let more = list::more_permissions(&old.permissions, &new.permissions);
+        let other = new.id != old.id || new.author != old.author || new.layer != old.layer;
+        let asks = other || !more.is_empty();
+        tracing::info!(
+            id,
+            fences = fences.len(),
+            manifest = new != old,
+            asks,
+            "plugins: a local plugin's folder was saved"
+        );
+        for &fence in &fences {
+            self.stop_script(fence);
+        }
+        if asks {
+            self.plugins.installed.remove(id);
+            say(
+                "error",
+                format!(
+                    "plugin.json asks for more than was approved ({}): the plugin is stopped. Load it again with 加载本地插件… in Settings.",
+                    match more.is_empty() {
+                        true => "another author, layer or id".to_string(),
+                        false => more.join(", "),
+                    }
+                ),
+            );
+        } else if new != old {
+            let reg = LocalRegistration { path: dir.clone() };
+            if let Err(e) = self.plugins.record_approval(&reg, &new) {
+                tracing::warn!(id, error = %e, "plugins: a local plugin's approval is not written");
+            }
+            self.plugins.register_local(dir, new);
+            self.drop_plain_secrets();
+            say(
+                "info",
+                "plugin.json was saved and asks for no more: taken, the plugin starts again".into(),
+            );
+        } else {
+            say("info", "main.js was saved: the plugin starts again".into());
+        }
+        self.sync_local_watches();
+        self.sync_plugin_keys();
+        for &fence in &fences {
+            self.start_script(fence);
+            self.push_tool_view(self.state.host_of(fence));
+        }
+        self.push_settings_state();
     }
 
     /// The page's actions on the plugin rows.
@@ -2073,7 +2307,7 @@ impl App {
     /// taken down left out), each with what it may do and, when installed, its fences'
     /// settings.
     pub(super) fn plugins_json(&self) -> serde_json::Value {
-        let (lang, app) = (i18n::language().tag(), env!("CARGO_PKG_VERSION"));
+        let (lang, app) = (i18n::language().tag(), list::running_version());
         let index = self.plugins.index.as_ref();
         let installed = &self.plugins.installed;
         let offered = index.map(|i| i.plugins.as_slice()).unwrap_or_default();

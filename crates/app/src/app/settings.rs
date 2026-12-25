@@ -11,8 +11,11 @@ pub(super) const MAX_SNAP_GAP_DIP: i32 = 64;
 
 /// `snapping.gapPx` as the gap (DIPs) fence windows keep to each other and the work-area edges
 /// while snapping.
-pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> i32 {
-    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP)
+pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> f32 {
+    if snapping.one_pixel_gap {
+        return 0.5;
+    }
+    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP) as f32
 }
 
 /// A script error on the settings page (`pageError`): its JavaScript error type and position
@@ -632,7 +635,7 @@ impl App {
     pub(super) fn open_settings_beside(&mut self, beside: Option<RECT>) {
         self.query_store_startup();
         if let Some(h) = &self.settings {
-            window::show_normal(h.hwnd());
+            h.show_again();
             // Asked for by the command line or a second start, the app did not get the last
             // input and Windows refused a plain request: the window stayed behind the one in
             // front (its taskbar button flashed).
@@ -690,7 +693,8 @@ impl App {
     pub(super) fn host_browser_gone(&mut self, hwnd: HWND) {
         self.web_env = None;
         let editor = self.smart_editor.as_mut().map(|ed| &mut ed.host);
-        for host in [self.settings.as_mut(), editor].into_iter().flatten() {
+        let open = [self.settings.as_mut(), editor].into_iter().flatten();
+        for host in open.chain(&mut self.hosts_going) {
             if host.hwnd() == hwnd {
                 host.browser_gone();
             }
@@ -706,11 +710,9 @@ impl App {
                 Err(e) => {
                     self.web_env_failed(&e);
                     // The tray has said why; the empty frames go again.
-                    if let Some(host) = self.settings.take() {
-                        host.close();
-                    }
-                    if let Some(ed) = self.smart_editor.take() {
-                        ed.host.close();
+                    let editor = self.smart_editor.take().map(|ed| ed.host);
+                    for host in self.settings.take().into_iter().chain(editor) {
+                        self.hosts_going.extend(host.close());
                     }
                     return self.web_env_missing();
                 }
@@ -742,13 +744,13 @@ impl App {
         // A window that is gone stays until its `WindowGone` takes it.
         if let Some(e) = self.settings.as_mut().and_then(|h| h.load(env).err()) {
             if let Some(host) = self.settings.take() {
-                host.close();
+                self.hosts_going.extend(host.close());
             }
             self.settings_failed(&e);
         }
         if let Some(e) = (self.smart_editor.as_mut()).and_then(|ed| ed.host.load(env).err()) {
             if let Some(ed) = self.smart_editor.take() {
-                ed.host.close();
+                self.hosts_going.extend(ed.host.close());
             }
             tracing::error!(error = %e, "smart fence editor window failed");
         }
@@ -818,11 +820,17 @@ impl App {
 
     pub(super) fn settings_state_json(&self) -> String {
         let localization = pecofence_core::i18n::ui_payload();
+        // A fence that 为空时自动隐藏 keeps without a window now: the picker marks it.
+        let hidden = self.state.hidden_fences();
         let fences: Vec<serde_json::Value> = self
             .state
             .fences()
             .iter()
-            .map(|f| self.fence_options_json(f))
+            .map(|f| {
+                let mut options = self.fence_options_json(f);
+                options["hiddenNow"] = self.state.hidden_while_empty(f, &hidden).into();
+                options
+            })
             .collect();
         let mem_mb = pecofence_platform::memstats::MemoryStats::current()
             .map(|m| m.private_working_set as f64 / (1024.0 * 1024.0))
@@ -884,6 +892,7 @@ impl App {
             "pickedColors": self.picked_colors,
             "version": env!("CARGO_PKG_VERSION"),
             "storeEdition": super::rating::store_edition(),
+            "desktopMenu": super::desktop_menu::possible(),
             // Store edition: Windows' state of the startup switch (`StartupState` names).
             "startupState": self.store_startup_state.map(|s| format!("{s:?}")),
             "cliCommand": cli_command(),
@@ -903,6 +912,9 @@ impl App {
                 "realtime": note.realtime,
                 // 动态壁纸实时渲染 is off and would work here: the line points to the switch.
                 "offerRealtime": note.offer,
+                // The switch is on and Windows keeps its screenshot border for this program:
+                // nothing streams, and the line says where the answer can be changed.
+                "borderStays": note.border_stays,
                 "player": note.player,
             })),
             "customThemes": custom_theme_names(&self.state),
@@ -1069,6 +1081,20 @@ impl App {
             if changed {
                 tracing::info!(old = ?self.store_startup_state, new = ?state, "startup task state");
                 self.store_startup_state = Some(state);
+                // A policy state comes from two values of Windows, with or without a group
+                // policy: the log says them (-1: the value is not there).
+                use pecofence_platform::store::StartupState;
+                if matches!(
+                    state,
+                    StartupState::DisabledByPolicy | StartupState::EnabledByPolicy
+                ) {
+                    let policy = pecofence_platform::store::startup_policy();
+                    tracing::info!(
+                        enable = policy.enable.map_or(-1, i64::from),
+                        support = policy.support.map_or(-1, i64::from),
+                        "startup task: Windows gives a policy state; its two values for a packaged desktop program's startup task under HKLM Policies\\System (enable: EnableFullTrustStartupTasks, 0 switches it off, 1 on, 2 or none leaves it to the user; support: SupportFullTrustStartupTasks, 0 or none switches it off, 1 is Windows' own)"
+                    );
+                }
                 // The first read of a run comes here too: every start renews the task.
                 follow_signin_task(state.is_on());
             }
@@ -1113,7 +1139,9 @@ impl App {
                     .as_ref()
                     .filter(|h| !h.ready)
                     .map(|h| h.opened.elapsed().as_millis() as u64);
-                tracing::info!(ms, "settings: page ready");
+                // (Its version decides how the page's lists and boxes behave: GitHub #350.)
+                let webview2 = (self.web_env.as_ref()).map(|e| e.env.browser_version());
+                tracing::info!(ms, webview2, "settings: page ready");
                 if let Some(h) = self.settings.as_mut() {
                     h.ready = true;
                 }
@@ -1187,6 +1215,7 @@ impl App {
             }
             Some("setFence") => self.on_set_fence(&v),
             Some("setFences") => self.on_set_fences(&v),
+            Some("setNewFences") => self.on_set_new_fences(&v),
             // Usage statistics: a page of the navigation was shown.
             Some("page") => {
                 let name = v.get("name").and_then(|n| n.as_str());
@@ -1198,12 +1227,50 @@ impl App {
                 }
             }
             Some("ringFence") => {
-                let host = v
-                    .get("id")
-                    .and_then(|i| i.as_str())
-                    .and_then(|i| uuid::Uuid::parse_str(i).ok())
-                    .map(|id| self.state.host_of(id));
-                self.set_settings_ring(host);
+                // `ids`: the fences the page edits (several while fences are edited
+                // together); `id`: the one fence, as the page sent it before there was a list.
+                let ids = v.get("ids").and_then(|i| i.as_array());
+                let named = ids
+                    .into_iter()
+                    .flatten()
+                    .chain(v.get("id"))
+                    .filter_map(|i| i.as_str())
+                    .filter_map(|i| uuid::Uuid::parse_str(i).ok());
+                let mut hosts: Vec<FenceId> = Vec::new();
+                for id in named {
+                    let host = self.state.host_of(id);
+                    if self.state.fence(host).is_some() && !hosts.contains(&host) {
+                        hosts.push(host);
+                    }
+                }
+                // How many fences the page edits: `one`, `several`, `all`, or `none` off the page.
+                let scope = v.get("scope").and_then(|s| s.as_str());
+                let what = match (scope, hosts.len()) {
+                    (Some("several"), _) => "several",
+                    (Some("all"), _) => "all",
+                    (_, 0) => "none",
+                    _ => "one",
+                };
+                // The page says it with every state it draws: one line when the windows change.
+                let before = self.settings_ring.clone();
+                self.set_settings_ring(hosts.clone());
+                if before != self.settings_ring {
+                    tracing::info!(
+                        what,
+                        windows = hosts.len(),
+                        ringed = self.settings_ring.len(),
+                        before = before.len(),
+                        "settings: the page says which fences it edits"
+                    );
+                }
+                // 允许栅栏重叠: the one fence the page edits comes to the top, the way to reach
+                // one that lies wholly under another. Several fences stay where they are.
+                if what == "one"
+                    && self.state.overlap_allowed()
+                    && let Some(w) = hosts.first().and_then(|h| self.fences.get(h))
+                {
+                    self.queue.push(Command::RaiseFence(w.hwnd()));
+                }
             }
             Some("patchSettings") => {
                 let Some(new_settings) = v.get("settings").cloned() else {
@@ -1551,6 +1618,7 @@ impl App {
                 Some("rateInStore") => self.open_store_rating(),
                 Some("openManual") => self.open_manual(),
                 Some("scriptGuide") => self.open_manual_at("#write-scripts"),
+                Some("pluginGuide") => self.open_manual_at("#write-plugins"),
                 // Outside `on_plugin_action`: no state is pushed and nothing is counted.
                 Some("pluginPictures") => self.send_plugin_pictures(&v),
                 Some(
@@ -1562,6 +1630,10 @@ impl App {
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
                     super::items::open_detached(url, None, "repository", |_| ());
+                }
+                Some("openReleaseNotes") => {
+                    let url = pecofence_core::updates::release_page(env!("CARGO_PKG_VERSION"));
+                    super::items::open_detached(&url, None, "release notes", |_| ());
                 }
                 Some("openCliDocs") => {
                     let url = pecofence_core::brand::CLI_DOCS_URL;
@@ -1627,6 +1699,20 @@ impl App {
     /// The special desktop items (Recycle Bin, ...) enter or leave the inbox fence together
     /// with the hide-real-icons setting: resync now rather than at the next folder event.
     pub(super) fn desktop_icons_setting_changed(&mut self) {
+        // What 「桌面」 shows after the switch, either way: the cells it has saved. The places
+        // the icons have on the Windows desktop are taken only when it has none
+        // (`windows_places_for`), so icons moved there while Windows showed them stand
+        // elsewhere in 「桌面」 (feedback #357).
+        if let Some(f) = self.state.inbox_id().and_then(|id| self.state.fence(id)) {
+            tracing::info!(
+                hidden = self.state.config.settings.hide_real_icons,
+                icons = f.items.len(),
+                saved_cells = f.desktop_cells.len(),
+                desktop_layout = f.desktop_layout,
+                free_placement = f.free_placement,
+                "Windows desktop icons switched: 「桌面」 keeps the cells it has saved, the icons' places on the Windows desktop are not read"
+            );
+        }
         self.sync_desktop_if_available("hide-real-icons toggled");
         self.refresh_all();
         self.push_workspace_summary();
@@ -1700,6 +1786,8 @@ impl App {
                 // app may. The switch shows the change at once and Windows' state once the
                 // worker is back.
                 self.switch_store_startup(new.autostart);
+            } else {
+                super::feedback::log_autostart(new.autostart, true);
             }
         }
         if new.hide_real_icons != old.hide_real_icons
@@ -1757,7 +1845,7 @@ impl App {
             .behavior
             .snap_gap_dip
             .set(snap_gap_dip(&new.snapping));
-        pecofence_core::geometry::set_edge_gap_max(snap_gap_dip(&new.snapping));
+        pecofence_core::geometry::set_edge_gap_max(new.snapping.gap_px);
         self.ctx
             .behavior
             .size_to_cells
@@ -1765,9 +1853,24 @@ impl App {
         self.ctx.behavior.guide_lines.set(new.snapping.guide_lines);
         self.ctx
             .behavior
+            .allow_overlap
+            .set(new.snapping.allow_overlap);
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.keep_stack = new.snapping.allow_overlap;
+        }
+        self.ctx
+            .behavior
             .click_to_expand
             .set(new.roll_up.click_to_expand);
         self.ctx.behavior.hover_speed.set(new.roll_up.hover_speed);
+        self.ctx.behavior.roll_speed.set(new.roll_up.roll_speed);
+        let behavior = &self.ctx.behavior;
+        behavior.dock_slide_ms.set(new.roll_up.dock_slide_ms);
+        let wait = new.roll_up.dock_wait_ms;
+        if behavior.dock_wait_ms.replace(wait) != wait {
+            // (`sync_dock_edges` makes them again with the new wait.)
+            self.dock_edges.clear();
+        }
         self.ctx
             .behavior
             .title_on_hover
@@ -1841,6 +1944,13 @@ impl App {
                 if let Some(w) = self.fences.get(&host) {
                     w.sync_tab_bar();
                 }
+                // A filter that stays has a tag beside the column and is in the caption of a
+                // tab in the strip.
+                let shown = self.state.active_tab_of(host);
+                if let Some(w) = self.fences.get(&host) {
+                    w.set_tabs(self.tab_views(host), shown);
+                }
+                self.sync_filter_view(shown);
                 self.apply_auto_height(host);
             }
         }
@@ -1852,9 +1962,13 @@ impl App {
             || new.theme_style != old.theme_style
             || new.custom_theme != old.custom_theme
             || new.backdrop != old.backdrop;
+        let corners_changed = new.fence_corners != old.fence_corners;
         let icons_changed = new.icons != old.icons;
-        let font_changed = new.font != old.font;
-        let push_changed = new.roll_up.push_neighbors != old.roll_up.push_neighbors;
+        let font_changed = new.font != old.font || new.label_size != old.label_size;
+        let overlap_changed = new.snapping.allow_overlap != old.snapping.allow_overlap;
+        // 允许栅栏重叠 changes which fences push: the pass runs for it as for 推开 itself.
+        let push_changed =
+            new.roll_up.push_neighbors != old.roll_up.push_neighbors || overlap_changed;
         let inbox_hiding_changed =
             new.hide_inbox_when_icons_shown != old.hide_inbox_when_icons_shown;
         // A tool switched on brings its fences back; switched off, they go.
@@ -1896,7 +2010,10 @@ impl App {
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
         // height with whole icons (redrawn above), and rounding would undo fences lined up.
         self.state.config.settings = new;
+        self.sync_dock_edges();
         self.refresh_language();
+        self.sync_desktop_menu_entry(false);
+        crate::desktop_peek::set_kept(self.state.config.settings.keep_in_desktop_peek);
         self.state.mark_dirty();
         self.schedule_save();
         if tray_changed {
@@ -1913,8 +2030,8 @@ impl App {
         if icons_changed {
             self.apply_icon_variant();
         }
-        if visual_changed {
-            self.refresh_visuals(true);
+        if visual_changed || corners_changed {
+            self.refresh_visuals(visual_changed);
         }
         if font_changed {
             self.apply_fonts();
@@ -1934,6 +2051,9 @@ impl App {
         if push_changed {
             // Pushed fences go back at once when it is switched off.
             self.reflow_pushed();
+        }
+        if overlap_changed {
+            self.overlap_switched(self.state.overlap_allowed());
         }
         if inbox_hiding_changed || tools_changed {
             self.sync_hidden_fences();

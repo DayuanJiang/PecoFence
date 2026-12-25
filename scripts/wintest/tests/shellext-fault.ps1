@@ -222,7 +222,7 @@ if ($dll -and $Part -match 'L') {
   Start-Sleep -Milliseconds 500
   $lines = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'shell extension loaded' -and $_ -match 'pf_shellext_fault' })
   Check 'L the log says once which operation loaded the extension' ($lines.Count -eq 1 -and $lines[0] -match ' by="?(Prewarm|ItemMenu)"?') "lines: $($lines.Count); $(if ($lines.Count) { if ($lines[0] -match '(shell extension loaded.*)$') { $Matches[1] } })"
-  $shared = @(Get-Content (ShareLog) -Encoding UTF8 | Where-Object { $_ -match 'shell extension loaded' })
+  $shared = @(Get-Content (ShareLog) -Encoding UTF8 | Where-Object { $_ -match 'shell extension loaded' -and $_ -match 'pf_shellext_fault' })
   Check 'L the log sent with a report keeps the DLL''s name' ($shared.Count -eq 1 -and $shared[0] -match 'module=pf_shellext_fault\.dll by=(Prewarm|ItemMenu)') "shareable log: $(if ($shared.Count) { if ($shared[0] -match '(shell extension loaded.*)$') { $Matches[1] } })"
   PfQuit
   SxClean

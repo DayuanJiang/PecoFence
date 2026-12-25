@@ -18,10 +18,14 @@
 # starts as soon as the desktop is there) and @signin (pf's password typed at the sign-in screen,
 # after steps that ended with a sign-out).
 # Run this as the background command itself: it returns when the guest is restored.
+# pf's password in the guests is WINTEST_HV_PASSWORD in ~/.config/pecofence-wintest/config.sh (private
+# settings outside the repo, see README.md); guest-run.ps1 gets it in a file of this run's folder on the PC.
 set -uo pipefail
 HV=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HV/.." && pwd)
 REPO=$(cd "$KIT/../.." && pwd)
+CONF=${WINTEST_CONF:-$HOME/.config/pecofence-wintest}
+[ -f "$CONF/config.sh" ] && source "$CONF/config.sh"
 SSHH=${WINTEST_HV_SSH:-win}
 VM=; BIN=$REPO/target/wintest-bin; EXTRA=; TIMEOUT=1500; NOTEPAD=-ClassicNotepad; ELEV=; PREP=; VARS=; SCALE=; UAC=
 # The PID keeps two runs started in the same second (two guests at once) out of each other's folder on the PC.
@@ -52,9 +56,12 @@ done
 for s in "$@"; do [[ "$s" == @restart || "$s" == @signin ]] || [ -f "$s" ] || { echo "no steps file $s"; exit 2; }; done
 [ -z "$PREP" ] || [ -f "$PREP" ] || { echo "no prep file $PREP"; exit 2; }
 [ -f "$BIN/pecofence.exe" ] || { echo "no build in $BIN"; exit 2; }
+[ -n "${WINTEST_HV_PASSWORD:-}" ] || { echo "no WINTEST_HV_PASSWORD (pf's password in the Hyper-V guests) in $CONF/config.sh"; exit 2; }
 mkdir -p "$OUT"
 STAGE=$OUT/.stage
 rm -rf "$STAGE"; mkdir -p "$STAGE/stage/kit/steps" "$STAGE/stage/bin" "$STAGE/stage/extra"
+# The staged copy holds pf's password: it goes with this script, however it ends.
+trap 'rm -rf "$STAGE" "$OUT/stage.tar"' EXIT
 ps() {  # PowerShell on the PC, UTF-8 out
   local enc
   enc=$( (printf '[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$ProgressPreference = "SilentlyContinue"\n'; cat) | iconv -t UTF-16LE | base64 -w0)
@@ -82,10 +89,11 @@ EOF
 cp -r "$BIN"/. "$STAGE/stage/bin/"
 [ -n "$EXTRA" ] && cp -r "$EXTRA"/. "$STAGE/stage/extra/"
 cp "$HV/guest-run.ps1" "$STAGE/"
+printf '%s' "$WINTEST_HV_PASSWORD" > "$STAGE/pf-password.txt"
 PREPARG=
 if [ -n "$PREP" ]; then cp "$PREP" "$STAGE/stage/prep.ps1"; PREPARG=-AdminPrep; fi
 STEPS=$(for s in "$@"; do [[ "$s" == @* ]] && echo "$s" || basename "$s" .ps1; done | paste -sd+)
-tar -cf "$OUT/stage.tar" -C "$STAGE" stage guest-run.ps1
+tar -cf "$OUT/stage.tar" -C "$STAGE" stage guest-run.ps1 pf-password.txt
 
 # ---- the PC: a folder of this run, the guest runner started outside the ssh session
 RB=$(printf '$b = Join-Path $env:TEMP "pfwintest-%s"; New-Item -ItemType Directory -Force $b | Out-Null; $b\n' "$TAG" | ps | tr -d '\r' | tail -1)
@@ -107,7 +115,7 @@ if (\$v.State -ne 'Off' -or \$cps) { "VM $VM is in use: \$(\$v.State), \$cps che
 EOF
 )
 START=$(printf '%s' "$START" | tr -d '\r' | tail -1)
-[ "$START" = "started 0" ] || { echo "not started: $START"; exit 2; }
+[ "$START" = "started 0" ] || { echo "not started: $START"; printf "Remove-Item -Recurse -Force '%s' -ErrorAction SilentlyContinue\n" "$RB" | ps >/dev/null; exit 2; }
 DONE="$RB\\done-$VM.txt"
 while :; do
   sleep 30

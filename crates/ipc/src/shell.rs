@@ -289,6 +289,12 @@ pub enum Line {
     Target { packet: String },
     /// A line of the helper's log, for PecoFence's log file. `level`: error, warn, info, debug.
     Log { level: String, text: String },
+    /// `--verb dialog`: a step on the way to the dialog is done (`made`: Windows' dialog object
+    /// is there; `prepared`: its options, folder and name are set, `Show` is called next),
+    /// `ms` after the request was taken. For PecoFence's log when no dialog comes: which step
+    /// the helper did not get past (feedback #343). `foreign`: the dialog object is another
+    /// program's, which shows a window of its own: no `shown` will come (feedback #379).
+    Stage { what: String, ms: u64 },
     /// A single-shot process: the window of what it was asked for is on screen. From here
     /// on PecoFence waits for the person, without a limit.
     Shown,
@@ -764,6 +770,13 @@ mod tests {
                     text: "shell extension loaded module=7-zip.dll".into(),
                 },
                 r#"{"line":"log","level":"info","text":"shell extension loaded module=7-zip.dll"}"#,
+            ),
+            (
+                Line::Stage {
+                    what: "made".into(),
+                    ms: 41,
+                },
+                r#"{"line":"stage","what":"made","ms":41}"#,
             ),
             (Line::Shown, r#"{"line":"shown"}"#),
             (

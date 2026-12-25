@@ -203,9 +203,10 @@ impl Motion {
         Ok(a)
     }
 
-    /// Animates `Opacity` from its current (possibly mid-animation) value to `to`.
+    /// Animates `Opacity` from its current (possibly mid-animation) value to `to`; in no time, it
+    /// is there at once.
     pub fn fade_to(&self, v: &Visual, to: f32, dur: Duration, curve: Curve) -> Result<()> {
-        if !self.enabled.get() {
+        if !self.enabled.get() || dur.is_zero() {
             v.set_opacity(to);
             return Ok(());
         }
@@ -254,6 +255,31 @@ impl Motion {
         v.set_scale(Vector3::new(s, s, 1.0));
     }
 
+    /// Glues `v` to the lower edge of its parent (`height`) or to its right one (`width`): its
+    /// origin stands that many px above or left of the edge, whatever size the parent has when
+    /// the compositor draws it (for a window's root visual: the window's size of that refresh). A
+    /// window that grows or shrinks at its top or left edge keeps a picture drawn for another
+    /// size where it was on the screen, also when the window's new size reaches the screen before
+    /// the next picture does. `None`: back at the parent's top or left edge.
+    pub fn anchor_far(&self, v: &Visual, width: Option<f32>, height: Option<f32>) -> Result<()> {
+        self.anchor_at(v, width.map(|w| (1.0, w)), height)
+    }
+
+    /// [`Motion::anchor_far`] with any point of `v` glued to the same point of its parent across:
+    /// `across` is that point (0 the left end, 0.5 the middle, 1 the right end) and `v`'s width.
+    pub fn anchor_at(
+        &self,
+        v: &Visual,
+        across: Option<(f32, f32)>,
+        height: Option<f32>,
+    ) -> Result<()> {
+        let visual = raw_visual(v)?;
+        let (rel_x, x) = across.map_or((0.0, 0.0), |(at, width)| (at, -at * width));
+        let (rel_y, y) = height.map_or((0.0, 0.0), |h| (1.0, -h));
+        visual.SetRelativeOffsetAdjustment(Vector3::new(rel_x, rel_y, 0.0))?;
+        visual.SetOffset(Vector3::new(x, y, 0.0))
+    }
+
     pub fn clear_clip(&self, v: &Visual) -> Result<()> {
         raw_visual(v)?.SetClip(None::<&comp::CompositionClip>)
     }
@@ -261,15 +287,16 @@ impl Motion {
     /// Clip the entire fence, including scrolling content. Reuse its geometry on resize.
     /// Coordinates are physical composition pixels, not DIPs.
     pub fn clip_rounded(&self, v: &Visual, width: f32, height: f32, radius: f32) -> Result<()> {
-        self.clip_rounded_at(v, 0.0, width, height, radius)
+        self.clip_rounded_at(v, (0.0, 0.0), width, height, radius)
     }
 
-    /// [`Motion::clip_rounded`] for a rectangle starting `top` pixels below the visual's
-    /// origin (a fence whose title row is folded away).
+    /// [`Motion::clip_rounded`] for a rectangle starting at `left`, `top` from the visual's
+    /// origin (a fence whose title row is folded away, or with square corners at an edge of
+    /// the screen).
     pub fn clip_rounded_at(
         &self,
         v: &Visual,
-        top: f32,
+        (left, top): (f32, f32),
         width: f32,
         height: f32,
         radius: f32,
@@ -290,7 +317,7 @@ impl Motion {
             }
         };
         let radius = radius.min(width.min(height) * 0.5).max(0.0);
-        geometry.SetOffset(Vector2::new(0.0, top))?;
+        geometry.SetOffset(Vector2::new(left, top))?;
         geometry.SetSize(Vector2::new(width, height))?;
         geometry.SetCornerRadius(Vector2::new(radius, radius))
     }
@@ -405,6 +432,12 @@ impl Tween {
 
     pub fn is_done(&self, now: Instant) -> bool {
         self.progress(now) >= 1.0
+    }
+
+    /// Begins again at `now`; what it takes and how.
+    pub fn restart(&mut self, now: Instant) -> (Duration, Curve) {
+        self.start = now;
+        (self.dur, self.curve)
     }
 
     /// Moves the whole tween by `by`, keeping its timing (a slide whose strip scrolled).

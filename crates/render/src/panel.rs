@@ -3,7 +3,8 @@
 
 use crate::comp;
 use crate::stack::RenderStack;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use windows_canvas::{
     DrawingSession, ID2D1DeviceContext, Matrix3x2, Rect, check_device_lost, is_device_lost,
 };
@@ -58,6 +59,48 @@ pub fn release_retired_surfaces() {
     });
 }
 
+/// One draw of a panel, for who keeps what it drew with (`TextShadows`).
+#[derive(Clone)]
+pub(crate) struct Shown {
+    /// The panel's last whole draw.
+    whole: Weak<Cell<u64>>,
+    draw: u64,
+}
+
+impl Shown {
+    /// The panel still shows what this draw left there: it lives, and nothing cleared it since.
+    pub(crate) fn still(&self) -> bool {
+        self.whole.upgrade().is_some_and(|w| self.draw >= w.get())
+    }
+}
+
+thread_local! {
+    static DRAWS: Cell<u64> = const { Cell::new(0) };
+    static DRAWING: RefCell<Option<Shown>> = const { RefCell::new(None) };
+}
+
+/// Runs `draw`, a draw of all or a part of the panel whose last whole draw `whole` holds.
+pub(crate) fn numbered<R>(whole: &Rc<Cell<u64>>, all: bool, draw: impl FnOnce() -> R) -> R {
+    let number = DRAWS.get() + 1;
+    DRAWS.set(number);
+    if all {
+        whole.set(number);
+    }
+    let shown = Shown {
+        whole: Rc::downgrade(whole),
+        draw: number,
+    };
+    DRAWING.set(Some(shown));
+    let result = draw();
+    DRAWING.set(None);
+    result
+}
+
+/// The panel draw that runs now.
+pub(crate) fn drawing() -> Option<Shown> {
+    DRAWING.with_borrow(Clone::clone)
+}
+
 pub struct Panel {
     pub visual: SpriteVisual,
     /// Replaced by `resize` and by a full redraw that comes before the last update was
@@ -77,6 +120,8 @@ pub struct Panel {
     /// The fences are drawn without a graphics card (`RenderStack::software`): only there a
     /// whole redraw over a pending update gets a new surface (`fresh_surface_if_pending`).
     software: bool,
+    /// The number of the last whole draw ([`Shown`]).
+    whole: Rc<Cell<u64>>,
 }
 
 impl Panel {
@@ -96,6 +141,7 @@ impl Panel {
             drawn_in: RefCell::new(None),
             generation: 0,
             software: stack.software(),
+            whole: Rc::default(),
         })
     }
 
@@ -326,11 +372,27 @@ impl Panel {
                 )?),
                 None => None,
             };
-            let result = draw(&session, &clip, width_dip, height_dip);
+            let result = numbered(&self.whole, part.is_none(), || {
+                draw(&session, &clip, width_dip, height_dip)
+            });
             called = started.elapsed();
             result
         };
         let flushed = started.elapsed();
+        // The size of the texture the surface lies in (DirectComposition's atlas), for the
+        // trace line below. Without a graphics card a few edge pixels of a large text come out
+        // one level apart from one place and one texture size to the next, so the line names
+        // both: two pictures of one view that differ so can be told from a change of ours.
+        let atlas = if tracing::enabled!(target: "pecofence::render_timing", tracing::Level::TRACE)
+        {
+            context
+                .cast::<crate::gpu_bindings::ID2D1DeviceContext>()
+                // SAFETY: `c` is the live device context of this draw, on its thread.
+                .map(|c| unsafe { c.GetPixelSize() })
+                .ok()
+        } else {
+            None
+        };
         std::mem::forget(guard);
         let end_result = surface.end_draw();
         let ended = started.elapsed();
@@ -344,6 +406,10 @@ impl Panel {
             flush_us = (flushed - called).as_micros(),
             end_us = (ended - flushed).as_micros(),
             release_us = (started.elapsed() - ended).as_micros(),
+            at_x = offset_x,
+            at_y = offset_y,
+            atlas_w = atlas.map_or(0, |a| a.width),
+            atlas_h = atlas.map_or(0, |a| a.height),
             "surface draw"
         );
         crate::stack::note_draw();

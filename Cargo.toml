@@ -7,6 +7,7 @@ members = [
     "crates/app",
     "crates/watchdog",
     "crates/shellhost",
+    "crates/deskmenu",
     "crates/ipc",
     "crates/cli",
     "crates/plugin-host",
@@ -15,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.6"
+version = "0.5.7"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -58,7 +59,10 @@ manual_div_ceil = "allow"
 # wrapper does not expose. Drop the patch once upstream ships an equivalent accessor.
 #
 # windows-canvas: vendored 0.100.0 with `TextFormat::with_locale` (upstream hard-codes `en-us`,
-# which makes DirectWrite draw Chinese file names with the Japanese UI font).
+# which makes DirectWrite draw Chinese file names with the Japanese UI font), and with
+# `TextLayout::min_width` and `TextLayout::set_alignment` (the text of a plugin view's
+# containers: its narrowest width, and the lines of a wrapped text centred or at the right), and
+# with `TextFormat::with_vertical_text` (the names on the strips of docked fences).
 [patch.crates-io]
 windows-composition = { path = "vendor/windows-composition" }
 windows-canvas = { path = "vendor/windows-canvas" }

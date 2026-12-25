@@ -95,7 +95,7 @@ pub(super) fn hover_switch_target(
     hovered.filter(|&i| enabled && !renaming && n > 1 && i < n && i != active)
 }
 
-/// The wait before the hover switch: the hover delay of 「展开快慢」 (`full`), or the short wait
+/// The wait before the hover switch: the hover delay of 「悬停等待时间」 (`full`), or the short wait
 /// once a hover has switched a tab of the strip (`quick`).
 pub(super) fn tab_hover_wait_ms(full: u32, quick: bool) -> u32 {
     if quick {
@@ -245,6 +245,21 @@ pub(super) fn strip_leaves_count_room(span: f32, width: f32, lock_w: f32, count_
     TAB_LEFT + span + TAB_RIGHT_RESERVE + lock_w + count_w <= width + 0.5
 }
 
+/// Where a title-row strip whose pills take `span` DIPs ends when its room ends at `end`: a
+/// strip that would leave less than `TAB_HANDLE_W` free ends that much sooner (and scrolls), so
+/// a fence whose tabs fill the title row can still be moved by it. The tabs took every press
+/// there, and the 8 DIPs before the chevron were all that moved the fence (feedback #286 point
+/// 7). A strip that leaves the handle by itself, and a row too narrow for one tab beside the
+/// handle, end where they did.
+pub(super) fn strip_end_with_handle(end: f32, span: f32) -> f32 {
+    let room = end - TAB_LEFT - TAB_HANDLE_W;
+    if span > room + 0.5 && room >= TAB_MIN_W {
+        end - TAB_HANDLE_W
+    } else {
+        end
+    }
+}
+
 /// Length (DIPs) of a strip of pills at their `natural` widths, `TAB_GAP` apart, with the
 /// phantom gap (slot, length) of a merge included.
 pub(super) fn tab_strip_span(natural: &[f32], gap: Option<(usize, f32)>) -> f32 {
@@ -351,7 +366,9 @@ impl FenceViewState {
         // Not from 0: the first frame after the click or the key shows the new page.
         incoming.visual.set_opacity(motion::FADE_IN_FIRST);
         incoming.visual.set_visible(true);
-        self.idle_layer.children().insert_at_top(&incoming.visual);
+        self.content_layer
+            .children()
+            .insert_at_top(&incoming.visual);
         let outgoing = std::mem::replace(&mut self.content_panel, incoming);
         let (o, n) = (outgoing.visual.clone(), self.content_panel.visual.clone());
         self.outgoing.push(outgoing);
@@ -410,7 +427,7 @@ impl FenceViewState {
     pub(super) fn park_panel(&mut self, mut o: Panel) {
         let _ = self.motion.stop(&o.visual, Prop::Opacity);
         let _ = self.motion.stop(&o.visual, Prop::Offset);
-        self.idle_layer.children().remove(&o.visual);
+        self.content_layer.children().remove(&o.visual);
         o.visual.set_opacity(1.0);
         o.visual.set_visible(false);
         if self.spares.len() < 2 {
@@ -603,7 +620,7 @@ impl FenceViewState {
             align => {
                 let resting = tab_strip_rects(&natural, None, available);
                 let span = resting.last().map_or(0.0, |(x, w)| x + w - TAB_LEFT);
-                let width = self.chrome_panel.size_px().0 as f32 / self.scale();
+                let width = self.row_w_px() as f32 / self.scale();
                 pecofence_render::fence_chrome::aligned_x(align, width, TAB_LEFT, end, span)
                     - TAB_LEFT
             }
@@ -623,15 +640,16 @@ impl FenceViewState {
             let (top, bottom) = self.rail_rooms();
             return (top, (self.rail_len() - bottom).max(top));
         }
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale();
+        let width = self.row_w_px() as f32 / self.scale();
         // Rolled: the item count sits before the chevron; the strip must end before it. The
         // target state, so the pills slide there during the roll (`start_roll_anim`).
         // With the count and chevron hidden the strip runs on to the right padding, the same
         // end its clip uses; otherwise the next tab lands whole under a resting pointer after
         // each hover switch, and the switches run on to the last tab.
         // A locked fence keeps the lock glyph's slot before the chevron's place clear, with
-        // the chevron hidden too.
-        let lock_w = self.deco.lock_w();
+        // the chevron hidden too, and a row with a tab of icons the view button's place, which
+        // the rolled count takes.
+        let (lock_w, view_w) = (self.deco.lock_w(), self.row_deco().view_w());
         let reserve = if self.behavior.hide_count_and_chevron.get() {
             if lock_w > 0.0 {
                 TAB_RIGHT_RESERVE + lock_w
@@ -647,10 +665,14 @@ impl FenceViewState {
                     self.deco.title_x(),
                     self.rolled_count_room(),
                 )
+                .max(view_w)
         } else {
-            TAB_RIGHT_RESERVE + lock_w
+            TAB_RIGHT_RESERVE + lock_w + view_w
         };
-        (TAB_LEFT, (width - reserve).max(TAB_LEFT))
+        let end = (width - reserve).max(TAB_LEFT);
+        // Without the merge gap, so that a fence dragged over the strip does not move its end.
+        let span = tab_strip_span(&self.tab_natural_widths(), None);
+        (TAB_LEFT, strip_end_with_handle(end, span))
     }
 
     /// Where a title-row strip that scrolls is cut (DIPs) and how far its pills reach; None
@@ -684,22 +706,20 @@ impl FenceViewState {
             return None;
         }
         let scroll = self.tab_scroll.get();
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale();
-        // The lock glyph shows whenever the pointer is over the fence, not only on the title
-        // row: a locked fence's strip never runs on under its slot.
-        let rest_right = if self.locked {
+        let width = self.row_w_px() as f32 / self.scale();
+        // A strip without a chevron ends at `end` at rest too: the right padding or, in a full
+        // row, the handle before it (`strip_end_with_handle`). A locked fence's strip never
+        // runs on under the lock glyph's slot.
+        let rest_right = if self.behavior.hide_count_and_chevron.get() {
             end
+        } else if self.locked {
+            (width - TAB_RIGHT_RESERVE - self.deco.lock_w()).max(end)
         } else {
             (width - TAB_LEFT).max(end)
         };
         Some(StripClip {
             left: start,
-            // Without a chevron (the user hid it) the strip always runs on to its place.
-            right: if self.behavior.hide_count_and_chevron.get() {
-                rest_right
-            } else {
-                end
-            },
+            right: end,
             rest_right,
             content_right: end + max - scroll,
             fade_left: scroll > 0.5,
@@ -727,7 +747,7 @@ impl FenceViewState {
             return true;
         }
         strip_leaves_count_room(
-            tab_strip_span(&self.tab_natural_widths(), None),
+            tab_strip_span(&self.tab_natural_widths(), None) + TAB_HANDLE_W,
             self.expanded_w_px as f32 / self.scale(),
             self.deco.lock_w(),
             self.rolled_count_room(),
@@ -800,19 +820,94 @@ impl FenceViewState {
 
     /// Height above the content now: `open_head_px`, and the title row of a fence without
     /// one while that row is out over the open fence (its title is being renamed, a fence is
-    /// dragged over it to merge): the content stands under it for that time.
+    /// dragged over it to merge, 筛选): the content stands under it for that time.
     pub(super) fn head_px(&self) -> i32 {
-        if self.rowless() && !self.roll_target() && self.title_visible_target() {
+        if self.roll_target() {
+            self.open_head_px()
+        } else if self.rowless() && self.title_visible_target() {
             self.title_h_px()
         } else {
-            self.open_head_px()
+            self.open_head_px() + self.filter_head_px()
         }
     }
 
-    /// Height of the title row's place at the top of the window now (hit tests): the row's,
+    /// Height of the row that 筛选 takes above the content of the open fence where there is no
+    /// title row for its box and its tag: beside a left tab column and with 「不显示」. Without
+    /// one of its own the box lay over the first tab and the first icons.
+    pub(super) fn filter_head_px(&self) -> i32 {
+        if self.filter_row() && self.tabs_on_rail() {
+            self.rail_row_drop_px() + self.title_h_px()
+        } else if self.filter_row() && self.rowless() {
+            self.title_h_px()
+        } else {
+            0
+        }
+    }
+
+    /// How far under the window's top edge the title row that 筛选 has beside a left tab column
+    /// starts: the box, in its middle, stands on one line with the first tab (`RAIL_MIDDLE`).
+    pub(super) fn rail_row_drop_px(&self) -> i32 {
+        let middle = (pecofence_render::fence_chrome::RAIL_MIDDLE * self.scale()).round() as i32;
+        (middle - self.title_h_px() / 2).max(0)
+    }
+
+    /// The title row stands along the window's bottom edge and the content above it: a 向上展开
+    /// fence that keeps its bottom edge (`row_bottom`: it opened upward), so the row stays
+    /// under the pointer while the fence opens and rolls back. A left tab column is the title
+    /// bar of its fence and 像桌面一样排列 has no row: nothing changes for them. The switch is
+    /// asked as well: a fence saved by 0.5.6 can keep its bottom edge with the switch off.
+    pub(super) fn title_below(&self) -> bool {
+        self.row_bottom && self.expand_upward && !self.tabs_on_rail() && !self.bare()
+    }
+
+    /// y of the title row's top edge in the window (device px), as the chrome was last laid
+    /// out: 0, or the row's height above the lower edge (`title_below`). What the painter
+    /// shifts the row by and what the row's hit tests subtract.
+    pub(super) fn row_top_px(&self) -> i32 {
+        row_top_in(
+            self.title_below(),
+            self.chrome_panel.size_px().1,
+            self.title_h_px(),
+        )
+    }
+
+    /// `y_px` of the window as the title row's hit tests take it, which are written for a row
+    /// that starts at y 0.
+    pub(super) fn row_y(&self, y_px: i32) -> i32 {
+        y_px - self.row_top_px()
+    }
+
+    /// `y_px` of the window lies in the title row's lines. Above the window too where the row
+    /// is at the top (a captured pointer), as that test always had it.
+    pub(super) fn row_holds_y(&self, y_px: i32) -> bool {
+        let y = self.row_y(y_px);
+        y < self.row_h_px() && (y >= 0 || !self.title_below())
+    }
+
+    /// y of the content panel in the window: under the title row, or at the window's top edge
+    /// where the row is at the bottom or there is none above the content (`head_px` is the
+    /// height the row takes in both places).
+    pub(super) fn content_top_px(&self) -> i32 {
+        if self.title_below() {
+            0
+        } else {
+            self.head_px()
+        }
+    }
+
+    /// The window point lies in the title row at the bottom (`title_below`), which the content
+    /// panel's frozen surface reaches under while a height animation runs: no content there.
+    pub(super) fn in_row_below(&self, y_px: i32) -> bool {
+        self.title_below() && y_px >= self.chrome_panel.size_px().1 - self.head_px()
+    }
+
+    /// Height of the title row's place in the window now (hit tests): the row's,
     /// or nothing where the window has none (`row_gone`). A left tab column is asked apart.
     pub(super) fn row_h_px(&self) -> i32 {
-        if self.row_gone() {
+        if self.strip_shows() {
+            // All of the strip answers as the title row of a rolled fence.
+            self.chrome_panel.size_px().1
+        } else if self.row_gone() {
             0
         } else {
             self.title_h_px()
@@ -824,7 +919,12 @@ impl FenceViewState {
     /// fence and one whose height is moving are laid out when they land.
     pub(super) fn sync_head(&mut self) {
         let head = self.head_px();
-        if self.content_y == head || self.rolled_up || self.height_animating() {
+        let (w, h) = self.chrome_panel.size_px();
+        // Where the row is at the bottom the content's place says nothing of the row's height:
+        // its height does.
+        let stands = self.content_y == self.content_top_px()
+            && self.content_panel.size_px().1 == (h - head).max(1);
+        if stands || self.rolled_up || self.height_animating() {
             return;
         }
         tracing::debug!(
@@ -834,18 +934,20 @@ impl FenceViewState {
             rowless = self.rowless(),
             renaming = self.title_renaming,
             merge_hint = self.merge_hint,
+            filter = self.filter_row(),
             "content moves: the title row above it came or went"
         );
-        let (w, h) = self.chrome_panel.size_px();
         if let Err(e) = self.layout_panels(w, h).and_then(|_| self.redraw()) {
             tracing::error!(error = %e, "layout after the title row changed failed");
         }
     }
 
-    /// Window height (device px) of a rolled fence: its title row, or (tabs on the left) the
-    /// column collapsed to fit every tab, at most the expanded height.
+    /// Window height (device px) of a rolled fence: its title row, its strip (docked), or (tabs
+    /// on the left) the column collapsed to fit every tab, at most the expanded height.
     pub(super) fn rolled_h_px(&self) -> i32 {
-        if self.tabs_on_rail() {
+        if self.dock.is_some() {
+            self.strip_px().1
+        } else if self.tabs_on_rail() {
             self.rail_rows_height_px(RAIL_COLLAPSED_BOTTOM)
                 .min(self.expanded_h_px)
                 .max(self.title_h_px())
@@ -912,7 +1014,9 @@ impl FenceViewState {
     /// Window width (device px) of a rolled fence: its expanded width, the left column's, or
     /// with `rollUp.compactRolled` the width its title row needs.
     pub(super) fn rolled_w_px(&self) -> i32 {
-        if self.tabs_on_rail() {
+        if self.dock.is_some() {
+            self.strip_px().0
+        } else if self.tabs_on_rail() {
             self.rail_px()
         } else if self.compacts() {
             self.compact_w_px()
@@ -924,18 +1028,22 @@ impl FenceViewState {
     /// The window is narrower than the fence it opens to: collapsed to its left tab column, or
     /// rolled to the width of its title row.
     pub(super) fn narrowed(&self) -> bool {
-        self.column_collapsed || self.compact_collapsed
+        self.column_collapsed || self.compact_collapsed || self.strip_shows()
     }
 
     /// `rollUp.compactRolled` applies: rolled up, the title row (no left tab column) is only as
     /// wide as it needs (GitHub #242).
     pub(super) fn compacts(&self) -> bool {
-        self.behavior.compact_rolled.get() && !self.tabs_on_rail() && !self.compact_hold
+        self.behavior.compact_rolled.get()
+            && !self.tabs_on_rail()
+            && self.dock.is_none()
+            && !self.compact_hold
     }
 
     /// Width (device px) of a rolled title row that shows all of it: the name (or the time of a
-    /// clock) with its glyphs, or every tab at its natural width, then the item count, the lock
-    /// glyph and the chevron where they show; never wider than the fence opens to.
+    /// clock) with its glyphs, or every tab at its natural width and the handle after them
+    /// (`strip_end_with_handle`), then the item count, the lock glyph and the chevron where they
+    /// show; never wider than the fence opens to.
     pub(super) fn compact_w_px(&self) -> i32 {
         let hide = self.behavior.hide_count_and_chevron.get();
         let count = if hide || !self.shows_rolled_count() {
@@ -944,14 +1052,16 @@ impl FenceViewState {
             self.rolled_count_room()
         };
         let lock = self.deco.lock_w();
+        // The count stands in the view button's place, which is kept without one too.
+        let count_or_view = count.max(self.row_deco().view_w());
         let dip = if self.tabs.len() > 1 {
             let span = tab_strip_span(&self.tab_natural_widths(), None);
             let end = if hide && lock == 0.0 {
                 TAB_LEFT
             } else {
-                TAB_RIGHT_RESERVE + lock + count
+                TAB_RIGHT_RESERVE + lock + count_or_view
             };
-            TAB_LEFT + span + end
+            TAB_LEFT + span + TAB_HANDLE_W + end
         } else {
             // A clock's rolled row shows the time, a plugin's its caption: measured here before
             // a roll-up has started too, so the width does not jump when it lands.
@@ -964,12 +1074,20 @@ impl FenceViewState {
                 self.style.title_size,
                 self.deco,
             );
+            // A filter that stays has its tag in the row; it carries the count.
+            let row = match self.filter_tag_ref() {
+                Some(tag) => {
+                    let end = self.deco.end_w() + count_or_view;
+                    self.chrome.row_with_tag(row, end, tag)
+                }
+                None => row,
+            };
             // The count shows only where the row keeps 64 DIPs for the name and 44 for the
             // chevron beside it (`header_count_width`).
             if count > 0.0 {
-                row.max(self.deco.title_x() + 64.0 + 44.0 + lock) + count
+                row.max(self.deco.title_x() + 64.0 + 44.0 + lock) + count_or_view
             } else {
-                row
+                row + count_or_view
             }
         };
         ((dip * self.scale()).ceil() as i32).clamp(1, self.expanded_w_px.max(1))
@@ -1006,17 +1124,24 @@ impl FenceViewState {
     /// caller redraws.
     pub(super) fn sync_rail(&mut self) -> bool {
         self.rail_dip = self.measure_rail_w();
-        let (left, top) = (self.rail_px(), self.head_px());
+        let (left, top) = (self.rail_px(), self.content_top_px());
         if (left, top) == (self.content_x, self.content_y) {
             return false;
         }
         self.finish_content_swap_now();
-        let (w, _) = self.chrome_panel.size_px();
+        let (w, h) = self.chrome_panel.size_px();
         let (_, ch) = self.content_panel.size_px();
-        let ch = (ch + self.content_y - top).max(1);
+        // At rest the content fills the window beside the column and the row (which can be
+        // at the bottom: `title_below`); the frozen surface of a height animation keeps the
+        // height it has, less what the row above it took or gave.
+        let ch = if self.height_animating() {
+            (ch + self.content_y - top).max(1)
+        } else {
+            (h - self.head_px()).max(1)
+        };
         self.content_x = left;
         self.content_y = top;
-        let _ = self.content_panel.resize((w - left).max(1), ch);
+        let _ = self.resize_content((w - left).max(1), ch);
         self.content_panel
             .visual
             .set_offset(left as f32, top as f32, 0.0);
@@ -1259,11 +1384,15 @@ impl FenceViewState {
 
     /// Tab header under a client-pixel point.
     pub(super) fn tab_at(&self, x_px: i32, y_px: i32) -> Option<usize> {
+        if self.strip_shows() {
+            return None;
+        }
         let on_strip = if self.tabs_on_rail() {
             // The column stays when the fence collapses to it.
             x_px >= 0 && x_px < self.rail_px() && y_px >= 0
         } else {
-            y_px >= 0 && y_px < self.row_h_px()
+            let y = self.row_y(y_px);
+            y >= 0 && y < self.row_h_px()
         };
         if !on_strip {
             return None;
@@ -1341,7 +1470,12 @@ impl FenceViewState {
         let rects = self.tab_rects();
         // A pressed tab still within the drag threshold sits in its slot and slides with it.
         let dragged = self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index);
-        let dur = self.anim_dur(motion::FAST);
+        // With a fence that opens or rolls up they move at its pace (展开动画快慢).
+        let dur = match self.roll_anim {
+            Some(_) => self.behavior.roll_speed.get().time(motion::FAST),
+            None => motion::FAST,
+        };
+        let dur = self.anim_dur(dur);
         let mut live = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(&(slot, _)) = rects.get(i) else {

@@ -243,7 +243,7 @@ pub enum FenceCmd {
         /// Text of a new note (with --tool note; lines starting with [ ] are to-dos)
         #[arg(long, value_name = "TEXT")]
         text: Option<String>,
-        /// Script a new script fence runs (implies --tool script): .ps1 .py .pyw .cmd .bat .js .exe
+        /// Script a new script fence runs (implies --tool script): .ps1 .py .pyw .cmd .bat .js .exe. Deprecated: scripts keep working, but for something new write a plugin. plugin:<id> makes a fence of an installed plugin
         #[arg(long, value_name = "FILE", conflicts_with = "portal")]
         script: Option<String>,
         /// 智能栅栏 (a smart fence) options
@@ -340,7 +340,7 @@ pub enum FenceCmd {
         #[arg(long, group = "size")]
         h: Option<i32>,
     },
-    /// Set a per-fence option (title, iconSize, spacing, spacingPx, iconAlign, autoHeight, locked, expandUpward, raiseOnHover, excludeFromQuickHide, opacity, tint, tintTitleOnly, tabColor, titleColor, titleSize, textSize, titleOnHover, transparentOnHover, layout, sort, reverse, groupByDate, foldersFirst, labelLines, openFoldersInside, portalNavigate, portalTitleIcon, hideWhenEmpty, desktopLayout, freePlacement, noteText, scriptPath, scriptInterval, virtualDesktops); `fence rename` is the friendlier way to set title
+    /// Set a per-fence option (title, iconSize, spacing, spacingPx, iconAlign, autoHeight, locked, expandUpward, raiseOnHover, dock, excludeFromQuickHide, opacity, tint, tintTitleOnly, tabColor, titleColor, titleSize, textSize, titleOnHover, transparentOnHover, layout, sort, reverse, groupByDate, foldersFirst, blendIcons, labelLines, openFoldersInside, portalNavigate, portalTitleIcon, hideWhenEmpty, desktopLayout, freePlacement, noteText, scriptPath, scriptInterval, virtualDesktops); `fence rename` is the friendlier way to set title
     #[command(
         override_usage = "pecofence-cli fence set [OPTIONS] <FENCE> <PROP> <VALUE>\n       pecofence-cli fence set [OPTIONS] --all <PROP> <VALUE>",
         after_help = "Arguments:\n  <FENCE>  Fence: id, unique id prefix (>=6 hex), or title (exact, then unique substring)\n  <PROP>   Option name as shown by `fence get` (title: prefer `fence rename`)\n  <VALUE>  JSON value or bare text: 48, true, list, null; quote # colours: \"#ff8800\" or '\"#ff8800\"'\n\nExample: pecofence-cli fence set Work layout list\n         pecofence-cli fence set Work tint \"#ff8800\"\n         pecofence-cli fence set --all opacity clear"
@@ -594,6 +594,10 @@ pub struct RuleAddArgs {
     /// rule it takes every file the rules before it left)
     #[arg(long, group = "cond", conflicts_with = "folders_only")]
     pub plain_files: bool,
+    /// Only files a browser downloaded (Windows' mark of a file from the internet; no copies
+    /// and no files out of an archive)
+    #[arg(long, group = "cond", conflicts_with = "folders_only")]
+    pub from_web: bool,
     /// Extra conditions as a JSON array of Cond objects (see `describe --schema Cond`)
     #[arg(long, value_name = "COND-ARRAY-JSON", group = "cond")]
     pub json: Option<String>,
@@ -1091,6 +1095,9 @@ mod tests {
         ];
         assert!(parse(&plain).is_ok());
         assert!(parse(&[&plain[..], &["--folders-only"]].concat()).is_err());
+        let web = [&plain[..6], &["--from-web", "--ext", "pdf"]].concat();
+        assert!(parse(&web).is_ok());
+        assert!(parse(&[&web[..], &["--folders-only"]].concat()).is_err());
         let cli = parse(&[
             "rule",
             "add",

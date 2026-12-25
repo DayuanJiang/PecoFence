@@ -1,0 +1,15 @@
+{
+  "id": "grid",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Grid"
+  },
+  "description": {
+    "en": "A test plugin of a CSS grid, a row placed by hand and aspectRatio in a light plugin's view (plugin-grid.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

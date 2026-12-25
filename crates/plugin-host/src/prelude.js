@@ -25,7 +25,7 @@
     theme: n.theme,
     settings: JSON.parse(n.settings),
     fence: JSON.parse(n.fence),
-    on(name, fn) { (handlers[name] = handlers[name] || []).push(fn); },
+    on(name, fn) { (handlers[name] = handlers[name] || []).push(fn); n.listen(String(name)); },
     show(view) { n.show(JSON.stringify(view)); },
     // A web plugin's main.js: data for its page (the page gets a `message` event).
     post(data) { n.post(JSON.stringify(data === undefined ? null : data)); },
@@ -79,6 +79,16 @@
     if (ok) w[0](JSON.parse(json));
     else w[1](new Error(json));
   });
+  // console: a line an argument list, for the plugin's author (a local plugin's log file).
+  const text = (v) => {
+    if (typeof v === "string") return v;
+    if (v instanceof Error) return String(v) + (v.stack ? "\n" + String(v.stack).trimEnd() : "");
+    try { const j = JSON.stringify(v); return j === undefined ? String(v) : j; } catch { return String(v); }
+  };
+  const say = (level) => (...args) => n.log(level, args.map(text).join(" ").slice(0, 2000));
+  // (It may be replaced or declared again: a main.js with a `console` of its own still runs.)
+  const console = Object.freeze(Object.fromEntries(["log", "info", "warn", "error", "debug"].map((k) => [k, say(k)])));
+  Object.defineProperty(globalThis, "console", { value: console, writable: true, configurable: true });
   const refuse = function () { throw new TypeError("not available to plugins"); };
   refuse.prototype = Function.prototype;
   for (const f of [function () {}, async function () {}, function* () {}, async function* () {}]) {

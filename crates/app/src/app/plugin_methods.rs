@@ -129,7 +129,7 @@ impl App {
         let id = super::plugins::plugin_id(&spec.path).ok_or(NOT_STARTED)?;
         let installed = self.plugin(id).filter(|p| p.usable()).ok_or(NOT_STARTED)?;
         let runtime = if installed.manifest.layer == "web" {
-            let page = self.window_for(fence).and_then(|w| w.web());
+            let page = self.window_for(fence).and_then(|w| w.web_of(fence));
             page.filter(|page| {
                 page.fence == fence
                     && page.plugin.id == id

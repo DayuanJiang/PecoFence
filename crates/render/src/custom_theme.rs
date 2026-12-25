@@ -299,6 +299,109 @@ fn rgb8(c: ColorF) -> [u8; 3] {
 mod tests {
     use super::*;
 
+    /// WCAG contrast of `ink`, drawn at its alpha over the opaque `ground`.
+    fn contrast(ink: ColorF, ground: [f32; 3]) -> f32 {
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let lum =
+            |c: [f32; 3]| 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
+        let shown = [0, 1, 2].map(|i| ground[i] + ([ink.r, ink.g, ink.b][i] - ground[i]) * ink.a);
+        let (a, b) = (lum(shown), lum(ground));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// GitHub #324: a card on the opaque ground (a notice, the offer after a rectangle) reads
+    /// in every ready-made theme and both colour modes: its title, its message and the label of
+    /// its plain button have 4.5 : 1 or more. A theme file may set white text and leave the
+    /// ground to the colour mode, as the ready-made midnight did up to 0.5.6: without
+    /// `Theme::on_solid` its light-mode card had a white title on a light ground. Midnight
+    /// has a dark ground of its own since pull request #337, so every ready-made theme reads
+    /// by itself and `on_solid` leaves all four as they are, as it leaves a built-in style.
+    #[test]
+    fn a_card_on_the_solid_ground_reads_in_every_ready_made_theme() {
+        let files = [
+            ("midnight", include_str!("../../../ui/themes/midnight.json")),
+            ("warm", include_str!("../../../ui/themes/warm.json")),
+            ("solid", include_str!("../../../ui/themes/solid.json")),
+            (
+                "frosted-glass",
+                include_str!("../../../ui/themes/frosted-glass.json"),
+            ),
+        ];
+        let reads = |name: &str, theme: Theme| {
+            let ground = [theme.solid_fill.r, theme.solid_fill.g, theme.solid_fill.b];
+            let fill = theme.layer_fill;
+            let button =
+                [0, 1, 2].map(|i| ground[i] + ([fill.r, fill.g, fill.b][i] - ground[i]) * fill.a);
+            for (what, ink, on) in [
+                ("title", theme.text_primary, ground),
+                ("message", theme.text_secondary, ground),
+                ("plain button", theme.text_primary, button),
+            ] {
+                let c = contrast(ink, on);
+                assert!(
+                    c >= 4.5,
+                    "{name} in {:?} mode: the {what} has {c:.2} : 1",
+                    theme.mode
+                );
+            }
+        };
+        for base in [Theme::light(), Theme::dark()] {
+            for glass in [false, true] {
+                let plain = if glass {
+                    base.with_liquid_glass()
+                } else {
+                    base
+                };
+                assert_eq!(plain.on_solid(), plain);
+                reads("built-in", plain.on_solid());
+            }
+            for (name, text) in files {
+                let file = CustomTheme::parse(text).unwrap();
+                let mut theme = base;
+                if file.base == ThemeStyle::LiquidGlass {
+                    theme = theme.with_liquid_glass();
+                }
+                let theme = file.apply(theme);
+                reads(name, theme.on_solid());
+                assert_eq!(theme.on_solid(), theme, "{name} in {:?} mode", theme.mode);
+            }
+        }
+        // A theme file with white text and no ground of its own, as the ready-made midnight
+        // was up to 0.5.6 and the report had it: white text on the light mode's light ground.
+        let white_text = CustomTheme::parse(
+            r##"{ "base": "fluent", "accent": "#5AA2FF", "textPrimary": "#FFFFFF", "textSecondary": "#FFFFFFC5" }"##,
+        )
+        .unwrap()
+        .apply(Theme::light());
+        let ground = [
+            white_text.solid_fill.r,
+            white_text.solid_fill.g,
+            white_text.solid_fill.b,
+        ];
+        assert!(contrast(white_text.text_primary, ground) < 1.3);
+        let card = white_text.on_solid();
+        assert_eq!(card.text_primary, Theme::light().text_primary);
+        assert_eq!(
+            (card.solid_fill, card.accent),
+            (white_text.solid_fill, white_text.accent)
+        );
+        // A theme file that darkens the ground only: its white text stays, and the plain
+        // button takes the dark style's fill (the light one would be a pale button, white on it).
+        let dark_ground = CustomTheme::parse(r##"{ "base": "fluent", "solidFill": "#0E1A33", "textPrimary": "#FFFFFF", "textSecondary": "#FFFFFFC5" }"##)
+            .unwrap()
+            .apply(Theme::light());
+        let card = dark_ground.on_solid();
+        assert_eq!(card.text_primary, dark_ground.text_primary);
+        assert_eq!(card.layer_fill, Theme::dark().layer_fill);
+        reads("a dark ground in light mode", card);
+    }
+
     #[test]
     fn values_apply_to_both_modes_and_the_mode_scope_wins() {
         let file = CustomTheme::parse(

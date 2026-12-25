@@ -19,6 +19,7 @@ pub mod comp;
 
 pub mod backdrop;
 pub mod bitmaps;
+pub mod control_look;
 pub mod custom_theme;
 pub mod fence_chrome;
 #[allow(
@@ -40,6 +41,7 @@ pub mod marquee_offer;
 pub mod motion;
 pub mod name_pictures;
 pub mod notice;
+pub mod painted;
 pub mod panel;
 pub mod stack;
 pub mod text;
@@ -50,12 +52,13 @@ pub use backdrop::{GpuPixels, Image, MicaTint, MonitorBackdrop, WallpaperPositio
 pub use bitmaps::BitmapCache;
 pub use custom_theme::CustomTheme;
 pub use gpu_glass::{LiveGlass, LiveTexture};
+pub use painted::{HitShape, PaintClip, Painted, Part, Records};
 pub use panel::{Clip, Panel};
 pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};
 pub use windows_canvas::{
     Bitmap, ColorF, DrawingSession, FontWeight, Matrix3x2, ParagraphAlignment, Rect, RenderTarget,
-    RoundedRect, TextAlignment, TextFormat, TextLayout, Vector2, WordWrapping,
+    RoundedRect, TextAlignment, TextFormat, TextLayout, Vector2, WordWrapping, is_device_lost,
 };
 pub use windows_composition::{ContainerVisual, DesktopWindowTarget, SpriteVisual, Visual};
 pub use windows_core::Result;

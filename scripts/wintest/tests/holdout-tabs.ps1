@@ -1,4 +1,4 @@
-﻿# Hold-out test of the kit: the tab strip of merged fences (scrolling strip, wheel, Ctrl+Tab,
+# Hold-out test of the kit: the tab strip of merged fences (scrolling strip, wheel, Ctrl+Tab,
 # Peek, tab drags to the ends, title-drag merges in Fluent and Liquid Glass, rolled count, folder
 # tabs, hidden count and chevron, the left tab column, three suspected bugs).
 # State comes from `dump` lines of the test script (tab_rects, active, rolled) and the CLI; the
@@ -15,9 +15,19 @@ function ActiveName($d) { return $IdTitle[$d.active] }
 function Sx($d, $x) { return [int]($d.l + $d.ox + $x) }
 function TitleY($d) { return [int]($d.t + $d.oy + 18) }
 function TabX($d, $i) { return (Sx $d ($d.rects[$i][0] + $d.rects[$i][1] / 2)) }
-# Rolled or open, a strip that scrolls ends before the chevron: the rolled item count gives way
-# to it (feedback #221).
-function StripEnd($d) { if ($HideChevron) { return $d.cw - 8 } else { return $d.cw - 44 } }
+# Rolled or open, a strip that scrolls ends before the view button's place (28 DIP, GitHub #310) and the
+# chevron: the rolled item count gives way to it (feedback #221).
+# A strip that fills its row ends 24 DIPs sooner: the row keeps a handle to move the fence by
+# (feedback #286 point 7; a row too narrow for one tab of 48 DIPs beside the handle has none).
+# --var Handle=0 for a build without the handle.
+if (-not (Get-Variable Handle -ErrorAction SilentlyContinue)) { $Handle = 24 }
+$Handle = [int]$Handle
+function StripEnd($d) {
+  $end = if ($HideChevron) { $d.cw - 8 } else { $d.cw - 72 }
+  $span = 4 * (@($d.rects).Count - 1); foreach ($r in @($d.rects)) { $span += $r[1] }
+  if ($span -gt $end - 8 - $Handle + 0.5 -and $end - 8 - $Handle -ge 48) { return $end - $Handle }
+  return $end
+}
 $HideChevron = $false
 # The active tab shows whole with 28 DIP (16 of the next tab + the 12 DIP fade) beside it where
 # more tabs lie behind an end; at the strip's own ends it sits on the end.
@@ -89,7 +99,7 @@ Shot 'a00-setup'
 
 Case '1 narrow strip keeps whole names and scrolls'
 $lastW = $wide.rects[8][0] + $wide.rects[8][1]
-Check 'at 900 px the strip fits' ($lastW -le $wide.cw - 44) "last ends at $lastW, cw=$($wide.cw)"
+Check 'at 900 px the strip fits' ($lastW -le (StripEnd $wide)) "last ends at $lastW, cw=$($wide.cw)"
 Pf fence resize Alpha --w 300 | Out-Null; Start-Sleep -Seconds 1
 # The last merged tab is the active one; the left end fades then.
 $n = DumpOf 'Alpha'
@@ -260,7 +270,7 @@ foreach ($wpx in 300, 216, 215) {
   Pf fence resize Alpha --w $wpx | Out-Null; Start-Sleep -Milliseconds 900
   $d = DumpOf 'Alpha'
   $last = $d.rects[$d.rects.Count - 1]; $lastEnd = $last[0] + $last[1]
-  Check "rolled at $wpx px: no count, the last tab ends before the chevron" ($d.rolled -and [math]::Abs($lastEnd - ($d.cw - 44)) -lt 1.5 -and $d.raw -match ' rolled_count=false') "rolled=$($d.rolled) cw=$($d.cw) last tab ends at $lastEnd (the chevron's room starts at $($d.cw - 44)) $([regex]::Match($d.raw, 'rolled_count=\S+').Value)"
+  Check "rolled at $wpx px: no count, the last tab ends before the chevron" ($d.rolled -and [math]::Abs($lastEnd - (StripEnd $d)) -lt 1.5 -and $d.raw -match ' rolled_count=false') "rolled=$($d.rolled) cw=$($d.cw) last tab ends at $lastEnd (the strip's end is $(StripEnd $d)) $([regex]::Match($d.raw, 'rolled_count=\S+').Value)"
   Crop "c09-rolled-$wpx" ($d.l + $d.ox) ($d.t + $d.oy) $d.cw 36 | Out-Null
 }
 Pf fence resize Alpha --w 300 | Out-Null
@@ -363,7 +373,7 @@ ToLastTab 'Alpha'
 Pf fence roll Alpha | Out-Null; Start-Sleep -Seconds 1; ParkPointer
 $d = DumpOf 'Alpha'
 $last = $d.rects[$d.rects.Count - 1]
-Check 'rolled with many tabs: no count, the strip ends at the padding' ($d.rolled -and [math]::Abs($last[0] + $last[1] - ($d.cw - 8)) -lt 1.5) "last tab ends at $($last[0] + $last[1]), cw=$($d.cw)"
+Check 'rolled with many tabs: no count, the strip ends at the padding' ($d.rolled -and [math]::Abs($last[0] + $last[1] - (StripEnd $d)) -lt 1.5) "last tab ends at $($last[0] + $last[1]), the strip's room ends at $(StripEnd $d), cw=$($d.cw)"
 Crop 'c19-rolled-hidden-count' ($d.l + $d.ox) ($d.t + $d.oy) $d.cw 36 | Out-Null
 Pf fence unroll Alpha | Out-Null; Start-Sleep -Seconds 1
 # The chevron's place drags the fence and opens the menu.

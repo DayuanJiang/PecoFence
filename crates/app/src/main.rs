@@ -6,10 +6,12 @@
 mod anchor;
 mod app;
 mod commands;
+mod desktop_peek;
 mod dialog_jump;
 mod double_ctrl;
 mod drag_guides;
 mod drop_preview;
+mod edge_strip;
 mod fence_window;
 mod file_stream;
 mod filter_box;
@@ -36,6 +38,7 @@ mod state;
 mod web_plugin;
 
 use pecofence_core::log_file::{self, EXIT_WAIT};
+use pecofence_core::second_start::{SecondStart, second_start};
 use pecofence_platform::com::OleGuard;
 use pecofence_platform::window;
 use windows_core::Result;
@@ -130,11 +133,12 @@ fn parse_args() -> app::Args {
         light: has("--light"),
         dark: has("--dark"),
         wallpaper_override: value("--wallpaper"),
-        portable: has("--portable"),
+        portable: has("--portable") || state::portable_marker().is_some(),
         no_hide_icons: has("--no-hide-icons"),
         exit_after_ms: value("--exit-after").and_then(|v| v.parse().ok()),
         dump_stats: has("--dump-stats"),
-        open_settings: has("--open-settings"),
+        open_settings: has(pecofence_core::second_start::OPEN_SETTINGS_ARG),
+        new_fence: has(pecofence_core::second_start::NEW_FENCE_ARG),
         portal: value("--portal"),
         test_script: value("--test-script"),
         instance: None,
@@ -229,20 +233,24 @@ fn init_logging(instance: Option<&str>) {
     let dir = log_dir();
     // Both files are written on threads of their own: a line never waits for the disk on
     // the thread that logs it (`pecofence_core::log_file`).
-    // A file that reached `LOG_MAX_BYTES` becomes the previous log, as at a start, and the
-    // run goes on in a new one: a PC that is never switched off wrote one file for weeks.
-    let capped = |current: &'static str, previous: &'static str| {
+    // A file that reached its size (`LOG_MAX_BYTES`; the shareable one `share_log::MAX_BYTES`)
+    // becomes the previous log, as at a start, and the run goes on in a new one: a PC that
+    // is never switched off wrote one file for weeks, and its shareable log stopped.
+    let capped = |current: &'static str, previous: &'static str, max_bytes: u64| {
         let d = dir.clone()?;
         let instance = instance.map(str::to_owned);
         let file = start_log(&d, instance.as_deref(), current, previous)?;
-        Some(log_file::background_capped(
-            file,
-            LOG_MAX_BYTES,
-            move || start_log(&d, instance.as_deref(), current, previous),
-        ))
+        Some(log_file::background_capped(file, max_bytes, move || {
+            start_log(&d, instance.as_deref(), current, previous)
+        }))
     };
-    let file = capped(brand::LOG, brand::PREVIOUS_LOG);
-    let share = capped(brand::SHARE_LOG, brand::PREVIOUS_SHARE_LOG).map(share_log::ShareLayer::new);
+    let file = capped(brand::LOG, brand::PREVIOUS_LOG, LOG_MAX_BYTES);
+    let share = capped(
+        brand::SHARE_LOG,
+        brand::PREVIOUS_SHARE_LOG,
+        share_log::max_bytes(),
+    )
+    .map(share_log::ShareLayer::new);
     match file {
         Some(file) => {
             let file = std::sync::Mutex::new(file);
@@ -311,33 +319,73 @@ fn install_panic_hook() {
     }));
 }
 
-/// Asks the running instance to open its settings window. Fire and forget: it answers late
-/// while one of its menus is open, and this process has nothing else to do. Not when that
-/// instance has only just started: two autostart entries (say the Store and the ZIP edition)
-/// race at logon, and the loser must not open Settings.
-fn show_running_settings(instance: Option<&str>) {
+/// Asks the running instance to open its settings window, or for the new fence of Windows'
+/// desktop menu. Fire and forget: it answers late while one of its menus is open, and this
+/// process has nothing else to do. A start that did not name the window (`asked` false) does
+/// not ask an instance that has only just started: two autostart entries (say the Store and
+/// the ZIP edition) race at logon, and the loser must not open Settings. False when that instance
+/// has no pipe: it is ending, or it has only just begun.
+fn ask_running_copy(instance: Option<&str>, what: SecondStart) -> bool {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
     const STARTUP: std::time::Duration = std::time::Duration::from_secs(30);
     pecofence_platform::process::allow_foreground_handoff();
-    let request = pecofence_ipc::Request::new(pecofence_ipc::Method::SettingsOpenUi);
+    let new_fence = what == SecondStart::NewFence;
+    // A running copy that does not know the entry makes a plain new fence.
+    let method = match new_fence {
+        true => pecofence_ipc::Method::FencesCreate {
+            title: None,
+            rect: None,
+            monitor: None,
+            portal: None,
+            tool: None,
+            text: None,
+            script: None,
+            smart: None,
+            smart_spec: None,
+            smart_match: None,
+        },
+        false => pecofence_ipc::Method::SettingsOpenUi,
+    };
+    let mut request = pecofence_ipc::Request::new(method);
     let Ok(name) = pecofence_platform::pipe::ipc_pipe_name(instance) else {
-        return;
+        return true;
     };
     let pipe = std::fs::OpenOptions::new()
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(name);
     let Ok(mut pipe) = pipe else {
-        return;
+        return false;
     };
-    if pecofence_platform::process::pipe_server_age(&pipe).is_some_and(|age| age < STARTUP) {
-        return;
+    if what == (SecondStart::Settings { asked: false })
+        && pecofence_platform::process::pipe_server_age(&pipe).is_some_and(|age| age < STARTUP)
+    {
+        return true;
     }
+    // For the running copy's log: which copy was started. This process writes no log.
+    let running = pecofence_platform::process::pipe_server_image(&pipe);
+    request.second_start = Some(pecofence_ipc::SecondStartNote {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        same_exe: running
+            .zip(std::env::current_exe().ok())
+            .map(|(running, this)| running.as_os_str().eq_ignore_ascii_case(this.as_os_str())),
+        desktop_menu: new_fence,
+    });
     if let Ok(line) = serde_json::to_string(&request) {
         let _ = writeln!(pipe, "{line}");
     }
+    true
+}
+
+/// The name of an instance that is ending, once it gives it up: its windows have gone, and its
+/// scripts have a second to tidy up. None when it still has the name after two seconds.
+fn name_after_the_one_that_ends(name: &str) -> Option<window::SingleInstance> {
+    (0..40).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        window::SingleInstance::acquire(name)
+    })
 }
 
 /// Waits for the log's writer threads when dropped.
@@ -372,17 +420,29 @@ fn main() -> Result<()> {
         .map(str::to_string);
     let [current_name, legacy_name] =
         pecofence_core::brand::instance_mutex_names(instance_name.as_deref());
-    let Some(held) = window::SingleInstance::acquire(&current_name) else {
+    let mut held = window::SingleInstance::acquire(&current_name);
+    if held.is_none() {
         // Started again from the Start menu or a shortcut: Windows 11 hides new tray icons
         // in the overflow, so show the running copy's settings rather than exit silently.
-        // With an argument it ends quietly with exit code 0: the ZIP edition of an older
-        // version starts the new exe this way (`--update-probe`) before it replaces its files,
-        // and the Store edition's sign-in task starts it with `--autostart`. So does the Store
-        // package's own startup task, which comes 27 to 46 s after the sign-in task on a PC with
-        // many startup programs, however long this instance has run by then.
-        if std::env::args().len() == 1 && !pecofence_platform::store::started_by_startup_task() {
-            show_running_settings(instance.as_deref());
+        // `--open-settings` alone asks for the same (the Store package's second Start menu
+        // entry). With another argument it ends quietly with exit code 0: the ZIP edition of
+        // an older version starts the new exe this way (`--update-probe`) before it replaces
+        // its files, and the Store edition's sign-in task starts it with `--autostart`. So
+        // does the Store package's own startup task, which comes 27 to 46 s after the sign-in
+        // task on a PC with many startup programs, however long this instance has run by then.
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let by_startup_task =
+            args.is_empty() && pecofence_platform::store::started_by_startup_task();
+        match second_start(&args, by_startup_task) {
+            SecondStart::Quiet => {}
+            what => {
+                if !ask_running_copy(instance.as_deref(), what) {
+                    held = name_after_the_one_that_ends(&current_name);
+                }
+            }
         }
+    }
+    let Some(held) = held else {
         return Ok(());
     };
     // A pre-rename instance is running: exit it before starting PecoFence.
@@ -452,10 +512,13 @@ fn main() -> Result<()> {
     }
 
     let code = window::run_message_loop();
-    if let Some(app) = cell.borrow_mut().as_mut() {
-        app.shutdown();
-    }
+    let scripts = cell.borrow_mut().as_mut().and_then(app::App::shutdown);
     drop(cell);
+    // Every window has gone. The name is still held: a new version does not start the same
+    // scripts while these tidy up.
+    if let Some(scripts) = scripts {
+        scripts.wait();
+    }
     // A new version of the ZIP edition that ends as it should runs: the old one's files go.
     if !START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
         app::confirm_zip_update();
@@ -489,5 +552,13 @@ fn main() -> Result<()> {
     if shell_host::end_at_quit() {
         log_file::written(EXIT_WAIT);
     }
-    std::process::exit(code);
+    // The process ends here, and nothing of the program runs after this line.
+    // `std::process::exit` goes through Windows' ExitProcess, which ends every other thread
+    // first and then runs the destructors of this thread's values: a name box or a filter box
+    // that was still open was destroyed there, its window procedure ran once more and
+    // panicked (the box's own value was already going), and the panic's line waited 90 s for
+    // the log's thread, which was gone. PecoFence stayed for those 90 s without a window and
+    // then ended as a crash (0xC0000409), which the watchdog answers with a new start.
+    // Everything that has to happen at the end is done above; Windows frees the rest.
+    pecofence_platform::process::end_now(code as u32)
 }

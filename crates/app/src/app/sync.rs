@@ -534,6 +534,23 @@ impl App {
         });
     }
 
+    /// `work` asks a local disk (a rename): it runs on a thread of its own, since Windows keeps
+    /// such a call waiting as long as it likes (an antivirus, another program's hold on the
+    /// file, a busy disk), and `done` gets what it returned on the UI thread. For a folder on a
+    /// share, whose listing follows the work: `on_share_thread`.
+    pub(super) fn on_disk_thread<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T) + Send + 'static,
+    ) {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            let out = work();
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| done(app, out));
+            Self::post_job(&jobs, control, job);
+        });
+    }
+
     /// `id` shows a folder on a share that is not listed yet (a subfolder was entered, the fence
     /// was just made: `AppState::show_folder`): the listing is asked for, and a fence that
     /// still waits after `SHARE_WAIT_SAID` says 正在读取….
@@ -994,7 +1011,7 @@ impl App {
                 })
                 .collect();
             if !new.is_empty() {
-                let first = claim.claimed.is_empty();
+                let first = claim.claimed.is_empty() && !claim.downloads;
                 let joined = !first
                     && self
                         .pasted
@@ -1005,6 +1022,7 @@ impl App {
                     files = new.len(),
                     before = claim.claimed.len(),
                     selected = first || joined,
+                    downloads = claim.downloads,
                     "new desktop files after a drop beside a fence: they go into it"
                 );
                 for path in &new {
@@ -1029,7 +1047,9 @@ impl App {
                     // Its own record, not the one of a paste into the fence meanwhile.
                     p.paths.extend(new);
                 }
-                claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+                if !claim.downloads {
+                    claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+                }
             }
             self.beside_drop = Some(claim);
         }
@@ -1048,9 +1068,16 @@ impl App {
                     if let Some(old) = pending_old.take() {
                         folder_order_changed |=
                             self.track_folder_rename(&old, new, true, &mut dirs);
+                        // A folder fence's item has another id now: it stays selected (a
+                        // rename that went through the shell comes back here).
+                        let id = |p: &Path| crate::state::portal_item_id(&p.to_string_lossy());
+                        for w in self.fences.values() {
+                            w.rekey_item(id(&old), id(new));
+                        }
                         if self.state.rename_item(&old, new) {
                             renamed += 1;
                             tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");
+                            self.state.refile_after_rename(&old, new);
                         }
                     }
                 }

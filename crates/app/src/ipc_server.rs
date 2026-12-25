@@ -180,10 +180,21 @@ pub struct IpcServer {
 
 impl IpcServer {
     /// Binds the pipe and starts the listener thread. `None` when the name is taken by another
-    /// process (logged; the app runs without IPC) or the thread could not be started.
-    pub fn start(pipe_name: &str, control: HWND, pending: PendingQueue) -> Option<Self> {
+    /// process (logged; the app runs without IPC until a later try gets the name, see
+    /// `App::retry_held`) or the thread could not be started. `again`: this is such a later
+    /// try, and a name still taken is no news.
+    pub fn start(
+        pipe_name: &str,
+        control: HWND,
+        pending: PendingQueue,
+        again: bool,
+    ) -> Option<Self> {
         let listener = match PipeListener::bind(pipe_name) {
             Ok(l) => l,
+            Err(error) if again => {
+                tracing::debug!(target: "pecofence::ipc", %error, "pipe name still taken");
+                return None;
+            }
             Err(error) => {
                 tracing::warn!(target: "pecofence::ipc", pipe = pipe_name, %error, "pipe name unavailable; CLI disabled");
                 return None;

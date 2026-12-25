@@ -39,6 +39,11 @@ pub trait Host: Send + Sync + 'static {
     fn thread_time(&self) -> Option<std::time::Duration> {
         None
     }
+    /// A line for the plugin's author: `console.log` and its kin, an error that escaped a
+    /// handler, a field of a view that was left out, a call refused or failed, a start, a
+    /// stop. On the plugin thread. The app writes it into the log file of a local plugin;
+    /// the checker and the tests leave it.
+    fn log(&self, _fence: FenceId, _level: &str, _text: &str) {}
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,6 +216,16 @@ fn class_of(p: &Permissions, a: &WebAddress) -> Option<(&'static str, bool)> {
 /// it).
 pub fn url_host(url: &str) -> Option<String> {
     WebAddress::parse(url).map(|a| a.host)
+}
+
+/// The address a click on a piece of text with `href` opens: as `pf.open` would get it, or why
+/// the manifest `p` does not allow it.
+pub fn link_address(p: &Permissions, href: &str) -> Result<String, String> {
+    let args = serde_json::json!([href]);
+    match refusal(p, "open", &args) {
+        Some(why) => Err(why),
+        None => Ok(normalised(args)[0].as_str().unwrap_or_default().to_string()),
+    }
 }
 
 /// `args` with its first value, an address the check read, written back as it was read: what

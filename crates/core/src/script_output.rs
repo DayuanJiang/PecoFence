@@ -366,6 +366,250 @@ pub fn color_rgb(color: &str, dark: bool) -> Option<[u8; 3]> {
     Some(if dark { on_dark } else { light })
 }
 
+/// A colour of a light plugin's row, cell, piece of text, chart or drawing step, as red,
+/// green, blue and alpha: a name or `#rrggbb` as [`color_rgb`] reads them, or a form of
+/// [`css_rgba`] that says how opaque it is (`#rgba`, `#rrggbbaa`, `rgb()` or `rgba()` with four
+/// parts). The opaque short forms (`#rgb`, `rgb()` with three parts) and `transparent` are
+/// not read here, as before there were colours with alpha: a drawing step whose `fill` was
+/// not read keeps its outline.
+pub fn plugin_rgba(color: &str, dark: bool) -> Option<[u8; 4]> {
+    if let Some([r, g, b]) = color_rgb(color, dark) {
+        return Some([r, g, b, 255]);
+    }
+    let c = color.trim().to_ascii_lowercase();
+    let with_alpha = match c.strip_prefix('#') {
+        Some(hex) => matches!(hex.len(), 4 | 8),
+        // The function's name and its four parts.
+        None => {
+            c.starts_with("rgb")
+                && c.split(['(', ')', ',', ' ', '/'])
+                    .filter(|p| !p.is_empty())
+                    .count()
+                    == 5
+        }
+    };
+    with_alpha.then(|| css_rgba(&c, dark)).flatten()
+}
+
+/// The system colours a plugin row's `style` may name (in small letters): they are the theme's,
+/// so the drawing resolves them.
+pub const SYSTEM_COLORS: [&str; 8] = [
+    "buttonface",
+    "buttonborder",
+    "canvastext",
+    "graytext",
+    "accentcolor",
+    "selecteditem",
+    "selecteditemtext",
+    "scrollbar",
+];
+
+/// A CSS gradient: its colour stops in order (the place from 0 to 1 and the colour) and its
+/// shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssGradient {
+    pub stops: Vec<(f32, [u8; 4])>,
+    pub shape: GradientShape,
+}
+
+/// A linear gradient's direction in degrees as CSS counts them (0 runs up, 90 to the right),
+/// or a radial one: a circle or an ellipse round a point of the box (fractions of its width
+/// and height), reaching the box's farthest corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientShape {
+    Linear(f32),
+    Radial { circle: bool, at: (f32, f32) },
+}
+
+/// CSS's `linear-gradient()` or `radial-gradient()`: an angle (`deg`, `turn`) or `to` a side
+/// or a corner (a corner as 45 degrees between its sides), `circle` or `ellipse`, `at` a
+/// place (`center`, a side, or two percentages), and two to eight colour stops with or
+/// without a place in percent. None for anything else (other sizes of a radial gradient,
+/// lengths, colour hints). A stop that is fully transparent takes its neighbour's colour, so
+/// a fade to `transparent` does not turn grey on the way, as CSS's mixing has it.
+pub fn css_gradient(text: &str, dark: bool) -> Option<CssGradient> {
+    let t = text.trim().to_ascii_lowercase();
+    let (radial, inner) = match (
+        t.strip_prefix("linear-gradient("),
+        t.strip_prefix("radial-gradient("),
+    ) {
+        (Some(inner), _) => (false, inner),
+        (_, Some(inner)) => (true, inner),
+        _ => return None,
+    };
+    // The parts between the commas that stand in no parentheses.
+    let inner = inner.strip_suffix(')')?;
+    let (mut parts, mut depth, mut from) = (Vec::new(), 0i32, 0);
+    for (i, c) in inner.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inner[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[from..].trim());
+    // A stop: a colour, then perhaps its place.
+    let stop = |part: &str| -> Option<(Option<f32>, [u8; 4])> {
+        let place = part
+            .rsplit_once(char::is_whitespace)
+            .and_then(|(c, p)| Some((c, p.strip_suffix('%')?.parse::<f32>().ok()? / 100.0)));
+        match place {
+            Some((color, at)) => Some((Some(at.clamp(0.0, 1.0)), css_rgba(color, dark)?)),
+            None => Some((None, css_rgba(part, dark)?)),
+        }
+    };
+    // The first part says the shape, unless it is the first stop.
+    let side = |word: &str| match word {
+        "left" => Some((0.0, 0.5)),
+        "right" => Some((1.0, 0.5)),
+        "top" => Some((0.5, 0.0)),
+        "bottom" => Some((0.5, 1.0)),
+        "center" => Some((0.5, 0.5)),
+        _ => None,
+    };
+    let place = |words: &[&str]| -> Option<(f32, f32)> {
+        let percent = |w: &str| Some(w.strip_suffix('%')?.parse::<f32>().ok()? / 100.0);
+        match words {
+            [one] => side(one),
+            [x, y] => match (percent(x), percent(y)) {
+                (Some(x), Some(y)) => Some((x, y)),
+                // Two sides: each says one of the two.
+                _ => {
+                    let (a, b) = (side(x)?, side(y)?);
+                    let pick = |a: f32, b: f32| if a == 0.5 { b } else { a };
+                    Some((pick(a.0, b.0), pick(a.1, b.1)))
+                }
+            },
+            _ => None,
+        }
+    };
+    let words: Vec<&str> = parts[0].split_whitespace().collect();
+    let shape = match (radial, &words[..]) {
+        _ if stop(parts[0]).is_some() => None,
+        (false, ["to", rest @ ..]) => {
+            let (x, y) = place(rest)?;
+            Some(GradientShape::Linear((x - 0.5).atan2(0.5 - y).to_degrees()))
+        }
+        (false, [angle]) => {
+            let turns = angle
+                .strip_suffix("turn")
+                .and_then(|n| n.parse::<f32>().ok());
+            let degrees = angle
+                .strip_suffix("deg")
+                .and_then(|n| n.parse::<f32>().ok());
+            Some(GradientShape::Linear(degrees.or(turns.map(|t| t * 360.0))?))
+        }
+        (true, _) => {
+            let (kind, rest) = match &words[..] {
+                [kind @ ("circle" | "ellipse"), rest @ ..] => (*kind, rest),
+                rest => ("ellipse", rest),
+            };
+            let at = match rest {
+                [] => (0.5, 0.5),
+                ["at", at @ ..] => place(at)?,
+                _ => return None,
+            };
+            Some(GradientShape::Radial {
+                circle: kind == "circle",
+                at,
+            })
+        }
+        _ => return None,
+    };
+    let stops = &parts[usize::from(shape.is_some())..];
+    if !(2..=8).contains(&stops.len()) {
+        return None;
+    }
+    let mut read = stops.iter().map(|s| stop(s)).collect::<Option<Vec<_>>>()?;
+    // The first stop stands at the start and the last at the end unless they say; the ones
+    // between two places share the way between them; no stop stands before the one before it.
+    let last = read.len() - 1;
+    read[0].0.get_or_insert(0.0);
+    read[last].0.get_or_insert(1.0);
+    let mut placed = Vec::with_capacity(read.len());
+    for i in 0..read.len() {
+        let before = placed.last().map_or(0.0, |s: &(f32, [u8; 4])| s.0);
+        let at = read[i].0.unwrap_or_else(|| {
+            let next = (i + 1..read.len())
+                .find(|j| read[*j].0.is_some())
+                .unwrap_or(last);
+            before + (read[next].0.unwrap_or(1.0) - before) / (next + 1 - i) as f32
+        });
+        placed.push((at.max(before), read[i].1));
+    }
+    for i in 0..placed.len() {
+        if placed[i].1[3] == 0 {
+            let near = if i > 0 { placed[i - 1].1 } else { placed[1].1 };
+            placed[i].1 = [near[0], near[1], near[2], 0];
+        }
+    }
+    let shape = shape.unwrap_or(match radial {
+        true => GradientShape::Radial {
+            circle: false,
+            at: (0.5, 0.5),
+        },
+        // CSS's default: from the top to the bottom.
+        false => GradientShape::Linear(180.0),
+    });
+    Some(CssGradient {
+        stops: placed,
+        shape,
+    })
+}
+
+/// A CSS colour of a plugin row's `style` as red, green, blue and alpha: `#rgb`, `#rgba`,
+/// `#rrggbb`, `#rrggbbaa`, `rgb()` and `rgba()` with commas or with spaces and `/`,
+/// `transparent`, or one of the names of [`color_rgb`] in the shade for the plate. Keywords in
+/// any case. None for what it does not know ([`SYSTEM_COLORS`] among it).
+pub fn css_rgba(color: &str, dark: bool) -> Option<[u8; 4]> {
+    let c = color.trim().to_ascii_lowercase();
+    if c == "transparent" {
+        return Some([0, 0, 0, 0]);
+    }
+    if let Some(hex) = c.strip_prefix('#') {
+        let d: Vec<u8> = (hex.chars())
+            .map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect::<Option<_>>()?;
+        return match d[..] {
+            [r, g, b] => Some([r * 17, g * 17, b * 17, 255]),
+            [r, g, b, a] => Some([r * 17, g * 17, b * 17, a * 17]),
+            [r, r2, g, g2, b, b2] => Some([r * 16 + r2, g * 16 + g2, b * 16 + b2, 255]),
+            [r, r2, g, g2, b, b2, a, a2] => {
+                Some([r * 16 + r2, g * 16 + g2, b * 16 + b2, a * 16 + a2])
+            }
+            _ => None,
+        };
+    }
+    if let Some(inside) =
+        (c.strip_prefix("rgba(").or(c.strip_prefix("rgb("))).and_then(|rest| rest.strip_suffix(')'))
+    {
+        // A number, or a percentage of `whole`.
+        let part = |p: &str, whole: f32| match p.strip_suffix('%') {
+            Some(pc) => pc.trim().parse::<f32>().ok().map(|v| v / 100.0 * whole),
+            None => p.parse::<f32>().ok(),
+        };
+        let parts: Vec<&str> = (inside.split([',', ' ', '/']))
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !(3..=4).contains(&parts.len()) {
+            return None;
+        }
+        let rgb: Vec<u8> = (parts[..3].iter())
+            .map(|p| part(p, 255.0).map(|v| v.clamp(0.0, 255.0).round() as u8))
+            .collect::<Option<_>>()?;
+        let alpha = match parts.get(3) {
+            Some(a) => part(a, 1.0)?.clamp(0.0, 1.0),
+            None => 1.0,
+        };
+        return Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0).round() as u8]);
+    }
+    color_rgb(&c, dark).map(|[r, g, b]| [r, g, b, 255])
+}
+
 /// The line of a failed script's error text that says what went wrong: the first line with
 /// text (PowerShell, cmd and most programs start with the message; the lines after it say
 /// where), or the last one of a Python traceback, whose first line only announces it.
@@ -477,6 +721,117 @@ pub fn click_allowed(action: &RowAction, target: TargetKind, script_allows_run: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_gradients_are_read_with_their_angles_sides_and_stops() {
+        let g = |text: &str| css_gradient(text, false);
+        let (green, red) = ([0x22, 0xc5, 0x5e, 255], [0xef, 0x44, 0x44, 255]);
+        let two = g("linear-gradient(90deg, #22c55e, #ef4444)").expect("a gradient");
+        assert_eq!(two.shape, GradientShape::Linear(90.0));
+        assert_eq!(two.stops, [(0.0, green), (1.0, red)]);
+        // Without a direction it runs down; a side, a corner and a turn are angles too.
+        let angle = |text: &str| match g(text).map(|g| g.shape) {
+            Some(GradientShape::Linear(a)) => a.round(),
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(angle("linear-gradient(#000, #fff)"), 180.0);
+        assert_eq!(angle("linear-gradient(to right, #000, #fff)"), 90.0);
+        assert_eq!(angle("linear-gradient(to top, #000, #fff)"), 0.0);
+        assert_eq!(angle("linear-gradient(to bottom right, #000, #fff)"), 135.0);
+        assert_eq!(angle("linear-gradient(0.25turn, #000, #fff)"), 90.0);
+        assert_eq!(angle("LINEAR-GRADIENT(TO LEFT, #000, #fff)"), -90.0);
+        // Stops with and without a place: the ones between two places share the way; a
+        // colour with commas of its own is one part.
+        let stops = g("linear-gradient(red, rgba(0, 0, 255, 0.5) 20%, #000, #111, #fff 80%, blue)")
+            .map(|g| {
+                g.stops
+                    .iter()
+                    .map(|s| (s.0 * 100.0).round())
+                    .collect::<Vec<_>>()
+            });
+        assert_eq!(stops, Some(vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0]));
+        // A fade to transparent keeps the colour it fades from.
+        let fade = g("linear-gradient(to right, #ff0000, transparent)").unwrap();
+        assert_eq!(fade.stops[1], (1.0, [255, 0, 0, 0]));
+        // Radial: the default is an ellipse round the middle.
+        let radial = |text: &str| g(text).map(|g| g.shape);
+        let middle = (0.5, 0.5);
+        assert_eq!(
+            radial("radial-gradient(#fff, #000)"),
+            Some(GradientShape::Radial {
+                circle: false,
+                at: middle
+            })
+        );
+        assert_eq!(
+            radial("radial-gradient(circle at 25% 75%, #fff, #000)"),
+            Some(GradientShape::Radial {
+                circle: true,
+                at: (0.25, 0.75)
+            })
+        );
+        assert_eq!(
+            radial("radial-gradient(at top left, #fff, #000)"),
+            Some(GradientShape::Radial {
+                circle: false,
+                at: (0.0, 0.0)
+            })
+        );
+        // Not read: one stop, nine stops, a size, a length, a colour that is none, no gradient.
+        let nine = ["#000"; 9].join(", ");
+        for no in [
+            "linear-gradient(red)",
+            &format!("linear-gradient({nine})"),
+            "radial-gradient(closest-side, #fff, #000)",
+            "linear-gradient(red 10px, blue)",
+            "linear-gradient(red, nocolour)",
+            "#ff0000",
+            "linear-gradient(90deg, red, blue",
+        ] {
+            assert_eq!(g(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn css_colours_are_read_in_every_form() {
+        assert_eq!(css_rgba("#1e90ff", false), Some([0x1e, 0x90, 0xff, 255]));
+        assert_eq!(css_rgba("#1E90FF80", false), Some([0x1e, 0x90, 0xff, 0x80]));
+        assert_eq!(css_rgba("#fa0", false), Some([0xff, 0xaa, 0x00, 255]));
+        assert_eq!(css_rgba("#fa08", false), Some([0xff, 0xaa, 0x00, 0x88]));
+        assert_eq!(css_rgba("rgb(10, 20, 30)", false), Some([10, 20, 30, 255]));
+        assert_eq!(
+            css_rgba("rgba(10, 20, 30, 0.5)", false),
+            Some([10, 20, 30, 128])
+        );
+        assert_eq!(
+            css_rgba("RGB(10 20 30 / 50%)", false),
+            Some([10, 20, 30, 128])
+        );
+        assert_eq!(
+            css_rgba("rgb(100% 0% 50%)", false),
+            Some([255, 0, 128, 255])
+        );
+        assert_eq!(css_rgba(" Transparent ", false), Some([0, 0, 0, 0]));
+        // The seven names are the theme's own shades, as a row's `color`.
+        assert_eq!(
+            css_rgba("Red", false),
+            color_rgb("red", false).map(|[r, g, b]| [r, g, b, 255])
+        );
+        assert_ne!(css_rgba("red", true), css_rgba("red", false));
+        // What it does not know: other names, hsl(), a broken form, a system colour (the theme's).
+        for no in [
+            "teal",
+            "hsl(10 20% 30%)",
+            "#12345",
+            "rgb(1, 2)",
+            "rgb(1, 2, 3",
+            "rgb(a, 2, 3)",
+            "ButtonFace",
+            "",
+        ] {
+            assert_eq!(css_rgba(no, false), None, "{no}");
+        }
+    }
 
     #[test]
     fn script_input_decodes_utf8_without_interpreting_it_as_parameters() {
@@ -890,5 +1245,61 @@ mod tests {
             "# <pecofence.type>streamable</pecofence.type>"
         ));
         assert!(!is_streamable("# a plain script"));
+    }
+
+    #[test]
+    fn a_plugins_colour_reads_as_before_and_with_alpha() {
+        // Every form read before colours had alpha, each as before, in both shades.
+        let names = [
+            "red", "green", "orange", "amber", "yellow", "blue", "purple", "gray", "grey",
+        ];
+        for dark in [false, true] {
+            for name in
+                names
+                    .iter()
+                    .copied()
+                    .chain(["RED", " Blue ", "#0078D4", "#0078d4", " #ffffff "])
+            {
+                let [r, g, b] = color_rgb(name, dark).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(plugin_rgba(name, dark), Some([r, g, b, 255]), "{name}");
+            }
+        }
+        assert_eq!(plugin_rgba("red", false), Some([0xC4, 0x2B, 0x1C, 255]));
+        assert_eq!(plugin_rgba("red", true), Some([0xFF, 0x99, 0xA4, 255]));
+        assert_eq!(plugin_rgba("#0078D4", true), Some([0x00, 0x78, 0xD4, 255]));
+        // What was not read before and says nothing of alpha is not read now: a drawing step
+        // with such a fill keeps its outline.
+        for not_read in [
+            "#fff",
+            "#FFF",
+            "rgb(255, 255, 255)",
+            "rgb(255 255 255)",
+            "transparent",
+            "white",
+            "",
+            "#12345",
+            "rgba(1,2)",
+        ] {
+            assert_eq!(plugin_rgba(not_read, false), None, "{not_read}");
+        }
+        // With alpha.
+        assert_eq!(
+            plugin_rgba("#0078d480", false),
+            Some([0x00, 0x78, 0xD4, 0x80])
+        );
+        assert_eq!(plugin_rgba("#f008", true), Some([255, 0, 0, 0x88]));
+        assert_eq!(
+            plugin_rgba("rgba(0, 120, 212, 0.5)", false),
+            Some([0, 120, 212, 128])
+        );
+        assert_eq!(
+            plugin_rgba("rgb(0 120 212 / 50%)", false),
+            Some([0, 120, 212, 128])
+        );
+        assert_eq!(
+            plugin_rgba("RGBA(0,120,212,1)", false),
+            Some([0, 120, 212, 255])
+        );
+        assert_eq!(plugin_rgba("#00000000", false), Some([0, 0, 0, 0]));
     }
 }

@@ -98,6 +98,7 @@ Windows/DPI combinations before release.
 | `crates/app` | Native windows, input, application state and Settings IPC |
 | `crates/watchdog` | Restores desktop icons after an abnormal app exit |
 | `crates/shellhost` | `pecofence-shell.exe`: other programs' right-click menu extensions and property pages run here, outside the app |
+| `crates/deskmenu` | `pecofence_menu.dll`, only in the Store package: 「新建栅栏」 in Windows' desktop menu as the command the package declares |
 | `crates/ipc` | Wire protocol shared by the app and the CLI: methods, DTOs, selectors, JSON Schema export |
 | `crates/cli` | `pecofence-cli.exe`: console front end that drives a running instance over a named pipe (see [CLI.md](CLI.md)) |
 | `ui` | Offline settings HTML and localization helper embedded into the executable |

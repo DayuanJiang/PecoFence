@@ -7,6 +7,7 @@
 //! (icon size, spacing, portal flags) act on the fence itself, exactly like the menu did.
 
 use super::*;
+use pecofence_core::HorizontalAnchor;
 
 /// Fences-style colour choices for the per-fence tint (name, rgb); the settings page builds
 /// its 色调 options from this list (`tintPalette` in the state JSON).
@@ -39,6 +40,26 @@ pub(super) fn hex(rgb: [u8; 3]) -> String {
     format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
+/// The `what` of a `setFences` message from the settings page: its name for the log and the
+/// usage count, and whether it is a 撤销 (which also gives the windows their places back).
+/// A name the program does not know counts as 「应用到所有栅栏」.
+pub(super) fn set_fences_verb(what: Option<&str>) -> (&'static str, bool) {
+    match what {
+        Some("apply_to_all_undo") => ("apply_to_all_undo", true),
+        Some("batch") => ("batch", false),
+        Some("batch_undo") => ("batch_undo", true),
+        _ => ("apply_to_all", false),
+    }
+}
+
+/// The settings page's rings: the windows that lose the ring and the ones that get it when
+/// the ringed windows change from `old` to `new`.
+pub(super) fn ring_changes(old: &[FenceId], new: &[FenceId]) -> (Vec<FenceId>, Vec<FenceId>) {
+    let off = old.iter().filter(|id| !new.contains(id)).copied().collect();
+    let on = new.iter().filter(|id| !old.contains(id)).copied().collect();
+    (off, on)
+}
+
 pub(super) fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let s = s.trim_start_matches('#');
     if s.len() != 6 {
@@ -65,6 +86,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "locked",
     "expandUpward",
     "raiseOnHover",
+    "dock",
     "excludeFromQuickHide",
     "opacity",
     "tint",
@@ -80,6 +102,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "reverse",
     "groupByDate",
     "foldersFirst",
+    "blendIcons",
     "labelLines",
     "openFoldersInside",
     "portalNavigate",
@@ -192,6 +215,8 @@ pub(super) enum FenceProp {
     /// 向上展开: the bottom edge stays put when the height changes.
     ExpandUpward(bool),
     RaiseOnHover(bool),
+    /// 停靠到屏幕两侧.
+    Dock(Option<HorizontalAnchor>),
     ExcludeFromQuickHide(bool),
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
@@ -221,8 +246,12 @@ pub(super) enum FenceProp {
     Layout(ViewLayout),
     Sort(SortMode),
     Reverse(bool),
+    /// 排序方向 of the settings page, true for 降序 (the CLI has `reverse`).
+    Descending(bool),
     GroupByDate(bool),
     FoldersFirst(bool),
+    /// 图标融入背景 of one fence (acts while the setting is on).
+    BlendIcons(bool),
     LabelLines(u8),
     /// 便签与待办: the whole text of a note fence.
     NoteText(String),
@@ -256,8 +285,10 @@ impl FenceProp {
                 | Self::Layout(_)
                 | Self::Sort(_)
                 | Self::Reverse(_)
+                | Self::Descending(_)
                 | Self::GroupByDate(_)
                 | Self::FoldersFirst(_)
+                | Self::BlendIcons(_)
                 | Self::LabelLines(_)
         )
     }
@@ -338,6 +369,12 @@ pub(super) fn parse_fence_prop(
         "locked" => FenceProp::Locked(as_bool()?),
         "expandUpward" => FenceProp::ExpandUpward(as_bool()?),
         "raiseOnHover" => FenceProp::RaiseOnHover(as_bool()?),
+        "dock" => FenceProp::Dock(match value.as_str() {
+            Some("left") => Some(HorizontalAnchor::Left),
+            Some("right") => Some(HorizontalAnchor::Right),
+            Some("none") => None,
+            _ => return Err(bad(&["left", "right", "none"])),
+        }),
         "excludeFromQuickHide" => FenceProp::ExcludeFromQuickHide(as_bool()?),
         "opacity" => {
             const ALLOWED: &[&str] = &["default", "clear", "solid", "transparent"];
@@ -422,8 +459,17 @@ pub(super) fn parse_fence_prop(
             })
         }
         "reverse" => FenceProp::Reverse(as_bool()?),
+        "sortOrder" => {
+            const ALLOWED: &[&str] = &["ascending", "descending"];
+            match value.as_str() {
+                Some("ascending") => FenceProp::Descending(false),
+                Some("descending") => FenceProp::Descending(true),
+                _ => return Err(bad(ALLOWED)),
+            }
+        }
         "groupByDate" => FenceProp::GroupByDate(as_bool()?),
         "foldersFirst" => FenceProp::FoldersFirst(as_bool()?),
+        "blendIcons" => FenceProp::BlendIcons(as_bool()?),
         "labelLines" => {
             const ALLOWED: &[&str] = &["0", "1", "2", "3"];
             match value.as_u64() {
@@ -502,19 +548,13 @@ pub(super) fn parse_fence_prop(
             },
         })),
         "smartConditions" => {
-            const ALLOWED: &[&str] =
-                &[r#"[{"cond":"ext","value":["pdf"]}, ...] (rule conditions but origin)"#];
+            const ALLOWED: &[&str] = &[
+                r#"[{"cond":"ext","value":["pdf"]}, ...] (rule conditions but origin and fromWeb)"#,
+            ];
             let conds: Vec<pecofence_core::Cond> = serde_json::from_value(value.clone())
                 .map_err(|e| IpcError::invalid_value(format!("smartConditions: {e}"), ALLOWED))?;
-            // 来源 says which desktop an icon came from: nothing a found file has.
-            if conds
-                .iter()
-                .any(|c| matches!(c, pecofence_core::Cond::Origin(_)))
-            {
-                return Err(IpcError::invalid_value(
-                    "origin is not a smart fence condition",
-                    ALLOWED,
-                ));
+            if let Some(why) = pecofence_core::smart::rule_only(&conds) {
+                return Err(IpcError::invalid_value(why, ALLOWED));
             }
             FenceProp::Smart(SmartChange::Conditions(conds))
         }
@@ -622,19 +662,23 @@ impl App {
         self.schedule_save();
     }
 
-    /// 向上展开 (a window-level flag: a tab sets its host's). Nothing moves: a rolled title row
-    /// stays where it is and its expanded rect is recorded again around it (switched on, above
-    /// it where it fits there, see `AppState::set_fence_bounds`; switched off, below it, like
-    /// any fence). An open fence keeps the edge it opened from until it rolls up.
+    /// 向上展开 (a window-level flag: a tab sets its host's). No window moves: a rolled title
+    /// row stays where it is and its expanded rect is recorded again around it (switched on,
+    /// above it where it fits there, see `AppState::set_fence_bounds`; switched off, below it,
+    /// like any fence). An open fence at rest keeps its rect and gets its title row at the
+    /// bottom (on) or back at the top (off) at once; its bounds are recorded with the edge it
+    /// keeps from now on (`FenceWindow::switch_expand_upward`).
     pub(super) fn set_fence_expand_upward(&mut self, fence: FenceId, on: bool) {
         let host = self.state.host_of(fence);
         self.state.set_expand_upward(host, on);
-        let rolled = self.fences.get(&host).and_then(|w| {
-            w.set_expand_upward(on)
-                .then(|| (w.rect(), w.expanded_height_px()))
+        // (A docked fence opens sideways: the choice waits until it is not.)
+        let on = self.state.fence(host).is_some_and(|f| f.opens_upward());
+        let record = self.fences.get(&host).and_then(|w| {
+            w.switch_expand_upward(on)
+                .map(|rolled| (w.rect(), w.expanded_height_px(), rolled))
         });
-        if let Some((rect, expanded)) = rolled {
-            self.record_bounds(host, rect, true, expanded, "expand upward");
+        if let Some((rect, expanded, rolled)) = record {
+            self.record_bounds(host, rect, rolled, expanded, "expand upward");
         }
         self.schedule_save();
     }
@@ -794,11 +838,20 @@ impl App {
         if follow {
             title_rgb = tint;
         }
-        // The other tabs whose title follows the window's tint follow the new one.
+        // The other tabs whose title follows the window's tint follow the new one, and so does
+        // the tint a tab keeps for itself (its colour bar has it) when it was the window's. One
+        // that came into the window with another tint keeps that until a tint is chosen on its
+        // own page.
         for tab in self.state.tabs_of(host) {
             let (tab_tint, tab_title, tab_size) = self.style_of(tab);
-            if tab != host && tab_title.is_some() && tab_title == old_tint {
-                self.state.set_style(tab, tab_tint, tint, tab_size);
+            let follows = |own: Option<[u8; 3]>| own.is_some() && own == old_tint;
+            let title = if follows(tab_title) { tint } else { tab_title };
+            let own = match tab == fence || follows(tab_tint) {
+                true => tint,
+                false => tab_tint,
+            };
+            if tab != host && (own, title) != (tab_tint, tab_title) {
+                self.state.set_style(tab, own, title, tab_size);
                 self.refresh_fence(tab);
             }
         }
@@ -1012,6 +1065,8 @@ impl App {
                 FenceKind::FolderPortal => "portal",
             },
             "host": (host_id != f.id).then(|| self.state.fence(host_id).map(|h| h.title.clone())),
+            // The fence whose window shows this one: its own id, or its tab host's.
+            "hostId": host_id,
             // 小工具: `{"kind": "note"}` for a note fence, null for one that shows items.
             "tool": f.tool,
             "tabbed": self.state.tabs_of(host_id).len() > 1,
@@ -1022,8 +1077,13 @@ impl App {
             "layout": layout_name(f.view.layout),
             // 排序方式 on the 栅栏 page (the fence menu's own choices).
             "sort": sort_name(self.state.shown_sort(f)),
-            "reverse": f.view.reverse,
+            "sortOrder": if self.state.shown_sort(f).descending(f.view.reverse) {
+                "descending"
+            } else {
+                "ascending"
+            },
             "foldersFirst": f.view.folders_first,
+            "blendIcons": f.view.blend_icons,
             "iconAlign": match f.view.icon_align {
                 IconAlign::Left => "left",
                 IconAlign::Center => "center",
@@ -1033,8 +1093,7 @@ impl App {
             "locked": h.locked,
             "expandUpward": h.expand_upward,
             "raiseOnHover": h.raise_on_hover,
-            // Docked at the top: only then the page shows 「悬停展开时显示在窗口前面」.
-            "dockedTop": self.docked_top(host_id),
+            "dock": h.dock.map_or(serde_json::json!("none"), |d| serde_json::json!(d)),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
             "tint": tint.map(hex),
@@ -1047,6 +1106,8 @@ impl App {
             "titleOnHover": title_on_hover,
             "transparentOnHover": h.appearance.as_ref().is_some_and(|a| a.transparent_on_hover),
             "hideWhenEmpty": f.hide_when_empty,
+            // 新栅栏也用这些设置: new fences look like this one now.
+            "likeNewFences": self.state.config.settings.is_like_new_fences(f, h),
             "desktopLayout": f.desktop_layout,
             "freePlacement": f.free_placement,
             "openFoldersInside": f.open_folders_inside,
@@ -1085,6 +1146,9 @@ impl App {
         } else {
             match parse_fence_prop(prop, &value) {
                 Ok(p) => {
+                    if let FenceProp::Sort(sort) = p {
+                        self.start_sort_direction(fence, sort);
+                    }
                     self.snap_held = is_live_tick(v);
                     self.apply_fence_prop(fence, p);
                     self.snap_held = false;
@@ -1104,31 +1168,36 @@ impl App {
     }
 
     /// `{"type":"setFences","what":…,"changes":[{"id":…,"prop":…,"value":…}, …]}` from the
-    /// page: 「应用到所有栅栏」 (`what` = `apply_to_all`) and its 撤销 (`apply_to_all_undo`) set
-    /// options on many fences and send one new state. Only the options of the 外观 and 布局
-    /// groups are taken, and none about icons on a tool fence.
+    /// page: options set on many fences, answered with one new state. `what` says who asks:
+    /// 「应用到所有栅栏」 (`apply_to_all`) and its 撤销 (`apply_to_all_undo`), or one option
+    /// changed while several fences are edited together (`batch`) and its 撤销 (`batch_undo`).
+    /// Only the options of the 外观 and 布局 groups and four switches of 行为 are taken, and
+    /// none about icons on a tool fence.
     pub(super) fn on_set_fences(&mut self, v: &serde_json::Value) {
         const PROPS: &[&str] = &[
+            "locked",
+            "hideWhenEmpty",
+            "excludeFromQuickHide",
+            "expandUpward",
             "opacity",
             "transparentOnHover",
             "tint",
             "tintTitleOnly",
             "titleColor",
             "titleSize",
+            "textSize",
             "titleOnHover",
             "layout",
             "sort",
-            "reverse",
+            "sortOrder",
             "foldersFirst",
+            "blendIcons",
             "iconSize",
             "spacingPx",
             "labelLines",
             "iconAlign",
         ];
-        let what = match v.get("what").and_then(|w| w.as_str()) {
-            Some("apply_to_all_undo") => "apply_to_all_undo",
-            _ => "apply_to_all",
-        };
+        let (what, undo) = set_fences_verb(v.get("what").and_then(|w| w.as_str()));
         let changes = v.get("changes").and_then(|c| c.as_array());
         // 撤销 gives each window back its place and height too: spacing, name lines and icon
         // size fit a fence's height to its icons, the cell snap can move it left. A window moved
@@ -1140,7 +1209,7 @@ impl App {
             .filter(|f| f.tab_host.is_none())
             .map(|f| f.id)
             .collect();
-        let put_back: Vec<(FenceId, RECT)> = if what == "apply_to_all_undo" {
+        let put_back: Vec<(FenceId, RECT)> = if undo {
             std::mem::take(&mut self.apply_to_all_rects)
                 .into_iter()
                 .filter(|(id, before, after)| {
@@ -1157,6 +1226,7 @@ impl App {
             .collect();
         let (mut changed, mut skipped) = (0, 0);
         let mut fences = std::collections::HashSet::new();
+        let mut option = None;
         self.fits_at_once = true;
         for c in changes.into_iter().flatten() {
             let fence = c
@@ -1175,10 +1245,17 @@ impl App {
             };
             match parse_fence_prop(prop, &value) {
                 Ok(p) if !(is_tool && p.is_about_icons()) => {
+                    // 撤销 gives each fence its order and its direction back, one after the other.
+                    if let FenceProp::Sort(sort) = p
+                        && !undo
+                    {
+                        self.start_sort_direction(fence, sort);
+                    }
                     if self.apply_fence_prop(fence, p) {
                         changed += 1;
                     }
                     fences.insert(fence);
+                    option.get_or_insert(prop);
                     // As after one change of the CLI: the fences below make room for this one
                     // (its final height, see `fits_at_once`) before the next grows, so the last
                     // one in a column is the one kept short.
@@ -1194,25 +1271,69 @@ impl App {
         self.fits_at_once = false;
         let placed = put_back.len();
         for (id, rect) in put_back {
-            self.put_fence_at(id, rect);
+            self.put_fence_at(id, rect, None);
         }
         if placed > 0 {
             self.reflow_pushed();
         }
-        if what == "apply_to_all" {
+        if !undo {
             self.apply_to_all_rects = rects_before
                 .into_iter()
                 .filter_map(|(id, before)| Some((id, before?, self.saved_rect(id)?)))
                 .collect();
         }
+        // The first option of the message: a change of fences edited together has one.
+        let prop = option.unwrap_or("-");
         tracing::info!(
             what,
+            prop,
             fences = fences.len(),
             changed,
             skipped,
             placed,
             "settings: options set on several fences"
         );
+        pecofence_core::usage::event_named("settings.fence", what);
+        // One option set on fences that are edited together also counts by its name, as the
+        // same option set on one fence does.
+        if what == "batch"
+            && let Some(option) = option
+        {
+            pecofence_core::usage::event_named("settings.fence", option);
+        }
+        self.push_settings_state();
+    }
+
+    /// `{"type":"setNewFences","id":…}` from the page: fences made from now on take the 外观 and
+    /// 布局 of that fence (新栅栏也用这些设置); `id` null (恢复默认): the built-in ones again. The
+    /// fences that exist keep theirs.
+    pub(super) fn on_set_new_fences(&mut self, v: &serde_json::Value) {
+        let id = v.get("id").and_then(|i| i.as_str());
+        let mut settings = self.state.config.settings.clone();
+        let what = match id.map(uuid::Uuid::parse_str) {
+            None => {
+                settings.drop_new_fences();
+                "new_fences_default"
+            }
+            Some(id) => {
+                let fence = id.ok().and_then(|id| self.state.fence(id));
+                let Some(fence) = fence else {
+                    tracing::warn!("settings: new fences like a fence that is gone");
+                    return;
+                };
+                let window = self.state.fence(self.state.host_of(fence.id));
+                settings.take_new_fences(fence, window.unwrap_or(fence));
+                "new_fences"
+            }
+        };
+        tracing::info!(
+            what,
+            fence = id,
+            look = ?settings.new_fences.as_ref().map(|n| &n.appearance),
+            view = ?settings.new_fence_view(),
+            "settings: what new fences look like"
+        );
+        self.apply_settings(settings, "settings");
         pecofence_core::usage::event_named("settings.fence", what);
         self.push_settings_state();
     }
@@ -1221,6 +1342,7 @@ impl App {
     /// module docs). Returns whether the persisted state actually changed.
     pub(super) fn apply_fence_prop(&mut self, fence: FenceId, prop: FenceProp) -> bool {
         let host = self.state.host_of(fence);
+        self.end_docking(host);
         let before = (
             self.state.fence(fence).cloned(),
             self.state.fence(host).cloned(),
@@ -1279,8 +1401,10 @@ impl App {
                 {
                     a.end_hover_front(w.hwnd());
                 }
+                self.sync_dock_edges();
                 self.schedule_save();
             }
+            FenceProp::Dock(side) => self.set_fence_dock(fence, side),
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),
@@ -1331,6 +1455,11 @@ impl App {
                 self.refresh_fence(fence);
                 self.schedule_save();
             }
+            FenceProp::Descending(on) => {
+                self.set_sort_direction(fence, on);
+                self.refresh_fence(fence);
+                self.schedule_save();
+            }
             FenceProp::GroupByDate(on) => {
                 self.state.set_group_by_date(fence, on);
                 self.refresh_fence(fence);
@@ -1339,6 +1468,16 @@ impl App {
             FenceProp::FoldersFirst(on) => {
                 self.state.set_folders_first(fence, on);
                 self.refresh_fence(fence);
+                self.schedule_save();
+            }
+            FenceProp::BlendIcons(on) => {
+                if let Some(f) = self.state.fence_mut(fence)
+                    && f.view.blend_icons != on
+                {
+                    f.view.blend_icons = on;
+                    self.state.mark_dirty();
+                }
+                self.show_grid(fence);
                 self.schedule_save();
             }
             FenceProp::LabelLines(lines) => {
@@ -1361,5 +1500,41 @@ impl App {
             self.state.fence(host).cloned(),
         );
         before != after
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ring_changes, set_fences_verb};
+
+    /// The settings page's `setFences`: 应用到所有栅栏 and a change of several fences edited
+    /// together are applies, their 撤销 are undos; an unknown name is 应用到所有栅栏.
+    #[test]
+    fn set_fences_knows_its_four_verbs() {
+        assert_eq!(
+            set_fences_verb(Some("apply_to_all")),
+            ("apply_to_all", false)
+        );
+        assert_eq!(
+            set_fences_verb(Some("apply_to_all_undo")),
+            ("apply_to_all_undo", true)
+        );
+        assert_eq!(set_fences_verb(Some("batch")), ("batch", false));
+        assert_eq!(set_fences_verb(Some("batch_undo")), ("batch_undo", true));
+        assert_eq!(set_fences_verb(Some("other")), ("apply_to_all", false));
+        assert_eq!(set_fences_verb(None), ("apply_to_all", false));
+    }
+
+    /// The rings of the settings page: a window that is no longer edited loses the ring, a
+    /// new one gets it, one that stays is in neither list.
+    #[test]
+    fn rings_change_only_where_the_edited_windows_change() {
+        let id = |n: u128| uuid::Uuid::from_u128(n);
+        let (off, on) = ring_changes(&[id(1), id(2)], &[id(2), id(3)]);
+        assert_eq!((off, on), (vec![id(1)], vec![id(3)]));
+        let (off, on) = ring_changes(&[], &[id(1), id(2)]);
+        assert_eq!((off, on), (vec![], vec![id(1), id(2)]));
+        let (off, on) = ring_changes(&[id(1), id(2)], &[]);
+        assert_eq!((off, on), (vec![id(1), id(2)], vec![]));
     }
 }

@@ -29,6 +29,9 @@ const PEEK_SHELL_SETTLE: Duration = Duration::from_millis(500);
 /// The one late look of `peek_keyboard_left`: a window of the Peek lost the keyboard and no
 /// window had it yet.
 const PEEK_FRONT_LATE_MS: u32 = 30;
+/// `App::arm_held_retry`: the first pause and the longest one.
+const HELD_RETRY_FIRST_MS: u32 = 3_000;
+const HELD_RETRY_MAX_MS: u32 = 300_000;
 /// Frames between making a covered fence transparent and raising it over the window that hides
 /// it: the opacity reaches the compositor only when the message loop has run again, and the
 /// fence must not come over the window while it is still opaque on screen.
@@ -169,6 +172,9 @@ impl App {
                 hotkey::register(hwnd, HOTKEY_PEEK, c.mods | hotkey::mods::NOREPEAT, c.vk)
             });
             self.peek_hotkey = registered;
+            if registered != Some(h) {
+                self.arm_held_retry("the Peek shortcut");
+            }
             // Before the notices: with 「显示托盘图标」 off the icon stays while no shortcut
             // works (the notice names the tray menu) and leaves again once one does.
             self.apply_tray_wanted("peek shortcut");
@@ -208,6 +214,62 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Something was held by another process when PecoFence asked for it (`what`: the chosen
+    /// Peek shortcut, the command line's pipe): it is asked for again after
+    /// `HELD_RETRY_FIRST_MS`, then after twice that, up to once every `HELD_RETRY_MAX_MS`.
+    /// Both were asked for only at the start and at a change of the settings: a previous copy
+    /// that had not quite ended, or a program that let the keys go later, left this run on
+    /// the fallback and without the command line until then (feedback #329).
+    pub(super) fn arm_held_retry(&mut self, what: &'static str) {
+        if self.held_retry_ms != 0 {
+            return;
+        }
+        self.held_retry_ms = HELD_RETRY_FIRST_MS;
+        tracing::info!(
+            what,
+            first_ms = HELD_RETRY_FIRST_MS,
+            max_ms = HELD_RETRY_MAX_MS,
+            "held by another process: it is asked for again later"
+        );
+        window::set_timer(self.control.hwnd(), TIMER_HELD_RETRY, HELD_RETRY_FIRST_MS);
+    }
+
+    /// `TIMER_HELD_RETRY`: see `arm_held_retry`.
+    pub(super) fn retry_held(&mut self) {
+        let hwnd = self.control.hwnd();
+        window::kill_timer(hwnd, TIMER_HELD_RETRY);
+        let after_ms = std::mem::take(&mut self.held_retry_ms);
+        if self._ipc.is_none()
+            && let Some(name) = self.ipc_pipe.clone()
+        {
+            self._ipc = IpcServer::start(&name, hwnd, self.ipc_pending.clone(), true);
+            if self._ipc.is_some() {
+                tracing::info!(after_ms, "the command line's pipe is free again: taken");
+            }
+        }
+        let peek = &self.state.config.settings.peek;
+        let want = (peek.enabled && !peek.double_ctrl).then(|| peek.chosen_hotkey());
+        // The settings page records a shortcut: `resume_hotkeys` asks for all of them.
+        if let Some(h) = want.filter(|_| !self.hotkeys_paused && want != self.peek_hotkey) {
+            // On a fallback only the chosen one is news; with none, any of them.
+            let free = self.hotkey_free(h)
+                || (self.peek_hotkey.is_none() && FALLBACKS.iter().any(|c| self.hotkey_free(*c)));
+            if free {
+                tracing::info!(after_ms, wanted = %h, "a Peek shortcut is free again: asked for");
+                self.sync_peek_hotkey();
+                self.push_settings_state();
+            }
+        }
+        let waits = (self._ipc.is_none() && self.ipc_pipe.is_some())
+            || (want.is_some() && want != self.peek_hotkey);
+        if waits {
+            self.held_retry_ms = after_ms.saturating_mul(2).clamp(1, HELD_RETRY_MAX_MS);
+            window::set_timer(hwnd, TIMER_HELD_RETRY, self.held_retry_ms);
+        } else {
+            tracing::info!(after_ms, "nothing is held by another process any more");
         }
     }
 
@@ -377,6 +439,7 @@ impl App {
                 self.peek_raise_in = Some(0);
                 window::set_timer(self.control.hwnd(), TIMER_PEEK_RAISE, PEEK_RAISE_LIMIT_MS);
                 self.ctx.frames.request();
+                self.show_search_with_peek();
             } else {
                 self.end_peek("hotkey or tray menu");
             }
@@ -386,6 +449,7 @@ impl App {
             return;
         }
         self.note_search_dialog();
+        pecofence_platform::hangwatch::part_now();
         // The desktop or a fence has the keyboard now: it gets it back when the user closes
         // the Peek (`end_peek`).
         let front = desktop::foreground_window();
@@ -435,6 +499,9 @@ impl App {
         if animating || !held.is_empty() {
             self.ctx.frames.request();
         }
+        if self.show_search_with_peek() {
+            return;
+        }
         // The search box's window is made once the Peek's own first frames are out.
         window::set_timer(
             self.control.hwnd(),
@@ -450,9 +517,8 @@ impl App {
         if self.peek.as_ref().is_none_or(|p| p.is_closing()) || crate::peek_search::is_open() {
             return;
         }
-        let fences = self.fence_plates(|_| true);
         let dark = self.theme_mode == ThemeMode::Dark;
-        crate::peek_search::prepare(self.queue.clone(), dark, &fences);
+        crate::peek_search::prepare(self.queue.clone(), dark, &self.in_sight());
     }
 
     /// The fences another program's window hides completely do not pop up over it: each is made
@@ -598,12 +664,13 @@ impl App {
     }
 
     /// A file drag out of a fence started (`true`) or came back to a fence, the desktop or Esc
-    /// (`false`) during the Peek: the dimmer fades out while it runs, so the window the file
-    /// goes to shows as it is, and fades in again after it (the pointer passes through it
-    /// meanwhile, see `peek::set_drag_click_through`).
+    /// (`false`) during the Peek: the dimmer and the search box fade out while it runs, so the
+    /// window the file goes to shows as it is, and fade in again after it (the pointer passes
+    /// through them meanwhile, see `peek::set_drag_click_through`).
     pub(super) fn peek_drag(&mut self, dragging: bool) {
         if let Some(p) = self.peek.as_mut() {
             p.set_dragging(dragging, Instant::now());
+            crate::peek_search::set_dragging(dragging);
             self.ctx.frames.request();
         }
     }
@@ -745,7 +812,8 @@ impl App {
     /// double Ctrl opens with the box; feedback #240: Delete on the file just clicked went to
     /// the empty box). The dimmer takes the keyboard and hands the keys on to that fence, as
     /// in a Peek without the box; the box stays open, and typing goes back into it
-    /// (`peek_search_type`).
+    /// (`peek_search_type`). The same when an arrow key or Tab in the empty box has gone into
+    /// a fence (`peek_search::on_key`).
     pub(super) fn peek_keys_to_fence(&mut self) {
         let peeking = self.peek.as_ref().filter(|p| !p.is_closing());
         // A note's editor or a name box the same press opened has the keyboard by now.
@@ -758,7 +826,7 @@ impl App {
             from_box,
             from_nobody,
             taken,
-            "peek: a fence was pressed while the search box or no window had the keyboard; the keys go to that fence"
+            "peek: a fence was pressed, or entered by a key, while the search box or no window had the keyboard; the keys go to that fence"
         );
     }
 
@@ -795,12 +863,47 @@ impl App {
         self.update_peek_search();
     }
 
+    /// 打开速览时显示搜索框: the Peek that starts brings its empty search box. Not a Peek of one
+    /// plugin's window (its shortcut), whose keys are the plugin's, and not one opened while a
+    /// file of another program is held: it is to go into a fence, which the box might cover.
+    /// False when it brings none.
+    fn show_search_with_peek(&mut self) -> bool {
+        if !self.state.config.settings.peek.show_search || self.peek_only.is_some() {
+            return false;
+        }
+        if window::primary_button_down_async() {
+            tracing::info!("peek: a mouse button is held, no search box until something is typed");
+            return false;
+        }
+        tracing::info!("peek: the search box shows before anything is typed");
+        self.open_empty_search();
+        true
+    }
+
+    /// The search box with nothing typed yet.
+    pub(super) fn open_empty_search(&mut self) {
+        if !crate::peek_search::is_open() {
+            self.open_peek_search("");
+            self.update_peek_search();
+        }
+    }
+
     /// Opens the search box with `text`: in the upper middle of the screen, or beside the
     /// fences in sight when it would cover one there.
     pub(super) fn open_peek_search(&mut self, text: &str) {
-        let fences = self.fence_plates(|_| true);
         let dark = self.theme_mode == ThemeMode::Dark;
-        crate::peek_search::open(text, self.queue.clone(), dark, &fences);
+        crate::peek_search::open(text, self.queue.clone(), dark, &self.in_sight());
+    }
+
+    /// What the search box keeps clear of as it opens.
+    fn in_sight(&self) -> crate::peek_search::InSight {
+        crate::peek_search::InSight {
+            fences: self.fence_plates(|_| true),
+            icons: (self.fences.values())
+                .filter(|w| desktop::is_visible(w.hwnd()) && w.is_desktop_arranged())
+                .flat_map(|w| w.icon_rects())
+                .collect(),
+        }
     }
 
     /// Screen rectangles of the fences in sight that `pick` takes, for the search box to keep
@@ -965,9 +1068,16 @@ impl App {
                 self.peek_left_held = Some(reason);
                 return;
             }
-            // The same change, reported after the Peek got the keyboard.
+            // The same change, reported after the Peek got the keyboard. Not after an open
+            // made from this Peek (`peek_open`): then it is the opened window's request, which
+            // Windows refused because a press on a fence came after the open. Kept, the Peek
+            // stayed over that window, dimmed behind it, until the user ended it (GitHub #273);
+            // it ends as it does when the opened window comes to the front.
             let front = desktop::foreground_window();
-            if reason == "another window came to the front" && self.peek_window_in_front(front) {
+            if reason == "another window came to the front"
+                && self.peek_window_in_front(front)
+                && self.peek_open.is_none()
+            {
                 tracing::info!(
                     reason,
                     class = %desktop::class_name(front),
@@ -1114,6 +1224,7 @@ impl App {
         self.peek = None;
         self.peek_from = None;
         self.peek_only = None;
+        self.peek_plugin = None;
         // A Peek opened from the desktop (or a fence) and closed by the user: the keyboard
         // goes back there. With the dimmer gone Windows gave it to the next window in line,
         // the taskbar, and the arrow keys moved through the taskbar's buttons.
@@ -1129,12 +1240,16 @@ impl App {
             // The search box that Esc closed still has the keyboard while it fades out; when
             // it is gone the keyboard goes to the next window in line all the same.
             let search = class == "PecoFence.PeekSearch";
-            let taskbar = front.0.is_null() || card || search || class == "Shell_TrayWnd";
+            // Explorer keeps the window of Windows 11's desktop menu, empty, once that menu was
+            // open: it can be the next in line, too.
+            let menu = crate::anchor::is_desktop_menu_host(front);
+            let taskbar = front.0.is_null() || card || search || menu || class == "Shell_TrayWnd";
             let given = taskbar && window::claim_foreground(back);
             tracing::debug!(
                 taskbar,
                 card,
                 search,
+                menu,
                 given,
                 "peek ended: the keyboard goes back to where it was"
             );

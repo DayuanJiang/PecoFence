@@ -156,6 +156,18 @@ Case 'PecoFence started with the fences rolled up'
 PfQuit; PfStart; CloseNotice | Out-Null
 foreach ($layer in 'light', 'web') { $null = Until { State "me-$layer" ('"' + $layer + ' two"') } 40; $r = Call "me-$layer" ('"' + $layer + ' two"') 'echo' '{"text":"since the start"}'; Check "$($layer): a fence that was rolled up since the start answers" ($r.out -eq '"since the start"') "$($r.out) $($r.code)"; Pf fence unroll "$layer two" | Out-Null }
 
+Case 'plugins as tabs of one window'
+foreach ($n in 'light two', 'web two') { Pf fence merge $n --into none | Out-Null }
+Start-Sleep -Seconds 1
+function MeTabs($when) {
+  foreach ($layer in 'light', 'web') { $r = Call "me-$layer" ('"' + $layer + ' two"') 'echo' '{"text":"tab"}'; Check "$($layer): a tab answers $when" ($r.out -eq '"tab"') "$($r.out) $($r.code) $($r.error.message); shown: $((PfFence 'none').activeTab)" }
+}
+MeTabs 'after the merge, whichever tab shows'
+PfQuit; PfStart; CloseNotice | Out-Null; Start-Sleep -Seconds 5
+MeTabs 'after a start in which it was never shown'
+foreach ($n in 'light two', 'web two') { Pf fence detach $n | Out-Null }; Start-Sleep -Seconds 1
+$null = Until { State 'me-web' '"web two"' } 40
+
 Case 'a handler that never comes back'
 $c = MeStart (MeLine 'me-light' '"light two"' 'spin') '{}'; $r = MeEnd $c
 Check 'light: the plugin is stopped at once, the call ends with an error' ($r.code -eq 'plugin_runtime_gone' -and $r.ms -lt 3000) "$($r.code) after $($r.ms) ms"

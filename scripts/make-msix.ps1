@@ -44,6 +44,8 @@ if (-not $SkipBuild) {
   # feature (schemars) into pecofence.exe.
   cargo build --locked --release -p pecofence-cli --target-dir $TargetDir
   if ($LASTEXITCODE -ne 0) { throw "cargo build (pecofence-cli) failed" }
+  cargo build --locked --release -p pecofence-menu --target-dir $TargetDir
+  if ($LASTEXITCODE -ne 0) { throw "cargo build (pecofence-menu) failed" }
 }
 
 if (-not $Version) {
@@ -64,13 +66,16 @@ if (-not $stage.StartsWith($distRoot + [IO.Path]::DirectorySeparatorChar, [Strin
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
-# Payload: identical to the portable ZIP minus the portable README.
+# Payload: the portable ZIP minus the portable README, plus the menu command.
 $release = Join-Path $TargetDir "release"
 Copy-Item -LiteralPath (Join-Path $release "pecofence.exe") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $release "pecofence-watchdog.exe") -Destination $stage
 # The shell helper: started by pecofence.exe from the package, so it keeps the package's identity.
 Copy-Item -LiteralPath (Join-Path $release "pecofence-shell.exe") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $release "pecofence-cli.exe") -Destination $stage
+# The command in Windows' desktop menu, declared by the manifest. It is in no other edition's
+# files: the Release workflow keeps it as the artifact pecofence-store-menu.
+Copy-Item -LiteralPath (Join-Path $release "pecofence_menu.dll") -Destination $stage
 Copy-Item -LiteralPath "third_party/webview2/WebView2Loader.x64.dll" -Destination (Join-Path $stage "WebView2Loader.dll")
 Copy-Item -LiteralPath "third_party/webview2/LICENSE.txt" -Destination (Join-Path $stage "LICENSE-WebView2Loader.txt")
 Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $stage "LICENSE.txt")
@@ -82,7 +87,7 @@ if ($LASTEXITCODE -ne 0) { throw "License notice generation failed" }
 if ($LASTEXITCODE -ne 0) { throw "Asset generation failed" }
 
 # Manifest with the Partner Center identity filled in.
-$manifest = Get-Content -LiteralPath "packaging/msix/AppxManifest.xml" -Raw
+$manifest = Get-Content -LiteralPath "packaging/msix/AppxManifest.xml" -Raw -Encoding UTF8
 $manifest = $manifest.Replace("__IDENTITY_NAME__", [string]$id.identityName)
 $manifest = $manifest.Replace("__IDENTITY_PUBLISHER__", [string]$id.publisher)
 $manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", [string]$id.publisherDisplayName)
@@ -91,14 +96,37 @@ if ($manifest -match "__[A-Z_]+__") { throw "Unreplaced manifest token: $($Match
 $manifestPath = Join-Path $stage "AppxManifest.xml"
 [IO.File]::WriteAllText($manifestPath, $manifest, (New-Object Text.UTF8Encoding $false))
 
-# Resource index so scale-qualified assets resolve.
+# The name of the second Start menu entry (ms-resource:SettingsEntry in the manifest) in each
+# language of the manifest: the settings window's title in locales/<language>.json, whose keys
+# are the Chinese (zh-CN) texts.
+$settingsKey = "PecoFence " + [char]0x8BBE + [char]0x7F6E
+foreach ($lang in ([regex]::Matches($manifest, '<Resource Language="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })) {
+    $name = $settingsKey
+    if ($lang -ne "zh-CN") {
+        $file = if ($lang -eq "en-US") { "locales/en.json" } else { "locales/$lang.json" }
+        $text = [IO.File]::ReadAllText((Join-Path $root $file), [Text.Encoding]::UTF8)
+        $found = [regex]::Match($text, '"' + [regex]::Escape($settingsKey) + '"\s*:\s*("(?:[^"\\]|\\.)*")')
+        if (-not $found.Success) { throw "No settings window title in $file" }
+        $name = [string]($found.Groups[1].Value | ConvertFrom-Json)
+    }
+    $strings = Join-Path $stage "Strings\$lang"
+    New-Item -ItemType Directory -Path $strings -Force | Out-Null
+    $resw = '<?xml version="1.0" encoding="utf-8"?><root><data name="SettingsEntry" xml:space="preserve"><value>' + [Security.SecurityElement]::Escape($name) + '</value></data></root>'
+    [IO.File]::WriteAllText((Join-Path $strings "Resources.resw"), $resw, (New-Object Text.UTF8Encoding $false))
+}
+
+# Resource index so scale-qualified assets and the entry's name resolve. The strings of every
+# language go into resources.pri itself: language resource packs belong to a bundle.
 $priConfig = Join-Path $distRoot "pecofence-$Version-priconfig.xml"
 if (Test-Path -LiteralPath $priConfig) { Remove-Item -LiteralPath $priConfig }
 & $makepri createconfig /cf $priConfig /dq en-US /pv 10.0.0 /o
 if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed" }
+$config = [IO.File]::ReadAllText($priConfig)
+[IO.File]::WriteAllText($priConfig, ($config -replace '\s*<autoResourcePackage qualifier="Language"\s*/>', ''))
 & $makepri new /pr $stage /cf $priConfig /of (Join-Path $stage "resources.pri") /mn $manifestPath /o
 if ($LASTEXITCODE -ne 0) { throw "makepri new failed" }
 Remove-Item -LiteralPath $priConfig
+Remove-Item -LiteralPath (Join-Path $stage "Strings") -Recurse -Force
 
 $msix = Join-Path $distRoot "pecofence-$Version-x64.msix"
 if (Test-Path -LiteralPath $msix) { Remove-Item -LiteralPath $msix }

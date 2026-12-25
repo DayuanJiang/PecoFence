@@ -217,6 +217,11 @@ pub struct FenceDto {
     /// Whether pointer hover raises this window above normal windows while docked at the top.
     #[serde(default)]
     pub raise_on_hover: bool,
+    /// The side edge of its screen the fence is docked at, if any: `rect` lies flush with it,
+    /// with the top of the strip that shows there and the size of the open fence;
+    /// `windowRect` is what shows.
+    #[serde(default)]
+    pub dock: Option<pecofence_core::HorizontalAnchor>,
     /// The bottom edge is the one that stays put: an `expandUpward` fence that opened upward,
     /// or rolled up with its title row at the bottom of `rect` (`fence resize` keeps it).
     #[serde(default)]
@@ -292,6 +297,9 @@ pub struct FenceDto {
     /// Folders above files in any sorted order (not manual, not grouped by date).
     #[serde(default)]
     pub folders_first: bool,
+    /// 图标融入背景 (the setting `icons.chameleon`) takes in this fence's icons.
+    #[serde(default)]
+    pub blend_icons: bool,
     /// Lines of the label under each icon in the icons layout, 0 to 3 (0: no labels).
     pub label_lines: u8,
     /// Regular fences: double-clicking a folder or a folder shortcut opens it inside the fence
@@ -382,6 +390,11 @@ pub struct ItemDto {
     /// Command-line arguments of a `.lnk` (`null` when it has none).
     #[serde(default)]
     pub shortcut_arguments: Option<String>,
+    /// Where a file of a cloud folder (OneDrive) is: `online` (only online), `here` (on this
+    /// PC), `kept` (always kept on this PC); `null` for any other file, and for a folder
+    /// whose attributes do not say.
+    #[serde(default)]
+    pub cloud: Option<String>,
     pub fence: Uuid,
     pub fence_title: String,
     /// `user` | `rule` | `migration` | `portal` (folder portal contents are not assigned).

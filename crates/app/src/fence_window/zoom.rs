@@ -1,6 +1,7 @@
 //! Double-click on a fence's empty background: the fence grows to a centred box on its
 //! monitor and every icon in it grows with it; a second double-click on the background puts
-//! it back, icons included.
+//! it back, icons included. A press of the middle button anywhere in the fence does the same
+//! (`zoom_by_middle_button`).
 //!
 //! The zoom is a window-local, transient state: the window moves itself and never tells the
 //! app's layout about it, so no other fence is pushed, moved or re-saved while it runs. The
@@ -57,8 +58,22 @@ impl FenceViewState {
     /// (divider, chevron, note, script row, button, scrollbar, tab) before it gets here; the
     /// checks below are the ones that also matter for a double-click that reached the end.
     pub(super) fn zoom_blank_at(&self, x: i32, y: i32) -> bool {
+        self.zoom_possible()
+            && self.hit_item(x, y).is_none()
+            && !self.title_row_at(x, y)
+            && !self.chevron_at(x, y)
+            && !self.view_button_at(x, y)
+            && !self.up_button_at(x, y)
+            && !self.count_capsule_at(x, y)
+            && !self.lock_glyph_at(x, y)
+            && !self.in_note_text(x, y)
+            && self.tab_at(x, y).is_none()
+    }
+
+    /// What refuses a zoom wherever the pointer is.
+    fn zoom_possible(&self) -> bool {
         // 双击空白放大 (`zoom.enabled`), off by default, refuses a new zoom; one that is open
-        // still answers the double-click that puts it back.
+        // still answers the gesture that puts it back.
         if !self.behavior.zoom_enabled.get() && !self.zoom_busy() {
             return false;
         }
@@ -73,14 +88,21 @@ impl FenceViewState {
             && self.roll_anim.is_none()
             && self.height_anim.is_none()
             && self.glide.is_none()
-            && self.hit_item(x, y).is_none()
-            && !self.title_row_at(x, y)
-            && !self.chevron_at(x, y)
-            && !self.up_button_at(x, y)
-            && !self.count_capsule_at(x, y)
-            && !self.lock_glyph_at(x, y)
-            && !self.in_note_text(x, y)
-            && self.tab_at(x, y).is_none()
+    }
+
+    /// A press of the middle button zooms the fence wherever it lands, also on an icon, on
+    /// the title row and on an edge (GitHub #325: a small fence full of icons has no empty
+    /// spot to double-click). The same switch and the same refusals as the double-click, and
+    /// three more: a tool has no icons to grow (a web plugin's page gets the button itself,
+    /// before this), during a Peek a press belongs to the Peek, and a drag or a rectangle
+    /// under way is not interrupted. A zoom that is open still closes while a tool shows: it
+    /// was opened on a tab of icons, and the window then switched to a tool's tab.
+    pub(super) fn zoom_by_middle_button(&self) -> bool {
+        self.zoom_possible()
+            && (!self.shows_tool() || self.zoom_busy())
+            && !self.behavior.floating.get()
+            && self.drag.is_none()
+            && self.marquee.is_none()
     }
 
     /// A double-click on the background. Opening, zoomed at rest and closing all answer to

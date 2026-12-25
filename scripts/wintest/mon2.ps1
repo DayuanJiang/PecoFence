@@ -126,6 +126,9 @@ function Mon2Pair([int]$W = 2560, [int]$H = 1440, [int]$ScaleA = 150, [int]$Scal
   $lines = @($ms.Trim() -split "`n" | ForEach-Object { $_.Trim() })
   $vdd = @($lines | Where-Object { $_ -notmatch 'DISPLAY1\|' }) | Select-Object -First 1
   $hv = @($lines | Where-Object { $_ -match 'DISPLAY1\|' }) | Select-Object -First 1
+  # A console box has two virtual monitors and no Hyper-V display. hyperv/vdd-two-monitors.ps1 has arranged them
+  # before the steps, with the sizes and scales asked for here; a change from here brings the box's basic display back.
+  if (-not $hv -and $lines.Count -ge 2) { Log "two virtual monitors, arranged before: $($lines -join ' / ')"; return @($lines | ForEach-Object { ($_ -split '\|')[0] }) }
   Check 'the guest has two monitors (the Hyper-V display and the virtual one)' ($lines.Count -ge 2 -and $vdd -and $hv) ($lines -join ' / ')
   $a = ($vdd -split '\|')[0]; $b = ($hv -split '\|')[0]
   Log "res A: $([Mon2]::Res($a, $W, $H))"; Start-Sleep -Seconds 3

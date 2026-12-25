@@ -119,22 +119,25 @@ function SendToByExplorer($name) {
   $h = [IntPtr]$w.HWND
   for ($k = 0; $k -lt 4 -and [L]::GetForegroundWindow() -ne $h; $k++) { Start-Sleep -Milliseconds 500; TitleClick $h }
   if ([L]::GetForegroundWindow() -ne $h) { Log "Explorer not in front; fg $(Fg)"; return 'Explorer not in front' }
-  $w.Document.SelectItem($w.Document.Folder.ParseName($name), 29)
-  Start-Sleep -Milliseconds 500
-  Chord 0x10 0x79
-  Start-Sleep -Milliseconds 700
-  $m = MenuWin 1
-  if ($m -eq [IntPtr]::Zero) {
-    # Windows 11's menu, opened from the keyboard, shows access keys: W is Show more options.
-    [G]::Press(0x57)
-    $m = MenuWin 3
-  }
-  if ($m -eq [IntPtr]::Zero) {
+  # Now and then File Explorer opens no menu at the first asking: once more then.
+  $p = $null
+  foreach ($try in 1, 2) {
+    $w.Document.SelectItem($w.Document.Folder.ParseName($name), 29)
+    Start-Sleep -Milliseconds 500
+    Chord 0x10 0x79
+    Start-Sleep -Milliseconds 700
+    $m = MenuWin 1
+    if ($m -eq [IntPtr]::Zero) {
+      # Windows 11's menu, opened from the keyboard, shows access keys: W is Show more options.
+      [G]::Press(0x57)
+      $m = MenuWin 3
+    }
+    if ($m -ne [IntPtr]::Zero) { break }
     $p = ShowMorePoint
-    if (-not $p) { Log "no menu; fg $(Fg)"; [G]::Press(0x1B); return 'no menu' }
-    [G]::Click($p[0], $p[1])
-    $m = MenuWin 5
+    if ($p) { [G]::Click($p[0], $p[1]); $m = MenuWin 5; break }
+    Log "no menu at try $($try); fg $(Fg)"; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
   }
+  if (-not $p -and $m -eq [IntPtr]::Zero) { return 'no menu' }
   if ($m -eq [IntPtr]::Zero) { [G]::Press(0x1B); return 'no classic menu' }
   return (PickSendToDesktop $m)
 }

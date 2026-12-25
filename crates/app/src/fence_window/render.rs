@@ -21,14 +21,6 @@ pub(super) fn sort_column(sort: SortMode) -> Option<HeaderColumn> {
     }
 }
 
-/// Whether the details header's chevron points down (the largest value on top), as File
-/// Explorer's does. 修改日期 and 大小 start with the newest and the largest, in Explorer too, so
-/// their first order is the descending one and 倒序 the ascending one; 名称 and 类型 start
-/// ascending. The chevron pointed up for every column's first order (feedback #217).
-pub(super) fn sort_descending(sort: SortMode, reverse: bool) -> bool {
-    matches!(sort, SortMode::Date | SortMode::Size) != reverse
-}
-
 pub(super) fn column_sort(c: DetailColumn) -> SortMode {
     match c {
         DetailColumn::Name => SortMode::Name,
@@ -78,6 +70,9 @@ pub(super) enum ChromeKey {
     Count,
     /// The lock glyph of a locked fence: shown while the pointer is over the fence.
     Lock,
+    /// The view button: shown while the pointer is over the fence, and its hover fill.
+    View,
+    ViewHover,
     /// A tab pill under the pointer, by the tab's id: a reorder moves the fade with its pill.
     Tab(FenceId),
     /// A tab head with files dragged over it (drop-target look).
@@ -403,24 +398,173 @@ impl FenceViewState {
         );
         self.glass_dark_text.set(None);
         self.bare_dark_text.set(None);
-        self.plate_halo.set(false);
+    }
+
+    /// The text colours for the plate as it is now ([`Self::material_ink`]); a script or plugin
+    /// fence whose view holds a control also gets the backing its weakest text needs over
+    /// this part of the wallpaper. A view of plain rows has none: it looks as the note,
+    /// clock and folder fences beside it.
+    pub(super) fn material_foreground(&self) -> Theme {
+        let ink = self.material_ink();
+        // The plate as each look draws it: a fully transparent one only while it shows.
+        let plate = match (self.is_clear(), self.theme.liquid_glass) {
+            _ if !self.script_controls || self.bare() || self.behavior.floating.get() => None,
+            (true, _) if !self.plate_visible_target() => None,
+            (true, _) => Some((1.0, self.style.tint)),
+            (false, true) => Some((self.material_opacity(), self.style.tint)),
+            (false, false) => Some((self.material_opacity(), self.plate_tint())),
+        };
+        let live = self.live_crop();
+        let (Some((opacity, tint)), Some(image)) =
+            (plate, live.as_ref().or(self.backdrop_crop.as_ref()))
+        else {
+            self.plate_kept.replace(None);
+            self.backing_fade.set(None);
+            return ink;
+        };
+        // While the fence is dragged its backing stays as it was (worked out again when the
+        // move ends, `redraw_after_move`): the plate does not change under the pointer as
+        // the fence crosses the wallpaper. Not when the text colour turned meanwhile: the
+        // other text needs the other backing.
+        let light = |t: &Theme| t.text_primary.r > 0.5;
+        if self.dragged()
+            && let Some(kept) = self.plate_kept.borrow().as_ref()
+            && light(&kept.backed) == light(&ink)
+        {
+            return self.faded(ink.with_backing(kept.backed.backing));
+        }
+        // This runs several times a frame: the backing is kept for the crop, the plate and
+        // the text colour it was worked out for. (Not
+        // over a live wallpaper, whose picture is another one at every frame.)
+        let key = (
+            self.crop_serial,
+            self.theme,
+            ink,
+            opacity.to_bits(),
+            tint.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)),
+        );
+        if live.is_none()
+            && let Some(kept) = self.plate_kept.borrow().as_ref().filter(|k| k.key == key)
+        {
+            return self.faded(kept.backed);
+        }
+        let backed = ink.with_backing_over(&self.theme, image, opacity, tint);
+        self.plate_kept
+            .replace(live.is_none().then_some(super::PlateKept { key, backed }));
+        // (Negative: the light backing behind dark text.)
+        let strength = match backed.backing.r > 0.5 {
+            true => -backed.backing.a,
+            false => backed.backing.a,
+        };
+        if self.backing_logged.replace(strength) != strength {
+            tracing::debug!(
+                fence = %self.title,
+                strength,
+                light_text = backed.text_primary.r > 0.5,
+                opacity,
+                "backing of a fence of rows picked for the plate's weakest part"
+            );
+        }
+        self.faded(backed)
+    }
+
+    /// The plate shows another backing than the view's text needs now (no backing is none,
+    /// whatever its colour): the plate is to be drawn again with the rows.
+    pub(super) fn backing_stale(&self) -> bool {
+        let (now, drawn) = (self.material_foreground().backing, self.backing_drawn.get());
+        (now.a > 0.0 || drawn.a > 0.0) && now != drawn
+    }
+
+    /// The user is moving this fence: by its title (`remote_drag`) or in Windows' own move
+    /// and size loop.
+    pub(super) fn dragged(&self) -> bool {
+        self.remote_drag.is_some()
+            || (self.behavior.size_move.try_borrow()).is_ok_and(|m| {
+                (m.as_ref()).is_some_and(|m| m.hwnd == self.hwnd || m.group.contains(&self.hwnd))
+            })
+    }
+
+    /// `theme` with its backing as strong as it shows now: a backing of another strength
+    /// (or none) comes in over 150 ms from the one that showed, with the app's own tween
+    /// (the plate and the rows are drawn each frame meanwhile, `backing_fading`). A fence's
+    /// first backing and the other backing (the text colour turned) show at once.
+    fn faded(&self, mut theme: Theme) -> Theme {
+        const FADE: Duration = Duration::from_millis(150);
+        let now = Instant::now();
+        let to = theme.backing;
+        let light = |c: ColorF| c.r > 0.5;
+        let next = match self.backing_fade.get() {
+            Some((t, c)) if (t.target() - to.a).abs() < 1e-4 => {
+                (t, if to.a > 0.0 { to } else { c })
+            }
+            Some((t, c)) if to.a == 0.0 || t.target() == 0.0 || light(c) == light(to) => (
+                Tween::new(t.value_at(now), to.a, FADE, Curve::Linear, now),
+                if to.a > 0.0 { to } else { c },
+            ),
+            _ => (Tween::at(to.a, now), to),
+        };
+        self.backing_fade.set(Some(next));
+        theme.backing = ColorF {
+            a: next.0.value_at(now),
+            ..next.1
+        };
+        theme
+    }
+
+    /// The backing is on its way to another strength (`faded`).
+    pub(super) fn backing_fading(&self, now: Instant) -> bool {
+        (self.backing_fade.get()).is_some_and(|(t, _)| !t.is_done(now))
+    }
+
+    /// The fence was moved (the app hears its new bounds): a script or plugin fence is drawn
+    /// once more, with the backing for where it stands now.
+    pub(super) fn redraw_after_move(&mut self) {
+        if self.script.is_some() {
+            let _ = self.redraw();
+        }
     }
 
     /// Adapt content to the clear plate instead of darkening the whole wallpaper.
-    pub(super) fn material_foreground(&self) -> Theme {
+    fn material_ink(&self) -> Theme {
         if self.theme.liquid_glass && self.gpu_glass.borrow().failed() {
             return self.theme;
         }
         if self.bare() {
-            // 像桌面一样排列: white captions with a halo, as Windows draws desktop icons.
+            // 像桌面一样排列: white captions with a shadow, as Windows draws desktop icons.
             return self.theme.desktop_ink();
         }
+        let picked = self.picked_ink();
+        // The small text of the list and details views is read like a note: dark where dark
+        // text reads on all of the ground.
+        let dark_rows = self.layout != ViewLayout::Icons && picked.text_primary.r < 0.5;
+        match self.see_through() && !self.shows_tool() && !dark_rows {
+            true => picked.with_white_text(),
+            false => picked,
+        }
+    }
+
+    /// The fence shows the wallpaper as it is: fully transparent, or Liquid Glass without a
+    /// veil or a tint of its own. The names of its icons are white as on the Windows desktop,
+    /// whatever is behind them.
+    fn see_through(&self) -> bool {
+        self.is_clear()
+            || (self.theme.clear_glass()
+                && self.material_opacity() <= 1.0
+                && !self.over_unreadable_wallpaper())
+    }
+
+    /// The text for what is behind the fence now.
+    fn picked_ink(&self) -> Theme {
+        let look = Theme {
+            page: self.web.is_some(),
+            ..self.theme
+        };
         // Over a live wallpaper's frames the text follows the picture as it is now.
         let live = self.live_crop();
         match live.as_ref().or(self.backdrop_crop.as_ref()) {
             Some(image) if self.is_clear() => {
                 // Captions sit on bare wallpaper at rest, on the default plate while it shows
-                // (the pointer over the fence, rolled up, a Peek): the ink is picked for what
+                // (the pointer over the fence, a Peek): the ink is picked for what
                 // is behind them now. The two agree unless the plate is much darker or
                 // lighter than the wallpaper (a dark theme file over a light wallpaper, light
                 // mode over a dark photo); `redraw_chrome_only` draws the content again then.
@@ -433,10 +577,9 @@ impl FenceViewState {
                 };
                 let previous = memory.get();
                 let foreground = if on_plate {
-                    self.theme
-                        .over_clear_plate(image, self.style.tint, previous)
+                    look.over_clear_plate(image, self.style.tint, previous)
                 } else {
-                    self.theme.over_bare_wallpaper(image, previous)
+                    look.over_bare_wallpaper(image, previous)
                 };
                 let dark_text = foreground.text_primary.r < 0.5;
                 if previous != Some(dark_text) {
@@ -452,22 +595,28 @@ impl FenceViewState {
                 memory.set(Some(dark_text));
                 foreground
             }
-            None if self.is_clear() => Theme {
-                text_halo: true,
-                ..self.theme
-            },
             Some(image) if self.theme.liquid_glass => {
                 // The GPU renders a complete wallpaper-backed material, so floating
                 // fences do not expose application text through a transparent centre.
-                let theme = self.theme;
-                let foreground = theme.over_glass_with_previous_ink(
+                let previous = self.glass_dark_text.get();
+                let foreground = look.over_glass_with_previous_ink(
                     image,
                     self.material_opacity(),
                     self.style.tint,
-                    self.glass_dark_text.get(),
+                    previous,
                 );
-                self.glass_dark_text
-                    .set(Some(foreground.text_primary.r < 0.5));
+                let dark_text = foreground.text_primary.r < 0.5;
+                if previous != Some(dark_text) {
+                    tracing::debug!(
+                        fence = %self.title,
+                        plate = ?foreground.plate,
+                        ?previous,
+                        dark_text,
+                        see_through = self.see_through(),
+                        "text colour picked from the glass"
+                    );
+                }
+                self.glass_dark_text.set(Some(dark_text));
                 foreground
             }
             Some(image) => {
@@ -476,16 +625,8 @@ impl FenceViewState {
                 let opacity = self.material_opacity();
                 let tint = self.plate_tint();
                 let previous = self.glass_dark_text.get();
-                let previous_halo = self.plate_halo.get();
-                let mut foreground = self.theme.over_acrylic_with_previous(
-                    image,
-                    opacity,
-                    tint,
-                    previous,
-                    previous_halo,
-                );
+                let mut foreground = look.over_acrylic(image, opacity, tint, previous);
                 let dark_text = foreground.text_primary.r < 0.5;
-                let halo = foreground.text_halo;
                 // In a Peek the fence floats over other windows, not over the wallpaper the
                 // text was picked for. Light text needs a dark plate and the windows behind may
                 // well be light, so a light-mode fence that took light text shows the mode's
@@ -493,24 +634,17 @@ impl FenceViewState {
                 if self.light_text_in_light_mode(dark_text) && self.behavior.floating.get() {
                     foreground = self.theme;
                 }
-                if previous != Some(dark_text) || previous_halo != halo {
-                    let (brightness, bright_share, dark_share) =
-                        self.theme.acrylic_plate_stats(image, opacity, tint);
+                if previous != Some(dark_text) {
                     tracing::debug!(
                         fence = %self.title,
-                        brightness,
-                        bright_share,
-                        dark_share,
+                        brightness = self.theme.plate_brightness(image, opacity, tint),
                         opacity,
                         ?previous,
                         dark_text,
-                        previous_halo,
-                        halo,
                         "text colour picked from the plate"
                     );
                 }
                 self.glass_dark_text.set(Some(dark_text));
-                self.plate_halo.set(halo);
                 foreground
             }
             None => self.theme,
@@ -826,6 +960,7 @@ impl FenceViewState {
     pub(super) fn title_focus(&self) -> bool {
         self.focus_visible
             && self.search.is_none()
+            && !self.strip_shows()
             && (self.roll_target() || self.focus_index().is_none())
     }
 
@@ -954,9 +1089,17 @@ impl FenceViewState {
         let plate_clear = 1.0 - self.plate_reveal.value_at(now).clamp(0.0, 1.0);
         let shown = (!self.bare()) as u8 as f32;
         let lock_shown = self.locked && self.pointer_reveals() && !self.row_gone();
+        // The view button, where the row has room for one, while the pointer is over the fence.
+        let view_box = self.view_button_box();
+        let view_shown = view_box.is_some() && self.pointer_reveals();
+        let view_glyph = if self.layout == ViewLayout::Icons {
+            pecofence_render::fence_chrome::VIEW_LIST_GLYPH
+        } else {
+            pecofence_render::fence_chrome::VIEW_ICONS_GLYPH
+        };
         // Open only by a hover expansion: the chevron keeps the rolled glyph (the roll's own
         // progress is 1 as the peek begins, so nothing jumps) and turns once a click keeps
-        // the fence open, with the timing of a roll-up.
+        // the fence open, in the time of a roll-up (展开动画快慢).
         // The roll-up that ends the peek counts as the peek still: the roll's progress takes
         // the chevron over on its way to 1.
         let closing =
@@ -966,17 +1109,20 @@ impl FenceViewState {
             if peek > 0.5 || !animate {
                 self.peek_t = Tween::at(peek, now);
             } else {
-                self.peek_t
-                    .retarget(peek, motion::FAST, Curve::Decelerate, now);
+                let turn = self.behavior.roll_speed.get().time(motion::FAST);
+                self.peek_t.retarget(peek, turn, Curve::Decelerate, now);
             }
         }
         let peek = self.peek_t.value_at(now);
+        // (The strip of a docked fence looks the same under the pointer.)
+        let strip = self.strip_shows();
+        let count_fades = self.roll_animates();
         let f = &mut self.chrome_fades;
         f.set(animate, ChromeKey::Title, title_visible as u8 as f32, now);
         f.set(
-            animate,
+            animate && !strip,
             ChromeKey::Hover,
-            self.title_hover as u8 as f32,
+            (self.title_hover && !strip) as u8 as f32,
             now,
         );
         f.set(animate, ChromeKey::Up, self.up_hovered as u8 as f32, now);
@@ -986,8 +1132,15 @@ impl FenceViewState {
             self.chevron_hovered as u8 as f32,
             now,
         );
-        f.set(animate, ChromeKey::Count, rolled as u8 as f32, now);
+        f.set(count_fades, ChromeKey::Count, rolled as u8 as f32, now);
         f.set(animate, ChromeKey::Lock, lock_shown as u8 as f32, now);
+        f.set(animate, ChromeKey::View, view_shown as u8 as f32, now);
+        f.set(
+            animate,
+            ChromeKey::ViewHover,
+            self.view_hovered as u8 as f32,
+            now,
+        );
         let pulse = self.lock_pulse.map(|t| now.saturating_duration_since(t));
         let lock = lock_alpha(f.value(&ChromeKey::Lock, now), pulse);
         if pulse.is_some_and(|since| since >= LOCK_PULSE) {
@@ -1014,6 +1167,9 @@ impl FenceViewState {
             );
         }
         let inside = self.press_inside;
+        let view_a = f.value(&ChromeKey::View, now) * (1.0 - f.value(&ChromeKey::Count, now));
+        let view_hover = f.value(&ChromeKey::ViewHover, now);
+        let view_pressed = self.pressed == Some(PressTarget::View) && inside;
         TitleState {
             title: f.value(&ChromeKey::Title, now) * shown,
             hover: f.value(&ChromeKey::Hover, now) * shown,
@@ -1031,6 +1187,14 @@ impl FenceViewState {
             strip_clip: self.tab_strip_clip(),
             lock,
             peek,
+            // It gives its place to the rolled count while that fades out after an expand.
+            view: view_box.map(|rect| pecofence_render::fence_chrome::ViewButton {
+                rect,
+                glyph: view_glyph,
+                alpha: view_a,
+                hover: view_hover,
+                pressed: view_pressed,
+            }),
         }
     }
 
@@ -1078,6 +1242,8 @@ impl FenceViewState {
             self.lock_press = None;
             self.pulse_lock(if press.leave_only {
                 "edge drag out of a locked fence"
+            } else if self.tab_drag.is_some() {
+                "tab drag on a locked fence"
             } else {
                 "drag on a locked fence"
             });
@@ -1095,8 +1261,36 @@ impl FenceViewState {
             .snap(ChromeKey::Count, self.roll_target() as u8 as f32, now);
     }
 
+    /// A draw's outcome, passed on; a failure that is no device loss is written to the log,
+    /// once per fence, part and error code (`RedrawFailures`). Nearly every caller of a
+    /// redraw drops its result (a new look, a new opacity, a frame of an animation), so a
+    /// fence whose draws fail kept the picture it had and the log said nothing: "theme
+    /// refreshed" is written whether or not a fence drew (feedback #313: white fences that
+    /// no look and no opacity changed, on a graphics card no test PC has). A device loss
+    /// has its own line and its recovery (`note_draw_result`).
+    fn note_redraw(&mut self, content: bool, drawn: Result<()>) -> Result<()> {
+        if let Err(error) = &drawn
+            && !pecofence_render::is_device_lost(error.code())
+            && let Some(failed) = self.redraw_failures.note(content, error.code().0)
+        {
+            tracing::warn!(
+                fence = %self.fence_id,
+                content,
+                %error,
+                failed,
+                "a fence's redraw failed"
+            );
+        }
+        drawn
+    }
+
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
+        let drawn = self.draw_chrome();
+        self.note_redraw(false, drawn)
+    }
+
+    fn draw_chrome(&mut self) -> Result<()> {
         self.live_drawn = self.live_frame().map(|f| f.serial);
         self.sync_idle_fade(Instant::now());
         let now = Instant::now();
@@ -1137,8 +1331,8 @@ impl FenceViewState {
             _ => Backdrop::Solid,
         };
         let bitmaps = self.bitmaps.clone();
-        // A clock or a plugin fence is never a tab (tool fences take no part in tabs): its one
-        // title is enough.
+        // Rolled up, a clock or a plugin fence alone shows its time or caption for its name.
+        // With more than one tab there is no caption: the strip shows each fence's name.
         let title = self.rolled_caption().unwrap_or_else(|| self.title.clone());
         let rolled = self.roll_target();
         // A roll set / cancelled without the animation (reduced motion, retire, external
@@ -1162,6 +1356,7 @@ impl FenceViewState {
         let theme = self
             .material_foreground()
             .with_label_color(self.behavior.label_color.get());
+        self.backing_drawn.set(theme.backing);
         let scale = self.scale();
         let chrome = self.chrome.clone();
         let xs = self.tab_draw_xs(now);
@@ -1212,9 +1407,19 @@ impl FenceViewState {
             tab_rail: self.rail_w(),
             hide_count_and_chevron: self.behavior.hide_count_and_chevron.get(),
             rail_chevron_first: self.rail_chevron_first(),
+            title_below: self.title_below(),
+            dock: self.dock,
             title_color: on_band(self.style.title_color),
             ..self.style
         };
+        let strip = self.strip_shows();
+        if strip {
+            self.strip_theme = Some(theme);
+            if let Some(s) = &mut self.stand_in {
+                s.redraw_next();
+            }
+        }
+        let style = if strip { self.strip_style() } else { style };
         let pressed_tab = match self.pressed {
             Some(PressTarget::Tab(t)) if self.press_inside => Some(t),
             _ => None,
@@ -1247,6 +1452,11 @@ impl FenceViewState {
             })
             .collect();
         let title_focus = self.title_focus();
+        let title = if strip {
+            self.strip_name().to_string()
+        } else {
+            title
+        };
         let ok = self.chrome_panel.draw(self.dpi, |session, wd, hd| {
             chrome.draw(
                 session,
@@ -1278,6 +1488,9 @@ impl FenceViewState {
             Ok(())
         })?;
         self.note_draw_result(ok);
+        if self.dock.is_some() && !strip {
+            self.draw_stand_in()?;
+        }
         let inset = (state.plate_top * scale).round() as i32;
         self.sync_plate_shape(inset, 1.0 - state.plate_clear);
         self.chrome_fades.prune(now, |k| match k {
@@ -1298,7 +1511,8 @@ impl FenceViewState {
             || !self.peek_t.is_done(now)
             || !self.tab_slide.is_empty()
             || self.tab_settle.is_some()
-            || self.lock_pulse.is_some();
+            || self.lock_pulse.is_some()
+            || self.backing_fading(now);
         if self.chrome_busy {
             self.frames.request();
         }
@@ -1323,7 +1537,7 @@ impl FenceViewState {
         // Liquid Glass's displacement field is rebuilt by the GPU renderer only on
         // size/DPI changes; position changes retain every uploaded image.
         if !self.theme.liquid_glass {
-            if let Some(target) = self.height_target_px() {
+            if let Some(target) = self.height_target_px().filter(|_| !self.dock_rolls()) {
                 h = h.max(target);
             }
             // Collapsing to a left tab column (or expanding from it) moves the width too;
@@ -1334,7 +1548,7 @@ impl FenceViewState {
                 w = w.max(target);
             }
         }
-        let shrinking = !self.theme.liquid_glass && self.height_animating();
+        let shrinking = !self.theme.liquid_glass && self.sizes_change();
         if self.backdrop_crop.is_some()
             && let Some((l, t, cw, ch)) = self.backdrop_rect
             && (l, t) == (r.left, r.top)
@@ -1368,6 +1582,7 @@ impl FenceViewState {
             return false;
         }
         self.backdrop_origin = origin;
+        self.crop_serial += 1;
         self.backdrop_crop = if self.theme.liquid_glass && !set.is_empty() {
             Some(pecofence_render::liquid_glass::foreground_sample(
                 set,
@@ -1403,7 +1618,30 @@ impl FenceViewState {
     /// Forces a fresh crop (new wallpaper set, material or theme) even at the same rect.
     pub(super) fn invalidate_backdrop(&mut self) {
         self.backdrop_rect = None;
+        self.strip_theme = None;
+        if let Some(s) = &mut self.stand_in {
+            s.redraw_next();
+        }
         self.update_backdrop();
+    }
+
+    /// Gives the content panel another size: the one call every way to a size goes through (a
+    /// window resized by the user, the command line, a restored layout or snapshot, Ctrl+Z, a
+    /// display change, a height animation, a title row that folds away for good, a tab column
+    /// that comes or goes). A plugin's fence then has the app tell the plugin
+    /// (`ToolShownChanged`, whose `sync_light` sends `resize` when the size in DIPs changed).
+    /// Only the user's own drag told it before, through `FenceBoundsChanged` at its end: the
+    /// rest left the plugin with its old `pf.fence` size until it showed its next view. During
+    /// that drag nothing is told here either: the plugin gets one event, at the drag's end.
+    pub(super) fn resize_content(&mut self, w: i32, h: i32) -> Result<()> {
+        let before = self.content_panel.size_px();
+        self.content_panel.resize(w, h)?;
+        let dragged = (self.behavior.size_move.try_borrow())
+            .is_ok_and(|drag| drag.as_ref().is_some_and(|drag| drag.hwnd == self.hwnd));
+        if self.script.is_some() && !dragged && self.content_panel.size_px() != before {
+            self.queue.push(Command::ToolShownChanged);
+        }
+        Ok(())
     }
 
     /// Lays out the content panel below the title bar (and beside a left tab column) and
@@ -1423,10 +1661,9 @@ impl FenceViewState {
         }
         self.rail_dip = self.measure_rail_w();
         self.content_x = self.rail_px();
-        self.content_y = self.head_px();
-        let content_h = (h - self.content_y).max(1);
-        self.content_panel
-            .resize((w - self.content_x).max(1), content_h)?;
+        self.content_y = self.content_top_px();
+        let content_h = (h - self.head_px()).max(1);
+        self.resize_content((w - self.content_x).max(1), content_h)?;
         self.content_panel
             .visual
             .set_offset(self.content_x as f32, self.content_y as f32, 0.0);
@@ -1443,13 +1680,61 @@ impl FenceViewState {
         let inset = self.plate_inset_px.clamp(0, (h - 1).max(0));
         // Square top corners at the screen edge: the rounded clip starts above the window.
         let up = self.square_top_px();
-        self.motion.clip_rounded_at(
-            &self.root,
-            (inset - up) as f32,
-            w as f32,
-            (h - inset + up) as f32,
-            self.theme.corner_radius * self.scale(),
-        )?;
+        // A row at the bottom is folded away there: the shape ends above it.
+        let below = self.title_below();
+        let top = if below { -up } else { inset - up };
+        if self.strip_shows() {
+            self.clip_strip(&self.root, w, h)?;
+        } else {
+            // While no plate shows (像桌面一样排列, 全透明 at rest) there is nothing to round: a big
+            // corner cut the highlight of the first icon or row.
+            let radius = if self.plate_alpha > 0.0 {
+                self.theme.corner_radius * self.scale()
+            } else {
+                0.0
+            };
+            self.motion.clip_rounded_at(
+                &self.root,
+                (0.0, top as f32),
+                w as f32,
+                (h - inset + up) as f32,
+                radius,
+            )?;
+        }
+        // The content of such a fence ends where the row begins, also while a height animation
+        // keeps its surface at the open size (under a row at the top that surface runs out of
+        // the window's lower edge).
+        let cut = below.then(|| (w, (h - self.head_px()).max(0)));
+        if self.content_cut.replace(cut) != cut {
+            match cut {
+                Some((wide, tall)) => self.motion.clip_rounded_at(
+                    &self.content_layer,
+                    (0.0, 0.0),
+                    wide as f32,
+                    tall as f32,
+                    0.0,
+                )?,
+                None => self.motion.clear_clip(&self.content_layer)?,
+            }
+        }
+        // A fence that keeps its bottom edge: what is drawn for `h` stands on the window's
+        // lower edge (`Motion::anchor_far`). In step with the window that is where it is
+        // anyway; where the window's size of a step reaches the screen before the step's
+        // picture (a PC with a graphics card after a rest: up to 0.14 s), the last picture
+        // stays where it was on the screen, with the title row at the bottom, as it stays at
+        // the top edge of a fence that keeps that one. In the same way a row that keeps its right
+        // edge stands on that one: the picture of the next, narrower step was on the screen a
+        // frame before the window's left edge had moved, and the row's right end drew back
+        // from the screen edge by up to 62 px in each roll-up.
+        let anchor = (
+            self.keeps_right_edge().then_some(w),
+            (self.row_bottom || self.anim_upward).then_some(h),
+        );
+        if self.root_anchor.replace(anchor) != anchor {
+            let px = |v: Option<i32>| v.map(|v| v as f32);
+            self.motion
+                .anchor_far(&self.root, px(anchor.0), px(anchor.1))?;
+        }
         Ok(())
     }
 
@@ -1457,7 +1742,8 @@ impl FenceViewState {
     /// plate's top edge lies on the screen edge (square top corners), else 0. Liquid Glass
     /// keeps its round corners: its lens and bezel are one rounded shape.
     pub(super) fn square_top_px(&self) -> i32 {
-        if self.edge_top && self.plate_inset_px == 0 && !self.theme.liquid_glass {
+        let folded_top = self.plate_inset_px != 0 && !self.title_below();
+        if self.edge_top && !folded_top && !self.theme.liquid_glass {
             (self.theme.corner_radius * self.scale()).ceil() as i32
         } else {
             0
@@ -1478,9 +1764,6 @@ impl FenceViewState {
             return false;
         }
         self.edge_top = at_edge;
-        if !at_edge && self.peeking {
-            self.queue.push(Command::EndHoverFront(self.hwnd));
-        }
         true
     }
 
@@ -1907,7 +2190,7 @@ impl FenceViewState {
             .iter()
             .copied()
             .find(|top| (top - self.scroll_y).abs() <= near)
-            .unwrap_or(self.scroll_y);
+            .unwrap_or(snap_offset(self.scroll_y, self.scale()));
         (scroll, self.scrollbar_draw_in(&layout, view_h))
     }
 
@@ -2155,6 +2438,7 @@ impl FenceViewState {
     /// view's offset says. A second drawing follows when the first one had to move the offset
     /// (the rows shrank under it, a followed line went to its place at once).
     pub(super) fn redraw_script(&mut self) -> Result<()> {
+        let (began, computed) = (Instant::now(), self.chrome.flex_computed());
         for _ in 0..2 {
             let Some((band, follow)) = self.draw_script_rows()? else {
                 return Ok(());
@@ -2163,6 +2447,17 @@ impl FenceViewState {
                 break;
             }
         }
+        // The frame's whole time and how often the boxes of containers were computed in it
+        // (RUST_LOG=pecofence::script_frame=trace: the steps of plugin-flex.ps1 read it).
+        tracing::trace!(
+            target: "pecofence::script_frame",
+            fence = %self.active,
+            ms = (began.elapsed().as_secs_f64() * 100_000.0).round() / 100.0,
+            rows = self.script.as_ref().map_or(0, |s| s.rows.len()),
+            computed = self.chrome.flex_computed() - computed,
+            width = self.content_size_px().0,
+            "script frame"
+        );
         Ok(())
     }
 
@@ -2225,7 +2520,8 @@ impl FenceViewState {
             return Ok(None);
         };
         use pecofence_render::fence_chrome::{
-            ScriptBand, ScriptCellDraw, ScriptImageDraw, ScriptRowDraw, ScriptScroll, ScrollbarDraw,
+            CellMark, ScriptBand, ScriptCellDraw, ScriptImageDraw, ScriptRowDraw, ScriptScroll,
+            ScrollbarDraw,
         };
         // A plugin's `fit` row and the row under it: drawn as the native clock draws its time
         // and date, scaled with the fence, in their short forms when it is narrow.
@@ -2241,6 +2537,7 @@ impl FenceViewState {
                 && r.icon.is_none()
                 && !r.blur
                 && !r.separator
+                && !r.container
         };
         // A clock's view (a `fit` row first, at most a date under it): drawn as the native
         // clock. A `fit` row in other views is sized among the rows (`draw_script`).
@@ -2286,12 +2583,12 @@ impl FenceViewState {
             .iter()
             .position(|r| r.pane.is_some())
             .unwrap_or(0);
+        // The row after the marker: the next top-level row (a container whole).
         let follow_row = script
             .rows
             .iter()
             .position(|r| r.follow.is_some())
-            .map(|i| i + 1)
-            .filter(|&i| i < script.rows.len());
+            .and_then(|i| (i + 1..script.rows.len()).find(|&j| script.rows[j].parent.is_none()));
         // The scrollbar, as the view's tweens have it now; its thumb is placed once the rows
         // say how tall they are.
         self.sync_scrollbar_alpha();
@@ -2333,20 +2630,28 @@ impl FenceViewState {
                 arrow_pressed,
             })
         };
+        let scale = self.scale();
         let scroll = ScriptScroll {
             pinned_rows,
-            offset: self.scroll_y,
+            offset: snap_offset(self.scroll_y, scale),
             follow_row,
             bar: &bar,
+            old_sizes: script.old_sizes,
+            thumbs: bar_alpha,
         };
-        let scale = self.scale();
         // The pictures first: decoding changes `self`, and the rows then borrow what it decoded.
         // A blurred one is sharp while the pointer is on it.
         let hovered = self.script_hover;
+        // In a container the row under the pointer may be another than the one a click goes
+        // to: its blur lifts too.
+        // Only beside a hovered row: a row the pointer has left wears no plate and stays blurred.
+        let pointed = hovered
+            .and(self.script_node)
+            .filter(|n| Some(*n) != hovered);
         let image_keys: Vec<Option<String>> = (0..script.rows.len())
             .map(|i| {
                 let r = &script.rows[i];
-                let blur = r.blur && hovered != Some((i, 0));
+                let blur = r.blur && hovered != Some((i, 0)) && pointed != Some((i, 0));
                 let path = r.image.as_deref()?;
                 Some(self.script_image_key(path, r.image_height, scale, r.plugin, blur))
             })
@@ -2392,10 +2697,12 @@ impl FenceViewState {
         // Colour names take the shade for the plate they are on: light text means a dark one.
         let dark = picked.text_primary.r > 0.5;
         let theme = picked.with_label_color(self.behavior.label_color.get());
-        let color_of = |c: &Option<String>| {
-            c.as_deref()
-                .and_then(|c| pecofence_core::script_output::color_rgb(c, dark))
-                .map(|[cr, cg, cb]| ColorF::from_rgba8(cr, cg, cb, 0xFF))
+        // A plugin's grey is the theme's secondary text, which keeps its contrast on the plate.
+        let grey = |c: &str| matches!(c.trim().to_ascii_lowercase().as_str(), "gray" | "grey");
+        let quiet = theme.text_secondary;
+        let color_of = |plugin: bool, c: &Option<String>| match c.as_deref() {
+            Some(c) if plugin && grey(c) => Some(quiet),
+            _ => super::script_color(plugin, c, dark),
         };
         // A plugin row's or cell's look under the pointer (`hover: {color, text}`), in place of
         // its own.
@@ -2420,9 +2727,10 @@ impl FenceViewState {
                             .and_then(|h| h.text.as_deref())
                             .unwrap_or(&c.text),
                         color: color_of(
+                            r.plugin,
                             &look(hovered == Some((i, ci)), &c.hover).and_then(|h| h.color.clone()),
                         )
-                        .or(color_of(&c.color)),
+                        .or(color_of(r.plugin, &c.color)),
                         hover: c.hover.is_some() || c.wheel,
                         clickable: c.clickable,
                         slider: c.slider,
@@ -2436,11 +2744,36 @@ impl FenceViewState {
                         under: c.under,
                         blur: c.blur,
                         image: picture(&self.script_images, key, c.image_height),
-                        field: c.field,
+                        mark: match &c.control {
+                            Some(super::Control::Radio { .. }) => CellMark::Radio,
+                            Some(super::Control::Switch) => CellMark::Switch {
+                                disabled: !c.clickable,
+                            },
+                            Some(super::Control::Color(value)) => {
+                                (color_of(true, &Some(value.clone())))
+                                    .map_or(CellMark::Check, CellMark::Swatch)
+                            }
+                            _ => CellMark::Check,
+                        },
+                        button: c.button,
+                        radius: c.radius,
+                        glyph: c.glyph,
+                        shape: c.shape,
+                        // A cell that stands for an input is on a line as tall as a control.
+                        line: match c.control.is_some() || c.button.is_some() {
+                            true if c.line > 0.0 => c.line,
+                            true => pecofence_render::fence_chrome::CONTROL_H,
+                            false => 0.0,
+                        },
                     })
                     .collect()
             })
             .collect();
+        // The box that is typed in: its row, the editor's text and its marks.
+        let typed = (self.box_row()).and_then(|row| {
+            self.box_draw(row)
+                .map(|(text, marks)| (row, text.to_string(), marks))
+        });
         let rows: Vec<ScriptRowDraw<'_>> = script
             .rows
             .iter()
@@ -2455,12 +2788,28 @@ impl FenceViewState {
                 progress: r.progress,
                 chart: r.chart.as_ref(),
                 canvas: r.canvas.as_deref().map(|c| (c, &pictures[..])),
-                line: (r.input.as_ref())
-                    .filter(|i| i.kind == "line" || i.kind == "text")
-                    .map(|l| {
-                        let lines = if l.kind == "text" { l.lines } else { 1 };
-                        (l.value.as_str(), l.placeholder.as_str(), lines)
-                    }),
+                line: r.input.as_ref().filter(|i| i.is_field()).map(|l| {
+                    let lines = if l.kind == "text" { l.lines } else { 1 };
+                    // A box that is typed in shows the editor's text.
+                    let shown = (typed.as_ref().filter(|t| t.0 == i)).map_or(l.shown(), |t| &t.1);
+                    (shown, l.placeholder.as_str(), lines)
+                }),
+                dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
+                calendar: r.input.as_ref().is_some_and(|i| i.kind == "date"),
+                clock: r.input.as_ref().is_some_and(|i| i.kind == "time"),
+                read_only: r.input.as_ref().is_some_and(|i| i.read_only),
+                edit: typed.as_ref().filter(|t| t.0 == i).map(|t| t.2),
+                insert: (self.reorder.and_then(|r| r.0))
+                    .filter(|gap| gap.row == i)
+                    .map(|gap| gap.below),
+                // A region that scrolls: where it stood; one that follows a row is at its
+                // end when it is new and while it stands there.
+                scroll: (r.container && r.style.as_ref().is_some_and(|s| s.region())).then(|| {
+                    let key = super::region_key(r, i);
+                    let kept = self.region_scroll.iter().find(|k| k.0 == key);
+                    let (offset, at_end) = kept.map_or(([0.0, 0.0], true), |k| (k.1, k.2));
+                    (offset, r.sticks && at_end)
+                }),
                 // Also a row with a look under the pointer, the wheel or a menu of its own (a
                 // right-click finds it).
                 hover: r.plugin
@@ -2480,9 +2829,10 @@ impl FenceViewState {
                 separator: r.separator,
                 todo: r.todo,
                 color: color_of(
+                    r.plugin,
                     &look(hovered == Some((i, 0)), &r.hover).and_then(|h| h.color.clone()),
                 )
-                .or(color_of(&r.color)),
+                .or(color_of(r.plugin, &r.color)),
                 icon: r.icon.as_deref(),
                 clickable: r.clickable,
                 opens: r.opens,
@@ -2494,6 +2844,11 @@ impl FenceViewState {
                     _ => 1.0,
                 },
                 bold: r.bold,
+                parent: r.parent,
+                container: r.container,
+                key: r.key,
+                style: r.style.as_ref(),
+                check: r.plugin && r.todo.is_some(),
             })
             .collect();
         let chrome = self.chrome.clone();
@@ -2509,27 +2864,49 @@ impl FenceViewState {
         // others out.
         let now = Instant::now();
         let animate = self.motion.enabled();
-        if let Some(at) = hovered {
+        for at in hovered.into_iter().chain(pointed) {
             self.script_fades.set(animate, at, 1.0, now);
         }
-        self.script_fades
-            .release_unless(animate, now, |at| hovered == Some(*at));
+        self.script_fades.release_unless(animate, now, |at| {
+            hovered == Some(*at) || pointed == Some(*at)
+        });
+        // What fades: a row, its cells, and the pieces of its text that take a click (a link
+        // answers the pointer), which count after the row behind its cells (`script_pair`).
+        let fades = |r: &ScriptRowDraw<'_>, cell: usize| {
+            let pieces = r.cells.len() + 1;
+            cell < r.cells.len().max(1) || (pieces..pieces + r.spans.len()).contains(&cell)
+        };
         let hover: Vec<((usize, usize), f32)> = rows
             .iter()
             .enumerate()
-            .flat_map(|(row, r)| (0..r.cells.len().max(1)).map(move |cell| (row, cell)))
+            .flat_map(|(row, r)| {
+                let all = 0..r.cells.len() + 1 + r.spans.len();
+                all.filter(move |cell| fades(r, *cell))
+                    .map(move |cell| (row, cell))
+            })
             .map(|at| (at, self.script_fades.value(&at, now)))
             .filter(|(_, a)| *a > 0.0)
             .collect();
         self.script_fades.prune(now, |&(row, cell)| {
-            rows.get(row).is_some_and(|r| cell < r.cells.len().max(1))
+            rows.get(row).is_some_and(|r| fades(r, cell))
         });
         let pressed = match self.pressed {
-            Some(PressTarget::ScriptRow(row, cell)) if self.press_inside => Some((row, cell)),
+            Some(PressTarget::ScriptRow(t)) if self.press_inside => self.script_resolve(&t),
             _ => None,
         };
         let text_size = self.text_size;
         let width_dip = self.content_size_px().0 as f32 / scale;
+        // A plugin's text box inside a container whose editor is open: at another width or
+        // scale the box may stand elsewhere, so the editor closes (with its text).
+        if let Some((row, _, _)) = (self.line_opened)
+            .filter(|(_, w, s)| (w - width_dip).abs() > 0.01 || (s - scale).abs() > 0.001)
+        {
+            self.line_opened = None;
+            self.queue.push(Command::PluginLineMoved {
+                fence: self.active,
+                row,
+            });
+        }
         // A fence too narrow for the footer's line shows the status without the script's name.
         let (footer, footer_form) =
             chrome.script_footer(&script.footer, &script.footer_short, width_dip);
@@ -2555,22 +2932,59 @@ impl FenceViewState {
             })?;
         self.note_draw_result(ok);
         // The frame clock goes on until the plates have faded.
-        self.content_busy = self.script_fades.busy(now);
+        self.content_busy = self.script_fades.busy(now) || self.backing_fading(now);
         if self.content_busy {
             self.frames.request();
         }
         let Some(drawn) = drawn else {
             return Ok(None);
         };
-        self.script_rows = drawn
-            .hits
-            .into_iter()
-            .map(|(row, cell, r)| (row, cell, [r.left, r.top, r.right, r.bottom]))
+        self.script_painted = drawn.painted;
+        self.box_drawn = self.chrome.take_edit();
+        self.box_follow();
+        // The regions that scroll by themselves keep their place by their id: where each
+        // stands now (held to its content) and whether that is its end.
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        self.region_scroll = (drawn.regions.iter())
+            .filter_map(|r| {
+                let key = super::region_key(rows.get(r.row)?, r.row);
+                Some((key, r.offset, r.offset[1] >= r.max[1] - 0.5))
+            })
             .collect();
+        self.script_regions = drawn.regions;
         self.script_scroll.band_top = drawn.band.top;
         self.script_scroll.band_h = drawn.band.height;
         self.script_scroll.content_h = drawn.band.content;
         self.script_scroll.row_step = drawn.row_step;
+        self.script_scroll.rows_end = drawn.rows_end;
+        // A new plugin fence's first rows: the fence asks for the height that shows them all
+        // and 16 DIPs under the last of them. Only in a window of its own: a window with
+        // other tabs has one size for all of them, and a plugin's wish does not change it.
+        let alone = self.tabs.len() <= 1;
+        if self.fit_first_rows && drawn.rows_end > 0.0 {
+            self.fit_first_rows = false;
+            let height = self.content_y + ((drawn.rows_end + 16.0) * self.scale()).ceil() as i32;
+            tracing::info!(fence = %self.active, height, alone, "plugin fence: its first rows are drawn (alone: it asks for the height that shows them; else the window has other tabs and keeps its size)");
+            if alone {
+                self.queue
+                    .push(Command::FirstRowsDrawn(self.active, height));
+            }
+        }
+        // A message of PecoFence's own in a fence that is too short for it (the fence took
+        // the height of its plugin's one row, and the plugin was taken down since): the
+        // fence asks for the height that shows the message over its footer.
+        if let Some(asked) = self.grow_to_rows {
+            // (The band ends over the footer: the window is that much taller than the rows.)
+            let need = drawn.rows_end + 16.0;
+            let short = need - (drawn.band.top + drawn.band.height);
+            let now = pecofence_platform::window::window_rect(self.hwnd);
+            let height = now.bottom - now.top + (short * self.scale()).ceil() as i32;
+            if alone && drawn.rows_end > 0.0 && short > 0.5 && height != asked {
+                self.grow_to_rows = Some(height);
+                self.queue
+                    .push(Command::FirstRowsDrawn(self.active, height));
+            }
+        }
         // The wheel and a thumb let go rest on a line's top, as in a note.
         self.tool_line_tops = drawn.tops;
         Ok(Some((drawn.band, drawn.follow)))
@@ -2761,6 +3175,11 @@ impl FenceViewState {
     }
 
     pub(super) fn redraw_content(&mut self) -> Result<()> {
+        let drawn = self.draw_content();
+        self.note_redraw(true, drawn)
+    }
+
+    fn draw_content(&mut self) -> Result<()> {
         // What the surface holds of the icons view, and whether this draw is a frame of a
         // scroll glide (`tick`): any other draw below starts from nothing.
         let shown = self.content_shown.take();
@@ -3035,6 +3454,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                cloud: None,
                 full_label: None,
                 label_inset: label_inset(l.label_wide),
             })
@@ -3065,6 +3485,7 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                cloud: item.cloud,
                 full_label: if unfold == Some(i) { full } else { None },
                 label_inset: label_inset(item.label_wide),
             }
@@ -3099,6 +3520,7 @@ impl FenceViewState {
             // without the pictures), and their pages were graphics memory that the idle trim
             // did not give back.
             names_as_text: !self.item_motion.is_empty() || !self.behavior.software_rendering.get(),
+            gliding: !self.item_motion.is_empty(),
         };
         let theme = self
             .material_foreground()
@@ -3374,7 +3796,9 @@ impl FenceViewState {
         }
         let cols = self.columns_at(width_dip, scrolls);
         let text_w = (cols.name_w - metrics.icon - 8.0 - 4.0).max(20.0);
-        let scroll = self.scroll_y;
+        // On whole pixels while a glide runs too: a text's shadow is kept for the part of a
+        // pixel it starts at.
+        let scroll = snap_offset(self.scroll_y, self.scale());
         // The rows in view plus one viewport above and below, and the same around where a
         // running glide ends (as in `redraw_content`).
         let target = self.scroll_target();
@@ -3491,6 +3915,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                cloud: None,
             })
             .collect();
         let drawn = placed.iter().zip(&keys).zip(&alphas);
@@ -3515,6 +3940,7 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                cloud: item.cloud,
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, metrics.header_h);
@@ -3539,7 +3965,8 @@ impl FenceViewState {
             icon_size: metrics.icon,
             header_h: metrics.header_h,
             sort_column: sort_column(self.sort),
-            sort_descending: sort_descending(self.sort, self.sort_reverse),
+            // The chevron points down with the largest value on top, as File Explorer's.
+            sort_descending: self.sort.descending(self.sort_reverse),
             header_hover: &header_alphas,
             header_pressed,
             scrollbar,
@@ -3551,36 +3978,14 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(metrics.header_h),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
-            origin_x: self.content_x as f32 / self.scale(),
-            origin_y: self.content_y as f32 / self.scale(),
             rows_bottom: metrics.header_h + view_h,
             plates_right: plates_right(width_dip, scrolls),
+            gliding: !self.item_motion.is_empty(),
         };
         let label_color = self.behavior.label_color.get();
         let theme = self.material_foreground().with_label_color(label_color);
         let chrome = self.chrome.clone();
         let bitmaps = self.bitmaps.clone();
-        let wallpaper = self.backdrops.for_mode(self.backdrop_mode()).clone();
-        // The glass is sampled under each text only to pick its ink: a fixed name colour skips it.
-        let backdrop = if self.theme.liquid_glass
-            && !wallpaper.is_empty()
-            && label_color == pecofence_core::LabelColor::Auto
-        {
-            let r = self.backdrop_rect.unwrap_or_else(|| {
-                let r = window::window_rect(self.hwnd);
-                (r.left, r.top, r.right - r.left, r.bottom - r.top)
-            });
-            Some(Backdrop::GpuGlass {
-                material: &self.gpu_glass,
-                wallpaper: &wallpaper,
-                rect: [r.0, r.1, r.2, r.3],
-                scale,
-                live: self.live_glass(),
-            })
-        } else {
-            None
-        };
-        let opacity = self.material_opacity();
         let ok = self
             .content_panel
             .draw_ex(self.dpi, |session, clip, wd, hd| {
@@ -3593,7 +3998,6 @@ impl FenceViewState {
                     wd,
                     hd,
                     &draw,
-                    backdrop.as_ref().map(|b| (b, opacity, self.style.tint)),
                 )
             })?;
         self.note_draw_result(ok);

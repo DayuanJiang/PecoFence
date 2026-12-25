@@ -2,7 +2,9 @@
 # window and the cells redraw. Parts B to E fail on 1dea058b.
 #   A  T1   the settings window closed by another program while it is resized and loses and
 #           gets the keyboard: PecoFence stays (it also stayed on 1dea058b in 58 such closes: the
-#           close inside a call to the browser was not met; this part guards the handler)
+#           close inside a call to the browser was not met; this part guards the handler).
+#           A finger is used first: with Windows' touch keyboard in the session such a close held
+#           the UI thread for 1.8 to 2.0 s, 36 of 124 times up to 2026-12-24 (the guard of the run)
 #   B  T2   a fence name typed, the page busy for half a second, the window closed: the name is kept
 #   C  T5   two fences 2 px apart: a press on the edge of one sizes that one
 #   D  T6   a right-click 2 px outside a fence's edge opens the fence's menu; a double-click 2 px
@@ -24,6 +26,21 @@ public static class Rv3 {
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int cy, uint flags);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct PT { public int x, y; }
+  [StructLayout(LayoutKind.Sequential)] struct INFO { public uint type, id, frame, flags; public IntPtr dev, target; public PT px, hi, pxRaw, hiRaw; public uint time, count; public int data; public uint keys; public ulong perf; public uint change; }
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int l, t, r, b; }
+  [StructLayout(LayoutKind.Sequential)] struct TOUCH { public INFO p; public uint flags, mask; public RC c, cRaw; public uint orientation, pressure; }
+  [DllImport("user32.dll")] static extern bool InitializeTouchInjection(uint n, uint mode);
+  [DllImport("user32.dll")] static extern bool InjectTouchInput(uint n, [In] TOUCH[] c);
+  static bool Touch(int x, int y, uint flags) {
+    var c = new TOUCH[1]; c[0].p.type = 2; c[0].p.flags = flags; c[0].p.px.x = x; c[0].p.px.y = y; c[0].mask = 7; c[0].orientation = 90; c[0].pressure = 32000;
+    c[0].c.l = x - 2; c[0].c.r = x + 2; c[0].c.t = y - 2; c[0].c.b = y + 2; return InjectTouchInput(1, c);
+  }
+  // One tap of a finger.
+  public static bool Tap(int x, int y) {
+    if (!InitializeTouchInjection(1, 1) || !Touch(x, y, 0x10006)) return false;
+    Thread.Sleep(60); return Touch(x, y, 0x40000);
+  }
   // Sizes the window back and forth every few milliseconds for ms milliseconds, and takes
   // the keyboard away from it and gives it back (other: another window).
   public static Thread Resize(IntPtr h, IntPtr other, int x, int y, int w, int cy, int ms) {
@@ -58,6 +75,7 @@ CloseWindows
 $made = @()
 foreach ($i in 1..60) { $made += (DeskFile ('rv{0:d2}.txt' -f $i)) }
 foreach ($i in 1..3) { $made += (DeskFile "loose$i.pf3") }
+if ($Part -match 'A') { Log "a tap on the desktop: $([Rv3]::Tap(800, 600))"; Start-Sleep -Seconds 2 }
 PfStart -Lang 'zh-CN'
 Start-Sleep -Seconds 6
 Pf settings set featureTips false | Out-Null
@@ -80,6 +98,7 @@ if ($Part -match 'A') {
     if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
     Pf settings open-ui | Out-Null
     $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Milliseconds 2500
+    if ($i -eq 1) { Log "the touch keyboard's module is in the program: $(@(Get-Process pecofence | ForEach-Object { $_.Modules } | Where-Object { $_.ModuleName -eq 'tiptsf.dll' }).Count)" }
     $r = Rect $h
     $th = [Rv3]::Resize($h, [G]::FindWindowW('Progman', [NullString]::Value), $r.L, $r.T, $r.R - $r.L, $r.B - $r.T, 500)
     Start-Sleep -Milliseconds $rnd.Next(40, 320)
@@ -101,7 +120,7 @@ if ($Part -match 'B') {
   $fid = (FenceGet '改名前').id
   $ok = PfSettings
   Check 'B settings page open' $ok ''
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$fid'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  PickFence $fid -Page | Out-Null
   Start-Sleep -Milliseconds 900
   PageClick '#fenceTitle'
   Chord 0x11 0x41; Start-Sleep -Milliseconds 100

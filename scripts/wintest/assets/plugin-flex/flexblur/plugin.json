@@ -1,0 +1,15 @@
+{
+  "id": "flexblur",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Flex blur"
+  },
+  "description": {
+    "en": "A test plugin of a text in a container that a later view blurs (plugin-flex.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

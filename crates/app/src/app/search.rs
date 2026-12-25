@@ -5,7 +5,7 @@
 
 use super::menus::ShellPart;
 use super::*;
-use crate::peek_search::Row;
+use crate::peek_search::{FoundFile, Row};
 use crate::shell_host::{Asked, BUILD_LIMIT, Built, Without};
 use pecofence_core::everything as ev;
 use pecofence_core::matcher;
@@ -103,8 +103,11 @@ impl App {
     /// Ctrl pressed twice: the search box (with the Peek), or the Peek ends when the box is
     /// already open. Ignored while a full-screen program (a game, a video) is in front.
     pub(super) fn search_by_double_ctrl(&mut self) {
-        if desktop::fullscreen_app_in_front() {
-            tracing::debug!("double Ctrl ignored: a full-screen window is in front");
+        if let Some(state) = desktop::fullscreen_app_state() {
+            crate::double_ctrl::refused(
+                "a full-screen program is in front, as Windows says",
+                state,
+            );
             return;
         }
         let peeking = self.peek.as_ref().is_some_and(|p| !p.is_closing());
@@ -120,11 +123,11 @@ impl App {
             self.toggle_peek_by_key();
         }
         if self.peek.is_none() {
+            crate::double_ctrl::refused("no Peek began", self.fences.len() as i32);
             return;
         }
         tracing::info!("search box opened by double Ctrl");
-        self.open_peek_search("");
-        self.update_peek_search();
+        self.open_empty_search();
     }
 
     /// The empty box says what can be typed: the whole computer too when that search is on and
@@ -475,6 +478,7 @@ impl App {
                             heading,
                             shortcut,
                             glyph: None,
+                            file: None,
                         });
                         continue;
                     };
@@ -509,6 +513,10 @@ impl App {
                         heading,
                         shortcut,
                         glyph: None,
+                        file: self.row_path(kind).map(|(path, _)| FoundFile {
+                            path,
+                            icon: Some((tab, item)),
+                        }),
                     }
                 }
                 RowKind::File { path, is_folder } => {
@@ -532,6 +540,10 @@ impl App {
                         heading,
                         shortcut,
                         glyph: None,
+                        file: Some(FoundFile {
+                            path: path.clone(),
+                            icon: None,
+                        }),
                     }
                 }
                 RowKind::ShowAll => Row {
@@ -548,6 +560,7 @@ impl App {
                     shortcut,
                     // Search (E721): more of the same search, in Everything.
                     glyph: Some("\u{E721}"),
+                    file: None,
                 },
                 RowKind::ToDesktop => Row {
                     name: pecofence_core::i18n::text("把这次搜索放到桌面").to_string(),
@@ -561,6 +574,7 @@ impl App {
                     shortcut,
                     // Pin (E718): the search stays on the desktop.
                     glyph: Some("\u{E718}"),
+                    file: None,
                 },
             };
             rows.push(row);
@@ -825,6 +839,7 @@ impl App {
                 let p = window::cursor_pos();
                 (p.x, p.y)
             });
+        pecofence_platform::tray::menu_opens_at(x, y);
         let menu = PopupMenu::new();
         // Windows' part comes from the shell helper, as in the icon menu of a fence, and goes
         // into the empty menu first with ours above it. Its 剪切, 复制 and 属性 choose our
@@ -903,10 +918,11 @@ impl App {
                 false,
                 false,
             )
-            .icon(super::menus::glyph::COPY)
+            .icon(super::menus::glyph::COPY_PATH)
             .separator()
             .append_again();
         menu.tidy_separators();
+        menu.windows_11_look();
         tracing::info!(
             row = index,
             by,

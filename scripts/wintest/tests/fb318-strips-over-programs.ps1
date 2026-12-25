@@ -182,10 +182,10 @@ if ($Part -match 'C') {
     ParkMouse 1200 820; Start-Sleep -Milliseconds 600
     $raises = 0; $worst = 0; $seen = ''
     foreach ($round in 1..5) {
-      $before = LogCount 'docked fence raised above the windows for a hover'
+      $before = LogCount 'fence raised above the windows for a hover'
       [G]::MoveTo($r.L + 100, $r.T + 18); Start-Sleep -Milliseconds 300; [G]::MoveTo($r.L + 102, $r.T + 18)
       Start-Sleep -Milliseconds 1600
-      if ((LogCount 'docked fence raised above the windows for a hover') -gt $before) { $raises++ }
+      if ((LogCount 'fence raised above the windows for a hover') -gt $before) { $raises++ }
       $open = [Eg]::Order()
       ParkMouse 1200 820
       # The fence rolls up and goes back to the desktop: the strips are put around it again meanwhile.

@@ -14,7 +14,7 @@ and for each of four ready-made themes; one click applies a card.
 | Card | Name in `customTheme` | What it is |
 |---|---|---|
 | 纯色 | `builtin:solid` | A plate that covers the wallpaper: light in light mode, dark in dark mode. |
-| 磨砂玻璃 | `builtin:frosted` | Liquid Glass with frosting and rounder corners. |
+| 磨砂玻璃 | `builtin:frosted` | Liquid Glass with frosting; rounder corners with 「栅栏圆角」 at 「跟随主题」. |
 | 暖色 | `builtin:warm` | Fluent in warm colours with an orange accent. |
 | 夜蓝 | `builtin:midnight` | A dark blue plate with white text in both colour modes. |
 
@@ -31,6 +31,7 @@ repository under [`ui/themes`](../ui/themes), to read and to copy from.
 2. Put a theme file there, or copy one and change it. Each `.json` file is one theme, and its
    file name is the name Settings lists.
 3. Choose it in the list of that row. A click on a card goes back to that style or theme.
+4. Its `cornerRadius` counts while 「栅栏圆角」, right under the cards, is at 「跟随主题」.
 
 Up to 0.5.1 a new `themes` folder got three example themes (Frosted Glass, Warm, Rounded, named
 in the interface language). The cards took their place: an example that is still as it was
@@ -91,7 +92,7 @@ wallpaper or the theme changes. Liquid Glass then bends the result through its l
 
 | Key | Range | What it does |
 |---|---|---|
-| `cornerRadius` | 0 to 32 | Corner radius in DIPs; 0 gives square corners. Built in, Fluent uses 8 and Liquid Glass 16. |
+| `cornerRadius` | 0 to 32 | Corner radius in DIPs; 0 gives square corners. Built in, Fluent uses 8 and Liquid Glass 16. It counts while Settings › 常规 › 外观 › 「栅栏圆角」 is at 「跟随主题」; at a size (8 px by default) every fence has that size, whatever the file says. |
 | `shadowOpacity` | 0 to 1 | Darkness of the shadow at its edge (built in 0.16 light, 0.30 dark); 0 removes it. |
 | `shadowBlur` | 0 to 24 | Softness of the shadow in DIPs (built in 8 Fluent, 12 Liquid Glass). |
 | `shadowOffset` | 0 to 16 | How far the shadow falls below the fence, in DIPs (built in 4 Fluent, 5 Liquid Glass). |
@@ -101,7 +102,7 @@ wallpaper or the theme changes. Liquid Glass then bends the result through its l
 | Key | Range | What it does |
 |---|---|---|
 | `labelFont` | font name | Item names, and all the text of the 列表 and 详细信息 rows. Built in, they use the font Windows gives desktop icons. |
-| `labelFontSize` | 8 to 24 | Item name size in DIPs (Windows' default is 12), times Windows' text size setting (Settings › Accessibility › Text size). The grid makes its rows taller or shorter to fit; 列表 and 详细信息 rows grow with larger text. |
+| `labelFontSize` | 8 to 24 | Item name size in DIPs (Windows' default is 12), times Windows' text size setting (Settings › Accessibility › Text size). Settings › 图标名称字号 makes the names smaller or larger from there. The grid makes its rows taller or shorter to fit; 列表 and 详细信息 rows grow with larger text. |
 | `labelFontWeight` | 100 to 900 | 400 regular, 600 semibold, 700 bold. |
 | `titleFont` | font name | Fence titles and tabs (built in Segoe UI Variable). Each fence's 标题字号 option still picks the size. |
 | `titleFontWeight` | 100 to 900 | Built in 600. Resting tabs in a left tab column stay regular. |
@@ -125,8 +126,8 @@ colour each.
 | Key | Where it shows |
 |---|---|
 | `glassLayerFill` | The layer over the wallpaper on every fence. With full opacity (`FF`) it is an opaque plate: a Fluent fence shows the wallpaper through its frosting, whatever the `tint`, until this layer covers it. |
-| `solidFill` | The plate where no wallpaper shows: without a wallpaper picture, the 更厚实 opacity, a floating Liquid Glass fence. |
-| `layerFill` | The scrollbar track. |
+| `solidFill` | The plate where no wallpaper shows: without a wallpaper picture, the 更厚实 opacity, a floating Liquid Glass fence. Also the ground of the cards in the corner (the update card, a tip, an undo card) and of the plain button 「在此显示文件夹…」 after a rectangle drawn on the desktop. A theme with light text sets a dark colour here, as the ready-made 夜蓝 does; where a file leaves it out and its text does not read on the colour mode's ground, a card takes the built-in text colours. |
+| `layerFill` | The scrollbar track, and the fill of the plain button on a card. |
 | `glassRimTop`, `glassRimBottom` | Fluent: the edge and its sheen, at the top and at the bottom. Liquid Glass lights its own rim (see `rimLight`). |
 | `stroke` | The outline of a fence with no wallpaper behind it, and the lines in the details view. |
 | `textPrimary` | Titles and item names. |
@@ -164,23 +165,28 @@ built-in styles.
 
 ### Text on the wallpaper
 
-In Liquid Glass the item names and details, and on a fully transparent fence all its text, sit
-straight on the wallpaper. To stay readable they get a thin outline in a contrasting colour, the
-halo: built in, dark text gets a white one at 55 % opacity and light text a black one at 38 %,
-¾ DIP wide. These keys change the halo and can add a soft shadow:
+In Liquid Glass without a tint, and on a fully transparent fence, the names of files sit straight
+on the wallpaper. Under icons they are white with the soft dark shadow Windows gives the names of its
+desktop icons, whatever the wallpaper; a fence in the list or details view has dark text where that
+reads on all of the wallpaper behind it, else the same white. The shadow is under all light text of a
+fence, and dark text has nothing around it. A Liquid Glass theme with a `tint` has a plate of its
+own: its text is light or dark as the plate needs, as in Fluent. A theme file can give its text an edge of its own
+instead, a thin outline in a contrasting colour (the halo) and a soft shadow. With any of these
+keys set for a text colour, all text of a fence in that colour has the halo unless
+`textHaloWidth` is 0, and the built-in shadow is gone:
 
 | Key | Range | What it does |
 |---|---|---|
-| `textHalo` | colour | The halo's colour and opacity. |
-| `textHaloWidth` | 0 to 3 | Width of the halo in DIPs (built in 0.75); 0 removes it. In the list and details views the halo is a copy one pixel below the text, which only 0 changes. |
-| `textShadow` | colour | A soft shadow in this colour and opacity. Built in, there is none. |
+| `textHalo` | colour | The halo's colour and opacity (white at 55 % under dark text and black at 38 % under light text when left out). |
+| `textHaloWidth` | 0 to 3 | Width of the halo in DIPs (0.75 when left out); 0 removes it. In the list and details views the halo is a copy one pixel below the text, which only 0 changes. |
+| `textShadow` | colour | A soft shadow in this colour and opacity. |
 | `textShadowBlur` | 0 to 8 | Softness of the shadow in DIPs (2 when left out); 0 gives a sharp copy. |
 | `textShadowOffset` | 0 to 4 | How far the shadow falls below the text, in DIPs (1 when left out). |
 
 These go with the text, not with the colour mode: the `light` values go with dark text and the
 `dark` values with light text, as the text colours do over the wallpaper. Top-level values go
-with both. This gives light text a shadow in place of its halo, as on the Windows desktop, and
-leaves dark text as it is:
+with both. This gives light text a weaker shadow than the built-in one and leaves dark text as it
+is:
 
 ```json
 {

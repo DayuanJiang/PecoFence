@@ -178,29 +178,36 @@ left/center/right (center: a row of icons that does not fill the fence width, th
 sits in the middle; right: every row fills from the right edge, its first icon at the right and
 the next one to its left; icons view only; left by default), `autoHeight`,
 `locked`, `expandUpward` (rolled up, it opens upward from its title row where it fits
-above it, else downward, for fences resting on the taskbar; the row stays where it is;
+above it, else downward, for fences resting on the taskbar; opened upward, the row stays where
+it is, along the bottom edge of the fence, with the icons above it; set on an open fence, the
+row goes to the bottom at once and the fence keeps its rect;
 `bottomAnchored` in `fence get` says whether the bottom edge is the one that stays put, which
 `fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
-top-docked fence above normal windows when the pointer expands it, without taking keyboard focus;
-a tab uses its host window's setting; the key can be set for every fence and does nothing for
-one that is not docked at the top: rolled up with its title row on the top edge of its screen,
-as `fence dock-top` leaves it; Settings shows the switch only for such a fence), `excludeFromQuickHide`, `opacity`
+rolled-up fence above normal windows while the pointer's hover holds it open, without taking
+keyboard focus, and puts it back under them when it rolls up; a tab uses its host window's
+setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `dock`
+left/right/none (none by default: the fence goes to that edge of its screen and rolls up to a strip
+with its name there, beside which a hover or a click opens it; `rect` in `fence get` lies flush
+with the edge, its `y` is the strip's and its size the open fence's, `windowRect` is what shows;
+docking switches `raiseOnHover` on, ending it switches that off; `fence resize --w` keeps the edge
+at the screen; `fence move` to a place off
+the edge, `fence dock-top` and `none` end it, and `none` leaves the fence open), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
-`tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows its
-tint), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal/large/extraLarge,
+`tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows the
+tint of its window), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal/large/extraLarge,
 `textSize` small/normal/large/extraLarge (note and script fences: the size of their text, check
 boxes and clickable rows, 12/14/18/24 DIPs; normal by default; other fences refuse it, and a
 clock's text follows the size of its fence instead),
 `titleOnHover` default/hover/always/never (hover: the title row folds away until the pointer is over the
 fence; never: the open fence has no title row, its content starts at its top edge and that edge moves
-it; rolled up it is its title row, and a rename or a fence dragged onto its top brings the row for that
-time; a fence whose tabs run along the top keeps the row, which the pointer brings as with hover;
+it; rolled up it is its title row, and a rename, a filter (Ctrl+F or typing) or a fence dragged onto its
+top brings the row for that time; a fence whose tabs run along the top keeps the row, which the pointer brings as with hover;
 default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
 transparent stays transparent while the pointer is over it: no glass, rim or shadow, and a title
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no
 effect at another opacity), `layout` icons/list/details,
-`sort` manual/name/type/date/size/openCount, `reverse`, `groupByDate`, `foldersFirst` (folders above files in a sorted fence), `labelLines` 0/1/2/3 (lines
+`sort` manual/name/type/date/size/openCount, `reverse`, `groupByDate`, `foldersFirst` (folders above files in a sorted fence), `blendIcons` (`false`: with the setting `icons.chameleon` on, the icons of this fence keep their colours; on by default, no effect while the setting is off), `labelLines` 0/1/2/3 (lines
 of the label under each icon in the icons layout; 0 shows the icons without labels),
 `openFoldersInside` (any fence but a portal: double-clicking a folder, or a shortcut to a folder,
 shows that folder inside the fence instead of opening File Explorer; off by default),
@@ -247,7 +254,9 @@ another PC (`config import`) is matched to this PC's desktops by name, then by p
 `documents`, `images`, `music`, `video`, `archives`, `namespace`, `other`; the same tests the `type`
 rule condition uses), `ext`, `size`, `modified`, `created` (Unix seconds), `openCount`, `lastOpened`,
 `shortcutTarget` (resolved `.lnk` path or `.url` URL), `shortcutArguments` (a `.lnk`'s command-line
-arguments), `fileName`, `assignedBy` and `rule` (the rule that filed it). Two shortcuts are
+arguments), `cloud` (a file of a cloud folder such as OneDrive: `online` when it is only online, `here`
+when it is on this PC, `kept` when it is always kept on this PC; `null` for any other file),
+`fileName`, `assignedBy` and `rule` (the rule that filed it). Two shortcuts are
 duplicates only when both `shortcutTarget` and `shortcutArguments` match: the same `ModOrganizer.exe`
 with another profile argument launches something else. `--kind` and `--ext` filter the list on the
 client. Most of a messy desktop can be sorted from these fields alone; open a file
@@ -287,7 +296,7 @@ PDF rule can take precedence over an existing Documents rule. Without `--index`,
 
 `rule add` conditions (all must match): `--ext pdf,docx`, `--type programs,folders,documents,images,
 music,video,archives,shortcuts,installers`, `--name-contains`, `--name-not-contains`, `--starts-with`,
-`--ends-with`, `--name-is`, `--glob "*.bak"`, `--folders-only` / `--files-only`, `--plain-files`, and
+`--ends-with`, `--name-is`, `--glob "*.bak"`, `--folders-only` / `--files-only`, `--plain-files`, `--from-web`, and
 `--json` with an array of `Cond` objects (`describe --schema Cond`) for everything else (size, creation
 time, idle days). `--plain-files` (`plainFiles`) matches a file that is not a folder, a program (the
 `programs` type), a shortcut (`.lnk`, `.url`, `.website`) or This PC and friends; rules are first match,
@@ -295,6 +304,13 @@ so a `--plain-files` rule added last takes every file the rules before it left, 
 included. `config.json` and `config export` files write this condition as
 `{"cond":"filesOnly","plain":true}`, so 0.2.1 and older still open them (and read the rule as
 `--files-only`); `rule list`, `rule import` and `--json` use `{"cond":"plainFiles"}`.
+`--from-web` (`{"cond":"fromWeb"}`) matches a file that was downloaded: it carries Windows' mark of a
+file from the internet (its `Zone.Identifier` stream, zone 3 or 4) and was written where it is. A copy
+of a downloaded file and a file unpacked from a downloaded archive do not match, although both carry
+the mark; nor does any file on a FAT or exFAT drive, which keeps no mark. Put it first
+(`--index 0`), or the rule for the file's type takes the file. `config.json` and `config export` write it
+as `{"cond":"ext","value":[],"fromWeb":true}`: 0.5.6 and older open such a file, and the rule matches
+nothing there. A smart fence cannot have this condition.
 
 `rule import` reads UTF-8 (a BOM is fine). Windows PowerShell 5 writes UTF-16 with `>`; such a file
 is rejected with `invalid_value` and the hint to re-save it (`| Set-Content -Encoding utf8`).
@@ -311,7 +327,10 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
 and is at least a row or a column of icons (160 x 64 or 80 x 128 at 100 %; the fence is made 160 x 128 or larger) shows two small buttons beside the corner where
-the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; the Store edition has it from Windows 11 22H2 on, in the menu itself; default on),
+`keepInDesktopPeek` (「预览桌面 (Win+逗号) 时保持栅栏可见」: the fences stay while Windows' desktop peek or a
+thumbnail on the taskbar hides the windows; Windows then leaves them out of the animation between
+virtual desktops, so they are gone for half a second there; default off), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after
@@ -336,13 +355,15 @@ about a minute after start and then once a day, and a card once per new version;
 `autostart`, `peek.enabled`, `peek.doubleCtrl` (`true` makes
 Peek open by pressing Ctrl twice quickly, with its search box, instead of the shortcut, which stays
 saved but is not registered; setting `peek.hotkey` or `peek.customHotkey` turns it off; works only
-while `peek.enabled` is on; default off), `quickHide.enabled`,
+while `peek.enabled` is on; default off), `peek.showSearch` (「打开速览时显示搜索框」: Peek opens with
+its empty search box, however it is opened; the arrow keys and Tab still go into the fences while
+nothing is typed; off, the box comes with the first letter, as up to 0.5.6; default on), `quickHide.enabled`,
 `titleAlign` (left/center/right: the title and tab strip in every title row),
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
-`menuStyle` (「菜单样式」: compact/windows11: the fence menu and the tray menu compact, as Windows
-draws its own menus and the item menu, or in the look of Windows 11's menus; from the next menu
+`menuStyle` (「菜单样式」: compact/windows11: the item menu, the fence menu and the tray menu compact,
+as Windows draws its classic menus, or in the look of Windows 11's own menus; from the next menu
 that opens; on Windows 10, under a high-contrast theme and with the environment variable
 `PECOFENCE_CLASSIC_MENUS` set the menus are compact whatever it says; default compact; 0.5.4 had
 windows11 as the default and saved it into every configuration, so a configuration that 0.5.4
@@ -350,8 +371,10 @@ saved with windows11 is read as compact once, see docs/UPGRADING.md),
 `idleOpacity` (「闲置时的不透明度」: the strength a fence fades to while the pointer is not over it and
 nothing is being done in it, 0.1 to 1; 1 = fences never fade, the default; the settings page offers 1,
 0.7, 0.45 and 0.25),
-`labelColor` (「文字颜色」 on the settings page; auto/white/black: the item names in every fence and view; auto picks dark or light
-names for each fence from the wallpaper behind it, in both styles: a Fluent fence keeps the colour
+`labelColor` (「文字颜色」 on the settings page; auto/white/black: the item names in every fence and view; auto writes white
+icon names with Windows' desktop shadow where the wallpaper shows through (Liquid Glass, fully
+transparent fences); a fence in the list or details view there picks dark or light text for all of it
+by the wallpaper behind it, and so does every fence with a plate: a Fluent fence keeps the colour
 mode's names where they read and takes the other ones where they would not, such as dark mode over a
 light wallpaper; white and black
 also colour the titles, tabs and item counts of fences whose `titleColor` is `theme`, while a fence
@@ -360,9 +383,16 @@ or tab with a `titleColor` of its own keeps it; default auto),
 `builtin:midnight`, or the name of a theme file in the `themes` folder next to `config.json`,
 without `.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the
 built-in style; see [THEMES.md](THEMES.md)),
+`fenceCorners` (「栅栏圆角」: a whole number from 0 to 28: the corners of every fence have that radius
+in DIPs, whatever the theme says; the settings page has names for 0, 4, 8 and 16 and a slider for the even ones; default 8; `square` = 0;
+`followTheme` = as the style or the theme file gives them: Fluent 8, Liquid Glass 16, a theme
+file's `cornerRadius`),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),
+`labelSize` (「图标名称字号」: small/normal/large/extraLarge: the size of the item names in every fence
+and view; `normal` is the size of the names on Windows' desktop, or a theme file's `labelFontSize`,
+the others 10/12, 14/12 and 16/12 of it; default normal),
 `tabBar` (top/left: a fence with two or more tabs shows them in its title row, or lists them in a
 column on its left that takes the title row's place; rolled up, such a fence shrinks to the
 column; default top),
@@ -370,7 +400,7 @@ column; default top),
 `clickToExpand` true expands a rolled fence on one title click, rolls an open one up on the next,
 and ignores `hoverPeek` for the pointer (the page
 keeps `hoverPeek` on with it, so a file dragged onto a rolled title still expands it); both false
-leaves the double-click and the chevron; default hover), `rollUp.hoverSpeed` (the page's 「展开快慢」:
+leaves the double-click and the chevron; default hover), `rollUp.hoverSpeed` (the page's 「悬停等待时间」, 「展开快慢」 up to 0.5.6:
 how long the pointer or a dragged file rests on a rolled fence before it expands, and how long
 the pointer rests on a tab before `rollUp.switchTabOnHover` switches to it, `fast` 150 ms,
 `normal` Windows' mouse hover time (400 ms unless changed), `slow` 1 s; default `normal`; that
@@ -380,6 +410,16 @@ rest on its title row (a pointer that only crosses the row opens nothing), and a
 switch the next tabs of the strip follow the pointer after 50 ms; the full wait is back when
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
 pressed),
+`rollUp.rollSpeed` (the page's 「展开动画快慢」: how long the animation of a fence that opens or rolls
+up takes, on hover and on a click: `instant` no animation, `fast` 167 ms open and 83 ms closed,
+`normal` 333 and 167 ms, the times up to 0.5.6; default `fast`; Windows' animation effects switched
+off take the animation away whatever it says),
+`rollUp.dockWaitMs` and `rollUp.dockSlideMs` (the page's 「停靠在屏幕两侧的栅栏」, for the fences
+docked at the left or right edge of the screen, in ms: how long the pointer rests on the strip
+before the fence slides out, 0 to 2000, and how long it slides out, 50 to 1000; both default to
+100; it slides back in half of that time, but in no less than 83 ms; a value out of range is taken
+as the nearest one in it; over a window that covers the right edge the pointer rests for at least
+250 ms),
 `rollUp.pushNeighbors` (an expanded fence pushes the
 fences stacked below it down and they slide back when it rolls up; their `rect` stays where it was;
 when they reach the bottom of the work area, a fence opened by a click or by the command line opens
@@ -390,10 +430,17 @@ pointer is over the fence; for every fence whose `titleOnHover` is `default`),
 `rollUp.hideCountAndChevron` (no item count on a rolled title and no roll-up chevron, so the title
 bar shows the name only; double-clicking the title and the fence menu still roll up; default off),
 `rollUp.compactRolled` (a rolled fence is only as wide as its name, or its tabs, with the count and
-chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
-fences keep to each other and the screen edges while snapping; 0 to 64, default 8),
+chevron: at the right of the screen it keeps its right edge, elsewhere its left one; it opens to its
+own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
+fences keep to each other and the screen edges while snapping; 0 to 64, default 8; 0.5 is one screen pixel
+at every scale and is kept as `snapping.onePixelGap` true beside a `gapPx` of 1),
+`newFences` (the look and layout every new fence starts with, kept from one fence by 「用于新栅栏」 on
+the settings page: `from`, `view`, `appearance`, `iconSizeBefore`; `null`, the default = the built-in ones),
 `snapping.sizeToCells` (resizing keeps whole icon columns and rows), `snapping.guideLines`
-(alignment guides while dragging, default on), `icons.chameleon`,
+(alignment guides while dragging or resizing, with and without snapping, default on),
+`snapping.allowOverlap` (「允许栅栏重叠」: a fence stays where it is let go, also on another fence; a fence
+that stands open pushes and stops none; the fence pressed last is on top and a restart keeps that
+order; switched off, fences that lie on each other move apart at once; default off), `icons.chameleon`,
 `icons.shortcutArrows` (Windows' shortcut arrow on the icons of shortcuts, default on), `peek.customHotkey` (the Peek
 shortcut as text such as `Ctrl+Shift+F` or `Win+Alt+Space`: Ctrl, Alt or Win plus a letter, digit,
 F1 to F24, Num0 to Num9, Space, Enter, Tab, Esc, Backspace, Insert, Delete, Home, End, PageUp,
@@ -429,9 +476,11 @@ also built in. One switch in `settings`, `tools.enabled` (Settings › 小工具
 covers plugin, note, clock and script fences: while it is off nothing
 runs and tool fences have no window until it is switched on again. `fence create --tool` (and
 `--script`) switches it on. The desktop has one clock at most: a second `fence create --tool clock`
-fails with `limitReached`. Tool fences hold no items (rules, `item move --to` and drops refuse them) and take no
-part in tabs (`fence merge` refuses them). Properties about icons (`iconSize`, `layout`,
-`autoHeight` and the like) and `fence fit` are refused for them. `--text` alone implies `--tool note`.
+fails with `limitReached`. Tool fences hold no items (rules, `item move --to` and drops refuse them). They take part in
+tabs like any fence since 0.5.7 (`fence merge` and `fence detach`, as host or as tab; up to 0.5.6
+`fence merge` refused them); the window shows the tool of the tab that is shown. Properties about
+icons (`iconSize`, `layout`, `autoHeight` and the like) and `fence fit` are refused for them: the
+`autoHeight` of a group is set on one of its fences of icons. `--text` alone implies `--tool note`.
 An imported configuration (`config import`) with script fences switches `tools.enabled` off until
 the user turns it on again, and the reply says how many scripts wait (`scriptsHeld`): read them
 before switching it on when the file came from someone else. A snapshot that came with the file
@@ -458,7 +507,8 @@ names by pinyin. Files and folders opened from the search box are counted in `co
 - **Clock** (`--tool clock`): PecoFence's own clock fence (it becomes a fence of the 时钟 plugin once
   that plugin is installed): the time and the long date in Windows' region format;
   `settings set tools.clockSeconds true` (显示秒 in the clock's fence menu) adds the seconds.
-- **Script fences** (`--script <FILE>`): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
+- **Script fences** (`--script <FILE>`; deprecated since 0.5.7: they keep working and get nothing new,
+  so write something new as a plugin and load it with Settings › 小工具 › 加载本地插件…): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
   `scriptInterval` minutes (30 by default) without a window, at most 10 seconds, and shows what it
   prints (at most 40 lines). Its lines can be clickable rows, and a streaming script keeps running
   (see [Script fence output](#script-fence-output)). `fence refresh <FENCE>` runs the script now
@@ -490,9 +540,18 @@ pecofence-cli fence set Holidays scriptPath plugin:todo
 
 `fence create --script plugin:<id>` fails with `invalidValue` when the plugin is not installed. `fence get` of a
 plugin fence reports `script` with `path` (`plugin:<id>`) and `output`, the text of the rows the
-plugin shows now (or why it stopped). `settings set tools.allowSystem true` is Settings › 小工具 ›
+plugin shows now (or why it stopped; for a plugin that cannot run, the sentence its fence shows:
+not installed, taken down, or a local plugin whose folder is gone or whose `plugin.json` asks
+for more than was approved). A plugin loaded from a folder with Settings › 小工具 ›
+加载本地插件… (a light plugin from 0.5.7 on) starts again when its `main.js` or `plugin.json`
+is saved, and writes what it says with `console.log`, its errors and why it stopped into
+`<config folder>\local-plugin-logs\<id>.log`, a line an entry. The CLI has no command for
+loading a folder or for that log: read the file. `settings set tools.allowSystem true` is Settings › 小工具 ›
 「允许插件使用 Windows 底层功能」 (`false` by default): only with it on may a plugin that lists
-programs to start start them. A plugin's settings, its commands' shortcuts and its data are kept in
+programs to start start them. A light plugin's text boxes are typed in on the fence itself;
+`settings set tools.ownEditor false` (`true` by default, no row in the settings window) brings
+back the small window that opened over them up to 0.5.6. In a Peek, while a screen reader runs
+and while Windows' text cursor indicator is on, that window opens whatever the setting. A plugin's settings, its commands' shortcuts and its data are kept in
 the configuration and in `<config folder>\plugins-data\<id>\`; the plugin itself is in
 `<config folder>\plugins\<id>\<version>\`.
 
@@ -524,6 +583,9 @@ pecofence-cli plugin call todo list --fence Work
 How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
 
 ## Script fence output
+
+Script fences are deprecated since 0.5.7: everything below keeps working, and nothing will be added to
+it. For a new tool write a [plugin](#plugins).
 
 A script fence shows each line its script prints. A line can end in parameters, in the format of
 SwiftBar (a menu bar tool for macOS) that make the row clickable or change its look:
@@ -684,9 +746,9 @@ decides what stays.
 Write the value percent-encoded as UTF-8 (`[uri]::EscapeDataString` in PowerShell,
 `urllib.parse.quote` in Python, `encodeURIComponent` in JavaScript): spaces, quotes and `::` in it
 then break nothing. A simple value can stand as it is, `input=2027-01-15` or `input="two words"`.
-Give every box of the output its own action. In a row of cells `width=` and `fill=true` set how wide
-the box is. A box takes 500 characters; a line that holds one is not cut at 300 or 2000 characters,
-but the output keeps its limit of 16 KB.
+Give every box of the output its own action. In a row of cells `width=` (the whole box, 100 for a
+date) and `fill=true` set how wide the box is. A box takes 500 characters; a line that holds one is
+not cut at 300 or 2000 characters, but the output keeps its limit of 16 KB.
 
 Projects with the days that are left, whose names and dates are changed in the fence:
 
@@ -805,12 +867,13 @@ show together. Python streaming scripts get
 A click on a row with `action=` sends the value as one line to the script's standard input
 (`PECOFENCE_ACTION` stays empty for a streaming script). The script, and the programs it started,
 end when its fence is deleted or gets another script, when `tools.enabled` is switched off and when
-PecoFence exits. At exit PecoFence first closes the script's standard input and waits up to a
-second: a script that sees its input end (a read that returns nothing) can remove what it keeps only
-while it runs and end by itself; what still runs after that second is ended. In the other cases the
-script is ended at once, so it should also tidy up what an earlier run left when it starts. When the
-script ends by itself, the fence keeps what it showed last (after a
-failure, the error and the exit code), and PecoFence starts the script again at the next
+PecoFence exits. When PecoFence exits it closes the script's standard input first; its windows go at
+once and its process waits up to a second: a script that sees its input end (a read that returns
+nothing) can remove what it keeps only while it runs and end by itself; what still runs after that
+second is ended. In the other cases, and when Windows signs out (Windows ends the script itself,
+before PecoFence hears of it), the script is ended at once, so it should also tidy up what an
+earlier run left when it starts. When the script ends by itself, the fence keeps what it showed last
+(after a failure, the error and the exit code), and PecoFence starts the script again at the next
 interval. 立即运行, `refresh=true` and `fence refresh` start it again at once.
 
 Two more lines in the header make PecoFence tell a streaming script about its fence, each notice

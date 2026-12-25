@@ -131,8 +131,8 @@ Check 'the stand-in got GET /api/tags from 127.0.0.1 with the Host the plugin na
 Check 'the log says how the request went: resolved, the address chosen, answered' ([bool](PfWaitLog 'plugin local request: the name resolved' 5) -and [bool](PfWaitLog 'plugin request answered.*local="?loopback' 5)) ''
 Start-Sleep -Seconds 2
 $clicked = ClickCell 'Ollama' 2
-$box = WaitWin 'PecoFence.Rename' 5
-Check 'a click on the box opens it' ($clicked -and $box -ne [IntPtr]::Zero) "box=$box"
+$box = OwnBox 'Ollama' 5
+Check 'a click on the box opens it: it is typed in on the fence' ($clicked -and [bool]$box) "the open box's row '$box'"
 [G]::Type('Why is the sky blue?'); Start-Sleep -Milliseconds 300
 Chord 0x11 0x0D; Start-Sleep -Milliseconds 800
 Check 'Ctrl+Enter asks: the answer of the model shows in the fence' (WaitOut $Of 'Stand-in answer to: Why is the sky blue\?' 15) (FenceOut $Of)

@@ -102,6 +102,9 @@ pub struct Sessions {
     /// set when they change (a new cover under the same title, too).
     watched: Option<(String, windows_core::EventRevoker)>,
     changed: Arc<AtomicBool>,
+    /// The app of the current session while its media properties cannot be read (one log line
+    /// when that begins and one when it ends).
+    unreadable: Option<String>,
 }
 
 impl Sessions {
@@ -112,6 +115,7 @@ impl Sessions {
             manager,
             watched: None,
             changed: Arc::default(),
+            unreadable: None,
         })
     }
 
@@ -124,6 +128,7 @@ impl Sessions {
     pub fn current(&mut self, last: Option<&Playing>) -> Result<Option<Playing>> {
         let Some(session) = self.session() else {
             self.watched = None;
+            self.unreadable = None;
             return Ok(None);
         };
         let app = session.SourceAppUserModelId()?.to_string_lossy();
@@ -139,10 +144,35 @@ impl Sessions {
             self.watched = watch.ok().map(|w| (app.clone(), w));
         }
         let props_changed = self.changed.swap(false, Ordering::Relaxed);
-        let props = wait(
-            session.TryGetMediaPropertiesAsync()?,
-            "TryGetMediaPropertiesAsync",
-        )?;
+        // A player that has published nothing yet (foobar2000 before its first song, a program
+        // that only takes the media keys) is the current session all the same, and its media
+        // properties cannot be read (0x80070015, "the device is not ready"). Windows' media
+        // flyout shows it as a player with its buttons and no texts: so does this. Failing the
+        // whole read here left the song of the session before in the fence for good.
+        let props = session
+            .TryGetMediaPropertiesAsync()
+            .and_then(|op| wait(op, "TryGetMediaPropertiesAsync"));
+        match &props {
+            Err(e) if self.unreadable.as_deref() != Some(app.as_str()) => {
+                tracing::info!(media_app = %app, error = %e, "media session: the current player's media properties cannot be read, it shows without texts");
+                self.unreadable = Some(app.clone());
+            }
+            Ok(_) if self.unreadable.take().is_some() => {
+                tracing::info!(
+                    media_app = %app,
+                    "media session: the current player's media properties can be read again"
+                );
+            }
+            _ => {}
+        }
+        let (title, artist, album) = match &props {
+            Ok(p) => (
+                p.Title()?.to_string_lossy(),
+                p.Artist()?.to_string_lossy(),
+                p.AlbumTitle()?.to_string_lossy(),
+            ),
+            Err(_) => Default::default(),
+        };
         let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
         let t = session.GetTimelineProperties()?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -158,9 +188,9 @@ impl Sessions {
         );
         let mut now = Playing {
             app,
-            title: props.Title()?.to_string_lossy(),
-            artist: props.Artist()?.to_string_lossy(),
-            album: props.AlbumTitle()?.to_string_lossy(),
+            title,
+            artist,
+            album,
             playing,
             position,
             duration,
@@ -172,10 +202,13 @@ impl Sessions {
         let kept = last.filter(|_| same && !props_changed);
         now.cover = match kept.and_then(|l| l.cover.clone()) {
             Some(kept) => Some(kept),
-            None => cover(&props)
-                .map_err(|e| tracing::debug!(error = %e, "media cover not read"))
-                .ok()
-                .flatten()
+            None => (props.as_ref().ok())
+                .and_then(|props| {
+                    cover(props)
+                        .map_err(|e| tracing::debug!(error = %e, "media cover not read"))
+                        .ok()
+                        .flatten()
+                })
                 .map(|bytes| (fnv(&bytes), Arc::new(bytes))),
         };
         if same && props_changed {
@@ -183,8 +216,16 @@ impl Sessions {
         }
         if !same {
             let (app, cover) = (&now.app, now.cover.as_ref().map(|c| c.1.len()));
-            tracing::debug!(
-                app,
+            // How long each text is, never the text: a player that hands Windows no title
+            // shows as an empty title in a plugin (feedback #292). Which player it is stays in
+            // the shareable log (`media_app`): two reports named none (#292, #333), and whether a
+            // player tells Windows anything differs from player to player.
+            tracing::info!(
+                media_app = %app,
+                title_chars = now.title.chars().count(),
+                artist_chars = now.artist.chars().count(),
+                album_chars = now.album.chars().count(),
+                playing = now.playing,
                 ?cover,
                 "media session: another item (cover: its bytes)"
             );

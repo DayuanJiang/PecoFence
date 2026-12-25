@@ -322,6 +322,28 @@ pub(super) fn patch_settings_path(
         };
         *slot = value;
     }
+    // The gap on its own: 0.5 is one screen pixel (`onePixelGap`, beside a `gapPx` of 1), and
+    // any other number ends that.
+    if pointer == "/snapping/gapPx" {
+        let half = root.pointer(&pointer).and_then(Value::as_f64) == Some(0.5);
+        if half {
+            root["snapping"]["gapPx"] = json!(1);
+        }
+        root["snapping"]["onePixelGap"] = json!(half);
+    }
+    // A word or a number: serde's own error names neither.
+    if pointer == "/fenceCorners" {
+        use pecofence_core::FenceCorners;
+        let corners = serde_json::from_value(root["fenceCorners"].clone());
+        if !corners.is_ok_and(|c| !matches!(c, FenceCorners::Px(px) if px > FenceCorners::MAX_PX)) {
+            let max = FenceCorners::MAX_PX;
+            return Err(IpcError::new(
+                ErrorCode::ValidationFailed,
+                format!("fenceCorners is followTheme, square or a whole number from 0 to {max}"),
+            )
+            .details(json!({ "allowed": ["followTheme", "square"], "min": 0, "max": max })));
+        }
+    }
     // Checked before loading, which rounds a size into the range, and only when it changes,
     // like the ranges below: a size stored outside the range does not block other paths.
     if let Some(size) = root.get("iconSize").and_then(Value::as_u64)
@@ -352,6 +374,16 @@ pub(super) fn patch_settings_path(
         )
         .hint("1 = fences never fade; 0.45 = a fence nobody uses fades to 45 %")
         .details(json!({ "expected": { "min": min, "max": 1 } })));
+    }
+    // And the roll speed: loading takes a word it does not know as the default.
+    if let Some(speed) = root.pointer("/rollUp/rollSpeed")
+        && let Err(e) = serde_json::from_value::<pecofence_core::RollSpeed>(speed.clone())
+    {
+        return Err(IpcError::new(
+            ErrorCode::ValidationFailed,
+            format!("settings rejected: rollUp.rollSpeed: {e}"),
+        )
+        .details(json!({ "expected": e.to_string() })));
     }
     let mut settings: Settings = serde_json::from_value(root).map_err(|e| {
         IpcError::new(
@@ -399,6 +431,15 @@ pub(super) fn patch_settings_path(
             })?;
         // Written the way the settings page writes it.
         settings.windows_desktop_hotkey = Some(h.to_string());
+    }
+    if pointer == "/newFences" && settings.new_fences.is_none() {
+        // As 恢复默认 on the settings page: 默认图标大小 goes back with it.
+        settings.new_fences = current.new_fences.clone();
+        settings.drop_new_fences();
+    }
+    if settings.snapping.one_pixel_gap && !current.snapping.one_pixel_gap {
+        // What a version without the option reads.
+        settings.snapping.gap_px = 1;
     }
     // The ranges the app clamps these to; a value already stored outside them does not block
     // other paths.
@@ -706,6 +747,16 @@ impl App {
                 );
                 continue;
             }
+            if let Some(note) = &request.second_start {
+                // The version is another process's text: the shareable log keeps it only
+                // when it is numbers (`share_log::safe_text`).
+                tracing::info!(
+                    target: "pecofence::ipc",
+                    version = %note.version,
+                    same_exe = ?note.same_exe,
+                    "a second start of PecoFence handed over to this copy"
+                );
+            }
             let started = Instant::now();
             let response = match &request.method {
                 // Streams need the connection's channel; every other method is stateless.
@@ -713,6 +764,16 @@ impl App {
                     self.ipc_warnings.clear();
                     self.ipc_subscribe(fence.as_deref(), events.as_deref(), reply.clone())
                         .into()
+                }
+                // The new fence of Windows' desktop menu.
+                Method::FencesCreate { .. }
+                    if request
+                        .second_start
+                        .as_ref()
+                        .is_some_and(|n| n.desktop_menu) =>
+                {
+                    self.new_fence_from_desktop_menu();
+                    Ok(json!({})).into()
                 }
                 other => self.handle_ipc(other),
             };
@@ -987,14 +1048,6 @@ impl App {
             {
                 Err(desktop_arranged_error())
             }
-            Method::FencesMerge { fence, into }
-                if self.is_tool_fence(fence) || self.is_tool_fence(into) =>
-            {
-                Err(
-                    unsupported("a tool fence (note, clock, script) takes no part in tabs")
-                        .hint("Merge two fences that show items"),
-                )
-            }
             Method::FencesSetBounds { fence, rect } => self.ipc_set_bounds(fence, *rect),
             Method::FencesMoveToMonitor { fence, monitor } => {
                 self.ipc_move_to_monitor(fence, monitor)
@@ -1090,8 +1143,10 @@ impl App {
                 // Icon size, spacing, layout and label lines snap the window to whole cells
                 // (snapping.sizeToCells) or fit it to the content: report it instead of letting the caller find out from
                 // a changed rect.
+                // (A dock moves the fence because it was asked to.)
                 let host = self.state.host_of(id);
-                let before = self.expanded_rect(host);
+                let docks = matches!(prop, fence_options::FenceProp::Dock(_));
+                let before = self.expanded_rect(host).filter(|_| !docks);
                 let changed = self.apply_fence_prop(id, prop);
                 self.push_settings_state();
                 let reason = if self.state.fence(host).is_some_and(|f| f.view.auto_height) {
@@ -1874,6 +1929,7 @@ impl App {
             locked: host.locked,
             expand_upward: host.expand_upward,
             raise_on_hover: host.raise_on_hover,
+            dock: host.dock,
             bottom_anchored: host.bottom_anchored,
             item_count: self.state.unsorted_held_items_of(f).count(),
             tab_host: f.tab_host,
@@ -1916,6 +1972,7 @@ impl App {
             reverse: f.view.reverse,
             group_by_date: f.view.group_by_date,
             folders_first: f.view.folders_first,
+            blend_icons: f.view.blend_icons,
             label_lines: f.view.label_lines,
             open_folders_inside: f.open_folders_inside,
             opened_folder: (f.kind != FenceKind::FolderPortal)
@@ -2034,6 +2091,8 @@ impl App {
             last_opened: it.last_opened,
             shortcut_target: None,
             shortcut_arguments: None,
+            cloud: shell::cloud_mark(it.attrs, it.is_folder)
+                .map(|mark| format!("{mark:?}").to_lowercase()),
             fence: f.id,
             fence_title: f.title.clone(),
             assigned_by: assigned_by.to_string(),
@@ -2397,7 +2456,7 @@ impl App {
             )
             .hint("Pass the full path of a folder for --portal"));
         }
-        let canonical = crate::state::canonical_path(folder);
+        let canonical = super::portals::portal_folder(folder);
         let wanted = canonical.to_string_lossy().to_lowercase();
         let existing_portal = |app: &App| {
             app.state
@@ -2470,12 +2529,6 @@ impl App {
     }
 
     /// `sel` names the fence 像桌面一样排列 arranges (unknown selectors are not).
-    /// `sel` is a tool fence (小工具: note, clock, script).
-    fn is_tool_fence(&self, sel: &str) -> bool {
-        self.resolve_fence(sel)
-            .is_ok_and(|id| self.state.fence(id).is_some_and(|f| f.tool.is_some()))
-    }
-
     fn is_desktop_arranged(&self, sel: &str) -> bool {
         self.resolve_fence(sel).is_ok_and(|id| {
             self.fences
@@ -2497,12 +2550,13 @@ impl App {
             return Err(self.tab_unsupported(&before, host));
         }
         let work = validate_rect(rect, &self.state.work_areas)?;
-        let Some(w) = self.fences.get(&id) else {
-            return Err(IpcError::internal("the fence has no window"));
-        };
         // The saved geometry keeps a fence inside its work area (`geometry::denormalize`), so
         // the window goes to that same rect, the one the reply's `adjusted` names.
-        let placed = clamp_to_work(rect, &work);
+        let mut placed = clamp_to_work(rect, &work);
+        // (A docked fence is placed by its strip, and may be longer than the room below that.)
+        if self.docked_at(id).is_some() {
+            placed.y = rect.y.min(work.bottom - 1).max(work.top);
+        }
         if placed != rect {
             tracing::info!(
                 %id,
@@ -2515,6 +2569,10 @@ impl App {
         // window first, then the state with the expanded height. Rolled up, only the title bar
         // shows; `h` becomes the height it unrolls to.
         let full = rect_to_win(placed);
+        self.dock_for_place(id, full);
+        let Some(w) = self.fences.get(&id) else {
+            return Err(IpcError::internal("the fence has no window"));
+        };
         // Rolled by the fence's state: a roll-up still in flight (`fence roll` just before)
         // has not set the window's flag yet, and taking that flag opened the fence again.
         let rolled = self
@@ -2525,7 +2583,7 @@ impl App {
         self.ctx.behavior.release_push(w.hwnd());
         // Rolled with 向上展开, the title row goes to the bottom of the rect, where it opens
         // upward into it (the rect is on the screen, so it fits above the row).
-        if rolled && self.state.fence(id).is_some_and(|f| f.expand_upward) {
+        if rolled && self.state.fence(id).is_some_and(|f| f.opens_upward()) {
             w.set_row_at_bottom(true);
         }
         let cur = w.rect();
@@ -2540,15 +2598,7 @@ impl App {
             && full.left == cur.left
             && full.right == cur.right
             && full.top == top;
-        w.set_compact_align(pecofence_core::geometry::horizontal_anchor(
-            pecofence_core::geometry::PxRect {
-                left: full.left,
-                top: full.top,
-                right: full.right,
-                bottom: full.bottom,
-            },
-            &work,
-        ));
+        w.set_compact_align(self.state.fence_side(id, crate::state::px_rect(&full)));
         if glide_height && height_only {
             // The window snaps by itself when it cannot animate (hidden, animations off).
             tracing::debug!(
@@ -2566,6 +2616,7 @@ impl App {
             w.restore_geometry(full, rolled, placed.h);
         }
         self.record_bounds(id, full, rolled, placed.h, "cli");
+        self.arrange_strips();
         self.apply_auto_height(id);
         self.sync_light();
         self.schedule_save();
@@ -2645,6 +2696,7 @@ impl App {
         if a == host || self.state.host_of(a) == host {
             return Ok(mutation(false, None, extra(self)?));
         }
+        self.end_docking(host);
         let Some(w) = self.fences.get(&host) else {
             return Err(IpcError::internal("the target fence has no window"));
         };
@@ -2835,10 +2887,11 @@ impl App {
         let f = self.fence_or_err(id)?.clone();
         if f.tool.is_some() {
             return Err(unsupported(
-                "a tool fence (note, clock, script) has no icons to fit; resize it with fence resize",
+                "a tool fence (note, clock, script) has no icons to fit; resize its window with fence resize",
             ));
         }
         let host = self.state.host_of(id);
+        self.end_docking(host);
         let Some(w) = self.fences.get(&host) else {
             return Err(unsupported(format!(
                 "{:?} has no window to measure (its monitor is disconnected)",
@@ -2916,6 +2969,9 @@ impl App {
         if target == item_file_name(it) {
             return Ok(mutation(false, None, self.item_extra(id)?));
         }
+        // On the UI thread by choice (2026-12-18, with feedback #351): the caller gets the
+        // outcome in this answer. The name box and Ctrl+Z rename on a thread
+        // (`rename_item_on_thread`).
         let new_path = self.rename_item_to(id, &target).map_err(|e| match e {
             RenameError::Unsupported => unsupported(format!("{sel:?} cannot be renamed")),
             RenameError::InvalidName => IpcError::invalid_value(
@@ -3063,6 +3119,7 @@ impl App {
             last_opened: None,
             shortcut_target: None,
             shortcut_arguments: None,
+            cloud: None,
             fence: sig.fence,
             fence_title: sig.fence_title.clone(),
             assigned_by: "removed".into(),
@@ -3322,6 +3379,7 @@ mod disk_part_tests {
             last_opened: None,
             shortcut_target: None,
             shortcut_arguments: None,
+            cloud: None,
             fence: Uuid::nil(),
             fence_title: "t".into(),
             assigned_by: "user".into(),

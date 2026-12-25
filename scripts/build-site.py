@@ -37,7 +37,7 @@ FEATURE_ICONS = ["grid", "search", "jump", "cursor", "layers", "spark", "folder"
 DETAIL_ICONS = ["spark", "cursor", "expand", "restore", "feather", "shield"]
 # The other switches of Settings > Tools (小工具), listed below the feature gallery; dialog jump
 # (feature "dialog") has a card of its own.
-TOOLS = ["note", "clock", "script"]
+TOOLS = ["note", "clock", "plugin"]
 TOOL_ICONS = ["note", "clock", "code"]
 # The manual lesson each feature's animation and step-by-step link come from.
 FEATURE_LESSONS = {"search": "search", "dialog": "dialog-jump", "groups": "create", "peek": "peek", "tabs": "tabs",
@@ -114,12 +114,27 @@ def plugin_store(out):
     return f"{len(index['plugins'])} plugins, {files} files at {index['commit']}, serial {index['serial']}"
 
 
-def latest_release(repository, languages, origin):
+def store_note_codes(languages, folder=None):
+    """The languages whose update card line goes into update.json: the website's, then every
+    other language that has a Store notes file in this checkout (docs/store/v2-i18n). Such a
+    language is a display language of the program without pages here (Turkish), and its user
+    asks this file like everybody else when GitHub cannot be reached."""
+    codes = [language["code"] for language in languages]
+    for path in sorted((folder or ROOT / "docs/store/v2-i18n").glob("*.json")):
+        # The Store notes name English en-US.
+        code = "en" if path.stem == "en-US" else path.stem
+        if code not in codes:
+            codes.append(code)
+    return codes
+
+
+def latest_release(repository, languages, origin, notes_folder=None):
     """update.json: what the app asks when GitHub's API gives it no answer (`parse_site_update`
     in crates/core/src/updates.rs). It is built from the latest *published* release, read from
     GitHub now, never from this checkout's version: a version shows up here only once its
     installers exist. `notes` holds the first point of that tag's Store notes per language (the
-    line of the app's update card); the app builds the setup's address and the page itself.
+    line of the app's update card), for the languages of `store_note_codes`; the app builds the
+    setup's address and the page itself.
     `zip` is the size of the portable ZIP in bytes: the ZIP edition replaces its own files with
     that file and takes no download of another size."""
     name = repository.removeprefix("https://github.com/")
@@ -130,8 +145,7 @@ def latest_release(repository, languages, origin):
     if f"pecofence-v{version}-x64-portable.zip" not in assets:
         raise ValueError(f"release {tag} has no portable ZIP")
     notes = {}
-    for language in languages:
-        code = language["code"]
+    for code in store_note_codes(languages, notes_folder):
         # The Store notes name English en-US.
         url = (f"https://raw.githubusercontent.com/{name}/{tag}/docs/store/v2-i18n/"
                f"{'en-US' if code == 'en' else code}.json")

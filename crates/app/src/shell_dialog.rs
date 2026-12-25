@@ -18,7 +18,9 @@
 //! The wait is a message loop on the thread that asked: the fences work meanwhile, as they
 //! did inside Windows' own loop. It ends when the dialog's process has not started
 //! [`START_LIMIT`] after the ask, or when no dialog is on screen [`SHOWN_LIMIT`] after that
-//! start; a dialog that stands waits for the person.
+//! start; a dialog that stands waits for the person, and so does one that another program
+//! shows in place of Windows' (the helper says `foreign`: feedback #379 and #343, where the
+//! picker of the file manager rustyfiles was ended after five seconds with the person in it).
 
 use crate::shell_host::Event;
 use crate::shell_shot::{self, Came, SHOWN_LIMIT, START_LIMIT, Shot, Shots};
@@ -103,6 +105,8 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
     let asked = Instant::now();
     let mut started: Option<Instant> = None;
     let mut shown = false;
+    // The helper's steps before the dialog shows, ms after it took the request.
+    let (mut made_ms, mut prepared_ms) = (None, None);
     loop {
         // Until the dialog is on screen the wait has an end; then it waits for the person.
         // The time to "on screen" runs from the start of the dialog's process: Windows can
@@ -137,10 +141,28 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
                 tracing::info!(
                     pid = shot.pid(),
                     ms,
+                    ?made_ms,
+                    ?prepared_ms,
                     outcome,
                     "file dialog: on screen in the helper"
                 );
             }
+            Came::Line(Line::Stage { what, ms }) => match what.as_str() {
+                "made" => made_ms = Some(ms),
+                "prepared" => prepared_ms = Some(ms),
+                // Another program shows the dialog in place of Windows' (the helper's line
+                // `file dialog: made by` names its module): it is a window of that program,
+                // which this wait cannot see, so from here the wait is the person's.
+                "foreign" => {
+                    shown = true;
+                    OPENING.store(false, Ordering::SeqCst);
+                    tracing::info!(
+                        pid = shot.pid(),
+                        "file dialog: another program's dialog stands in for Windows'; it is not looked for on screen"
+                    );
+                }
+                _ => {}
+            },
             Came::Line(Line::Picked { path, in_front }) => {
                 shot.ran("picked");
                 return End::Answer(Some(PathBuf::from(path)), in_front);
@@ -168,6 +190,16 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
                 return End::Lost;
             }
             Came::Late => {
+                // Which step the helper did not get past: no dialog object (made_ms None),
+                // its folder and options (prepared_ms None), or Windows' Show itself.
+                tracing::info!(
+                    pid = shot.pid(),
+                    process_started = started.is_some(),
+                    ?made_ms,
+                    ?prepared_ms,
+                    waited_ms = asked.elapsed().as_millis() as u64,
+                    "file dialog: none on screen within the limit; how far the helper came (made: Windows' dialog object; prepared: Show is called next)"
+                );
                 shot.end(if started.is_some() {
                     "no dialog on screen within the limit"
                 } else {

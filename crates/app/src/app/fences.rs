@@ -14,15 +14,24 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// One log line per monitor, at startup and after every display change.
+/// One log line per monitor, at startup and after every display change. `rotation`: the
+/// degrees Windows turns the picture by for a monitor set to portrait or upside down (feedback
+/// #80: a portrait monitor that went black with a second fence on it, and no line told a
+/// turned monitor from one whose own mode is taller than wide); left out when Windows'
+/// display configuration does not list the monitor.
 pub(super) fn log_monitors(areas: &[WorkArea]) {
+    let targets = monitors::display_targets();
     for w in areas {
+        let rotation = (targets.iter())
+            .find(|t| t.gdi_name == w.gdi_name)
+            .map(|t| t.rotation);
         tracing::info!(
             name = %w.device_path,
             dpi = w.dpi,
             origin = ?(w.mon_left, w.mon_top),
             size = ?(w.mon_right - w.mon_left, w.mon_bottom - w.mon_top),
             work = ?(w.left, w.top, w.right, w.bottom),
+            rotation,
             "monitor"
         );
     }
@@ -59,6 +68,23 @@ pub(super) fn work_areas() -> Vec<WorkArea> {
         .collect()
 }
 
+/// Whether the monitors `known` (the state's work areas) are the screens Windows has now
+/// ([`pecofence_core::geometry::same_screens`]): false from a display change until
+/// `on_display_changed` has placed the fences for it. One read of the monitors.
+pub(super) fn monitors_as_known(known: &[WorkArea]) -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(areas) = TEST_MONITORS.with_borrow(Clone::clone) {
+        let rect = |w: &WorkArea| (w.mon_left, w.mon_top, w.mon_right, w.mon_bottom);
+        let now: Vec<_> = (areas.iter().map(|w| (w.gdi_name.clone(), rect(w), w.dpi))).collect();
+        return pecofence_core::geometry::same_screens(known, &now);
+    }
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    let now: Vec<_> = (monitors::enumerate().into_iter())
+        .map(|m| (m.device_name, rect(m.bounds), m.dpi))
+        .collect();
+    pecofence_core::geometry::same_screens(known, &now)
+}
+
 /// See [`WorkArea::device_path`].
 fn monitor_id(gdi_name: &str, target: Option<&monitors::DisplayTarget>) -> String {
     match target {
@@ -73,6 +99,57 @@ fn monitor_id(gdi_name: &str, target: Option<&monitors::DisplayTarget>) -> Strin
 }
 
 impl App {
+    /// A fence the user dragged came to rest on another monitor than it stood on: one line
+    /// with what a report about that monitor's picture needs (feedback #80: 「monitor goes
+    /// black when dragging a 2nd fence to it」, whose log held nothing of the drags, since a
+    /// user's own move is not logged): both monitors by their place in the list of the
+    /// `monitor` lines, how far Windows turns the new one, how many fence windows stand on it
+    /// now, whether Peek is on, and how many of PecoFence's own visible windows are as large
+    /// as that monitor's work area (Peek's dimming is one such window per monitor; any other
+    /// would cover the monitor).
+    pub(super) fn log_monitor_crossing(&self, from: &RECT, to: &RECT) {
+        let areas = &self.state.work_areas;
+        let on = |r: &RECT| {
+            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            (areas.iter()).position(|w| {
+                x >= w.mon_left && x < w.mon_right && y >= w.mon_top && y < w.mon_bottom
+            })
+        };
+        let (Some(monitor_from), Some(monitor_to)) = (on(from), on(to)) else {
+            return;
+        };
+        if monitor_from == monitor_to {
+            return;
+        }
+        let area = &areas[monitor_to];
+        let rotation = (monitors::display_targets().iter())
+            .find(|t| t.gdi_name == area.gdi_name)
+            .map(|t| t.rotation);
+        let fences_there = (self.fences.values())
+            .filter(|w| on(&window::window_rect(w.hwnd())) == Some(monitor_to))
+            .count();
+        let own = desktop::window_pid(self.control.hwnd());
+        let covering = (desktop::top_level_windows().into_iter())
+            .filter(|&h| desktop::window_pid(h) == own && desktop::is_visible(h))
+            .filter(|&h| {
+                let r = window::window_rect(h);
+                r.left <= area.left
+                    && r.top <= area.top
+                    && r.right >= area.right
+                    && r.bottom >= area.bottom
+            })
+            .count();
+        tracing::info!(
+            monitor_from,
+            monitor_to,
+            rotation,
+            fences_there,
+            peek = self.peek.is_some(),
+            covering,
+            "fence dragged onto another monitor"
+        );
+    }
+
     /// Creates/destroys/updates fence windows to match the state.
     pub(super) fn sync_fence_windows(&mut self) {
         // Portal folders are re-read by their watchers / on_fs_changed / startup, not here:
@@ -94,6 +171,7 @@ impl App {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
+            self.docking.remove(&id);
             if let Some(w) = self.fences.remove(&id) {
                 self.retire_window(w);
             }
@@ -103,6 +181,8 @@ impl App {
             let shown = self.state.fence(active).cloned().unwrap_or(fence.clone());
             let items = self.item_views(&shown);
             let tabs = self.tab_views(fence.id);
+            // A merge, a tear-off or a delete may show another fence in a window that stays.
+            self.end_inputs_before_switch(fence.id, active);
             if let Some(w) = self.fences.get(&fence.id) {
                 w.set_tabs(tabs, active);
                 w.set_group_by_date(shown.view.group_by_date);
@@ -125,7 +205,7 @@ impl App {
                 &fence.title,
                 shown.kind == FenceKind::Inbox,
                 fence.rolled_up,
-                fence.expand_upward,
+                fence.opens_upward(),
                 fence.bottom_anchored,
                 shown.view.icon_size,
                 shown.view.label_lines,
@@ -145,6 +225,7 @@ impl App {
                 Err(e) => tracing::error!(title = %fence.title, error = %e, "fence window failed"),
             }
         }
+        self.sync_dock_edges();
         // A window kept across a merge or a layout switch may now belong to other desktops.
         self.apply_desktop_visibility("windows synced");
     }
@@ -167,6 +248,7 @@ impl App {
         // A deleted script fence (or one switched off) ends its streaming script now.
         self.sync_streams();
         self.show_rows_without_window();
+        self.restore_window_order();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.reanchor("windows resynced");
         }
@@ -197,6 +279,9 @@ impl App {
         // 「桌面」 fence may use.
         self.arrange_desktop_fence();
         self.push_settings_state();
+        // A merge, a tear-off or a delete changes which plugin shows: each hears `show` or
+        // `hide`, the size of the window it is in now, and its text colour.
+        self.sync_light();
     }
 
     /// Shows a fence the user just made (tray menu, a box drawn on the desktop, the command
@@ -224,6 +309,7 @@ impl App {
         // The fence shows another folder, which has a view or order of its own (feedback
         // #131): its items arrive in that view, as a tab's do.
         let folder_view = self.state.take_folder_view_changed(id);
+        self.end_inputs_before_switch(host, active);
         if let Some(w) = self.fences.get(&host) {
             let switching = w.active_fence() != active || folder_view;
             w.set_tabs(self.tab_views(host), active);
@@ -311,7 +397,17 @@ impl App {
         w.set_locked(f.locked);
         // The flag only: a window rolled up at rest is where its saved rect says (the callers
         // that change it place the window from the state afterwards).
-        w.set_expand_upward(f.expand_upward);
+        w.set_expand_upward(f.opens_upward());
+        // (No longer docked, its window is still the strip until it has opened: `dock_arrived`.
+        // Taken for an ordinary one before, it stayed as narrow as the strip.)
+        let opens = f.dock.is_none() && self.docking.contains(&id);
+        if w.dock() != f.dock && !opens {
+            w.set_dock(&self.ctx, f.dock);
+            // Its strip, or its place beside the strips.
+            if f.dock.is_some() {
+                self.place_from_state(&f);
+            }
+        }
         let (bd, op) = f
             .appearance
             .as_ref()
@@ -326,7 +422,9 @@ impl App {
                 .is_some_and(|a| a.transparent_on_hover),
         );
         w.set_style(fence_style_for(&f));
-        w.set_text_size(text_size_index(&f));
+        // 文字大小 belongs to the content: the note or script shown, which may be a tab.
+        let shown = self.state.fence(self.state.active_tab_of(id));
+        w.set_text_size(shown.map_or(1, text_size_index));
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.set_quick_hide_excluded(w.hwnd(), f.exclude_from_quick_hide);
         }
@@ -387,11 +485,20 @@ impl App {
                 // A fence the change did not touch keeps its view: no redraw, and its hover,
                 // press and type-ahead stay (asked before `set_tabs`, which may switch tabs).
                 let items = self.item_views(f);
-                let unchanged = w.active_fence() == active && w.shows_items(&items);
+                let switching = w.active_fence() != active;
+                let unchanged = !switching && w.shows_items(&items);
+                if switching {
+                    self.end_inputs_before_switch(id, active);
+                }
                 w.set_tabs(self.tab_views(id), active);
                 w.set_group_by_date(f.view.group_by_date);
                 if !unchanged {
                     w.set_items(items);
+                }
+                if switching {
+                    // The window shows another fence from here on (a delete of the tab shown,
+                    // an undo): its note, clock, rows or page, or none of them for icons.
+                    self.push_tool_view(id);
                 }
             }
             self.apply_auto_height(id);
@@ -438,7 +545,8 @@ impl App {
         }
         let r = w.rect();
         // Collapsed to its left tab column, the window is as wide as the column.
-        if !steps.cells || w.collapsed_expanded_width_px().is_some() {
+        // (A docked one keeps its width: it lies flush with the edge of the screen.)
+        if !steps.cells || w.collapsed_expanded_width_px().is_some() || w.dock().is_some() {
             return;
         }
         let mut width = r.right - r.left;
@@ -635,13 +743,13 @@ impl App {
             .fences
             .iter()
             .filter(|(fid, _)| !spread.contains(fid) && self.on_current_desktop(**fid))
+            // A docked fence opens over the icons, and its strip lies in the margin of the first
+            // or last column: counted, it would send them to other cells for good.
+            .filter(|(_, o)| o.dock().is_none())
             .map(|(_, o)| {
                 let r = o.resting_rect();
                 let hwnd = o.hwnd();
-                match pushed
-                    .iter()
-                    .find(|p| p.hwnd == hwnd && p.top == r.top && by_a_peek(p))
-                {
+                match pushed.iter().find(|p| p.is_at(hwnd, &r) && by_a_peek(p)) {
                     Some(p) => {
                         kept += 1;
                         RECT {
@@ -743,6 +851,14 @@ impl App {
         let Some(id) = self.state.new_fence(&title, rect) else {
             return Some(inbox);
         };
+        // Its icons stand loose like 「桌面」's: the look kept for new fences (新栅栏也用这些设置)
+        // is not for them.
+        if self.state.config.settings.new_fences.is_some() {
+            let view = self.state.fence(inbox).map(|f| f.view.clone());
+            if let (Some(view), Some(f)) = (view, self.state.fence_mut(id)) {
+                (f.view, f.appearance) = (view, None);
+            }
+        }
         self.state.set_desktop_layout(id, true);
         self.state.set_free_placement(id, free);
         self.state.set_hide_when_empty(id, true);
@@ -806,6 +922,9 @@ impl App {
         if let Some(rect) = w.settle_rolled_size() {
             let expanded = w.expanded_height_px();
             self.record_bounds(id, rect, true, expanded, "rolled size");
+            if self.docked_at(id).is_some() {
+                self.arrange_strips();
+            }
             self.schedule_save();
         }
         let Some(w) = self.fences.get(&id) else {
@@ -823,7 +942,7 @@ impl App {
         // the rest of the items scroll. One whose title row is at its bottom keeps that edge
         // and stops short of a fence above instead (while it is expanded, the push pass has
         // lifted those out of its way already).
-        let push = self.state.config.settings.roll_up.push_neighbors;
+        let push = self.pushes_now(id);
         if !push && let Some(limit) = self.growth_limit_below(id, &r) {
             h = h.min(limit.max(r.bottom) - r.top);
         }
@@ -899,15 +1018,33 @@ impl App {
             "display changed"
         );
         let unplaced = self.state.unplaced.clone();
+        // The rooms the push pass kept for the fences (`Behavior::expand_room`) are the old
+        // screen's. Auto height below fitted a fence to the room it had there: back from a
+        // smaller screen, where another fence stood under it, an auto-height fence was saved
+        // shorter than its rows (2560 x 1440 at 125 % to 1280 x 800 and back: 255 px for 307;
+        // found with GitHub #340). Without one a fence has the work area, as at a start; the
+        // pass at the end (`settle_unplaced`) keeps the rooms of these places.
+        self.ctx.behavior.expand_room.borrow_mut().clear();
         // A different monitor set may select a different layout: sync windows first. Their
         // auto height waits for their new places (see `apply_auto_height`).
         self.placing_layout = true;
+        self.docking.clear();
         self.sync_fence_windows();
         self.placing_layout = false;
-        // Fences that only move (the taskbar hid itself, another resolution at the same scale)
-        // glide to their new places once all of them are placed, instead of jumping.
+        // 允许栅栏重叠: this layout's own stack.
+        if self.restore_window_order()
+            && let Some(a) = self.anchor.borrow_mut().as_mut()
+        {
+            a.reanchor("layout's window order");
+        }
+        // Fences that only move (the taskbar hid itself or came back) glide to their new places
+        // once all of them are placed, instead of jumping. Not on other monitors or at another
+        // resolution, nor while a push holds: the push pass below reads where the windows stand.
+        // Windows had put the fences of a monitor that went away onto the ones of the other,
+        // those were pushed out of the way for that moment, and one was saved at a new place.
+        let glide = same_monitors && self.ctx.behavior.pushed.borrow().is_empty();
         for w in self.fences.values() {
-            w.defer_moves(true);
+            w.defer_moves(glide);
         }
         for fence in self.state.fences().to_vec() {
             if self.fences.contains_key(&fence.id) {
@@ -1022,7 +1159,7 @@ impl App {
 
     /// The fences are about to hide by a menu, a shortcut or the command line (no click took
     /// the keyboard away): an open name box of an icon or a fence ends first and keeps what
-    /// was typed, as a click elsewhere ends it. The box stayed alone on the wallpaper where
+    /// was typed, as a click elsewhere ends it, and the filter box closes. The box stayed alone on the wallpaper where
     /// the icon had been, and Enter there still renamed the file.
     pub(super) fn end_rename_before_hide(&mut self, reason: &'static str) {
         let hidden = self
@@ -1033,6 +1170,10 @@ impl App {
         if !hidden && crate::rename::active_target().is_some() {
             tracing::debug!(reason, "the fences hide: the open name box ends first");
             crate::rename::end_active(true);
+            crate::rename::close_leaving();
+        }
+        if !hidden {
+            crate::filter_box::close();
         }
     }
 
@@ -1078,7 +1219,7 @@ impl App {
     /// state and height at once, ending a roll or hover expansion still running toward the other
     /// state: one finishing later would roll the fence back up and record that, as after a
     /// `fence roll` just before a snapshot restore (feedback #76).
-    fn place_from_state(&self, fence: &pecofence_core::Fence) {
+    pub(super) fn place_from_state(&self, fence: &pecofence_core::Fence) {
         let Some(w) = self.fences.get(&fence.id) else {
             return;
         };
@@ -1103,7 +1244,7 @@ impl App {
         let Some(w) = self.fences.get(&fence.id) else {
             return false;
         };
-        if fence.rolled_up || w.is_rolled() || w.is_desktop_arranged() {
+        if fence.rolled_up || w.is_rolled() || w.is_desktop_arranged() || fence.dock.is_some() {
             return false;
         }
         let px = self.state.fence_px_rect(fence);
@@ -1141,6 +1282,7 @@ impl App {
         // The windows still stand where the layout before had them: auto height waits until
         // each is placed below (see `apply_auto_height`).
         self.placing_layout = true;
+        self.docking.clear();
         self.resync_windows();
         self.placing_layout = false;
         for fence in self.state.host_fences() {
@@ -1163,33 +1305,9 @@ impl App {
             .map(|(id, _)| *id)
     }
 
-    /// Docked at the top of its screen, as 「停靠到屏幕顶部」 leaves a fence: rolled up, its title
-    /// row on the top edge of the work area. No flag is kept for it, so a fence dragged there
-    /// and rolled up is docked too, and one that is opened for good or moved away is not.
-    /// 栅栏选项 shows 「悬停展开时显示在窗口前面」 only for such a fence (`dockedTop` of the page's
-    /// state); the option itself asks the window where it stands ([`Self::can_raise_hover_front`]).
-    pub(super) fn docked_top(&self, host: FenceId) -> bool {
-        let Some(f) = self.state.fence(host) else {
-            return false;
-        };
-        if !f.rolled_up || f.bottom_anchored {
-            return false;
-        }
-        let r = self.state.fence_px_rect(f);
-        self.work_area_at((r.left + r.right) / 2, r.top)
-            .is_some_and(|wa| r.top <= wa.top)
-    }
-
-    /// After a move or a roll of `host`: the open settings page gets the new state when that
-    /// made the fence docked at the top, or ended it (`was`: [`Self::docked_top`] before).
-    pub(super) fn settings_follow_dock(&mut self, host: FenceId, was: bool) {
-        let docked = self.docked_top(host);
-        if docked != was && self.settings.is_some() {
-            tracing::info!(%host, docked, "settings page told that a fence is docked at the top, or no longer");
-            self.push_settings_state();
-        }
-    }
-
+    /// 「悬停展开时显示在窗口前面」 of the fence in `hwnd` applies now: the option is on, rolled
+    /// fences open by a hover (not by a click), and the pointer's hover opened this one. Any
+    /// rolled fence, wherever it stands: until 0.5.6 only one docked at the top of the screen.
     pub(super) fn can_raise_hover_front(&self, hwnd: HWND) -> bool {
         let roll_up = &self.state.config.settings.roll_up;
         roll_up.hover_peek
@@ -1197,8 +1315,23 @@ impl App {
             && self.fences.iter().any(|(id, window)| {
                 window.hwnd() == hwnd
                     && self.state.fence(*id).is_some_and(|f| f.raise_on_hover)
-                    && window.hover_expanded_at_top()
+                    // (A file dragged to the edge of the screen opens a docked fence there.)
+                    && (window.hover_expanded_by_pointer()
+                        || window.dock().is_some() && window.hover_expanded())
             })
+    }
+
+    /// The view button of `fence`'s title row (GitHub #310): icons become a list, a list or
+    /// details become icons; the button never selects 详细信息. The same change as the fence
+    /// menu's 视图 rows and the settings page make.
+    pub(super) fn toggle_view(&mut self, fence: FenceId) {
+        let Some(f) = self.state.fence(fence) else {
+            return;
+        };
+        let to = crate::fence_window::view_after_click(f.view.layout);
+        let _ = self.apply_fence_prop(fence, super::fence_options::FenceProp::Layout(to));
+        // An open settings page shows the fence's view too.
+        self.push_settings_state();
     }
 
     /// Shows `fence`'s grid (icon size, label lines, spacing, alignment, layout) in its window,
@@ -1233,11 +1366,12 @@ impl App {
         {
             self.icon_size_heights.remove(&host);
         }
-        let fits = self
-            .state
-            .fence(host)
-            .is_some_and(|f| !f.view.auto_height && f.tool.is_none())
-            && !scrolled;
+        // (A tool has no rows to come back to: asked of the fence the window shows, as the
+        // host may be a tool whose window shows a tab of icons.)
+        let shows_tool =
+            (self.state.fence(self.state.active_tab_of(host))).is_some_and(|f| f.tool.is_some());
+        let fits =
+            self.state.fence(host).is_some_and(|f| !f.view.auto_height) && !shows_tool && !scrolled;
         if let (true, Some(old_size), Some(h)) = (fits, old_size, rest_h)
             && old_size != size
             && !self.icon_size_heights.contains_key(&host)
@@ -1301,6 +1435,7 @@ impl App {
     }
 
     pub(super) fn begin_rename(&mut self, fence: FenceId) {
+        self.open_strip_now(fence);
         // Inline rename lands with the FocusSession task; until then use the tray notification
         // to explain. Kept as a queue command so the UI is already wired.
         if let Some(w) = self.window_for(fence) {
@@ -1315,7 +1450,7 @@ impl App {
                 w.rail_row_screen_rect(fence),
                 w.title_text_place(fence),
                 self.queue.clone(),
-                w.label_ink(self.theme_mode),
+                w.box_look(self.theme_mode),
             );
         }
     }
@@ -1639,6 +1774,7 @@ impl App {
         // Where its window is, before the window goes (a tab's window stays).
         let gone = self.window_for(fence).map(|w| w.rect());
         self.note_icons_return_to_desktop(fence);
+        self.read_places_for_icons_of(fence);
         let Some(deleted) = self.state.delete_fence_keeping(fence) else {
             return;
         };
@@ -1707,10 +1843,25 @@ impl App {
 
     /// Deletes a fence (or a tab); a deleted host's next tab takes its place and keeps the rest.
     pub(super) fn delete_fence(&mut self, fence: FenceId) {
+        // A note that is typed in (deleted from the command line): its text is saved while
+        // there is a note to save it for, so that a restored snapshot has it.
+        if crate::note_edit::open_for() == Some(fence) {
+            crate::note_edit::end_active(true);
+            if let Some(text) = crate::note_edit::take_committed(fence) {
+                self.note_edited(fence, &text);
+            }
+        }
         self.note_icons_return_to_desktop(fence);
+        self.read_places_for_icons_of(fence);
         if self.state.delete_fence(fence) {
             self.after_fence_deleted(fence);
         }
+    }
+
+    fn read_places_for_icons_of(&mut self, fence: FenceId) {
+        let f = self.state.fence(fence).filter(|f| f.holds_items());
+        let back = f.map_or_else(Vec::new, |f| self.state.own_item_ids(f));
+        self.windows_places_for_returning(back);
     }
 
     /// `fence` is about to be deleted and its icons go back to 「桌面」. Arranged like the
@@ -1752,6 +1903,7 @@ impl App {
         to.note_desktop_landing(&crate::commands::DesktopDrop {
             cursor: middle,
             centres,
+            picture_dy: 0,
             bare: false,
         });
     }
@@ -1769,7 +1921,7 @@ impl App {
     /// work area, rolls up and expands on hover — a pull-down shelf. Its title row is the top
     /// of it from now on (with 向上展开 there is no room above it either, so it opens downward).
     pub(super) fn dock_to_top(&mut self, fence: FenceId) {
-        let was_docked = self.docked_top(fence);
+        self.leave_side_dock(fence);
         let Some(w) = self.fences.get(&fence) else {
             return;
         };
@@ -1808,7 +1960,6 @@ impl App {
             self.toggle_roll(fence);
         }
         self.schedule_save();
-        self.settings_follow_dock(fence, was_docked);
     }
 
     pub(super) fn new_fence_near(&mut self, x: i32, y: i32) {
@@ -1840,12 +1991,10 @@ impl App {
         y: i32,
         near: Option<FenceId>,
     ) -> RECT {
-        let view = pecofence_core::FenceView::default();
-        let w_dip = crate::layout::GridMetrics::for_icon_size(
-            self.state.config.settings.icon_size,
-            view.label_lines,
-        )
-        .width_for_columns(cols);
+        let view = self.state.config.settings.new_fence_view();
+        let w_dip = crate::layout::GridMetrics::for_icon_size(view.icon_size, view.label_lines)
+            .with_spacing(view.spacing)
+            .width_for_columns(cols);
         self.place_new_fence_dip(w_dip, h_dip, x, y, near)
     }
 
@@ -2098,7 +2247,7 @@ impl App {
     /// undo each other while the 167 ms roll animation is still running.
     pub(super) fn set_roll(&mut self, fence: FenceId, rolled: bool) {
         let fence = self.state.host_of(fence);
-        let was_docked = self.docked_top(fence);
+        self.end_docking(fence);
         // 像桌面一样排列 has no title row to roll up to.
         if self
             .fences
@@ -2115,6 +2264,10 @@ impl App {
             self.open_without_push(fence);
         }
         if let Some(w) = self.fences.get(&fence) {
+            // A docked fence opens over what is there.
+            if !rolled && w.dock().is_some() {
+                w.raise_while_open();
+            }
             w.set_rolled(rolled);
             if let Some(f) = self.state.fence_mut(fence) {
                 f.rolled_up = rolled;
@@ -2122,7 +2275,6 @@ impl App {
             self.state.mark_dirty();
             self.schedule_save();
         }
-        self.settings_follow_dock(fence, was_docked);
     }
 }
 
@@ -2146,7 +2298,8 @@ fn fence_in_sight(w: &FenceWindow) -> bool {
 fn window_over_title(w: &FenceWindow) -> HWND {
     let r = w.rect();
     let dpi = monitors::dpi_for_window(w.hwnd()).max(96) as i32;
-    let at = desktop::window_from_point((r.left + r.right) / 2, r.top + 12 * dpi / 96);
+    let y = r.top + w.title_row_top_px() + 12 * dpi / 96;
+    let at = desktop::window_from_point((r.left + r.right) / 2, y);
     desktop::root_ancestor(at)
 }
 

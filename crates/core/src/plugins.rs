@@ -48,6 +48,22 @@ pub const MAX_INDEX: usize = 16 * 1024 * 1024;
 /// The first release that knows interface 3: a plugin using what interface 3 brought says
 /// `api: 3` and at least this `minPecoFence` (the plugin repository's checks).
 pub const API3_RELEASE: &str = "0.5.1";
+/// The first release that shows containers (a row's `children`, a `style`): a plugin whose view
+/// has one says at least this `minPecoFence`, so that an older PecoFence refuses the plugin.
+pub const CONTAINERS_RELEASE: &str = "0.5.7";
+
+/// The version a plugin's `minPecoFence` is compared with: this build's. A build made before
+/// its release's version commit still reports the release before (0.5.6 while 0.5.7 is built)
+/// and has what [`CONTAINERS_RELEASE`] names: it counts as that release, so a plugin that
+/// declares it starts there. From the version commit on the two are the same.
+pub fn running_version() -> &'static str {
+    let built = env!("CARGO_PKG_VERSION");
+    if crate::updates::is_newer(CONTAINERS_RELEASE, built) {
+        CONTAINERS_RELEASE
+    } else {
+        built
+    }
+}
 
 /// What a plugin may do with the clipboard: reading and writing are two separate rights.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -741,10 +757,11 @@ pub fn valid_network_host(host: &str) -> bool {
 
 /// A host of `network` for every name under a domain (interface 3): `*.archive.org` is
 /// `ia800.us.archive.org` and `a.b.archive.org`, not `archive.org` itself. What follows `*.` is an
-/// internet name of two parts or more (no `*.org`), never of this computer or the local network.
+/// internet name of two parts or more (no `*.org`), never of this computer or the local network:
+/// a name under it is asked, so that `*.home.arpa` counts as `x.home.arpa` does.
 pub fn valid_wildcard_host(host: &str) -> bool {
     host.strip_prefix("*.")
-        .is_some_and(|rest| valid_host(rest) && network_local_class(rest).is_none())
+        .is_some_and(|rest| valid_host(rest) && network_local_class(&format!("x.{rest}")).is_none())
 }
 
 /// Whether the `network` host `declared` (a name, an address or a `*.` wildcard) is `host`, a
@@ -1709,6 +1726,7 @@ mod tests {
             "*.local",
             "*.foo.local",
             "*.lan.internal",
+            "*.home.arpa",
             "*.",
             "*.-a.org",
         ] {
@@ -2425,6 +2443,32 @@ mod tests {
         for bad in ["", "my box", "a@b.local", "[fe80::1%3]", "http://", "a..b"] {
             assert_eq!(device_host(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_build_counts_as_the_release_its_newest_plugin_feature_is_named_after() {
+        let running = running_version();
+        // Never less than the build's own version, never less than the containers' release.
+        assert!(!crate::updates::is_newer(
+            env!("CARGO_PKG_VERSION"),
+            running
+        ));
+        assert!(!crate::updates::is_newer(CONTAINERS_RELEASE, running));
+        let declares = |min: &str| manifest(|v| v["minPecoFence"] = min.into());
+        assert!(!needs_newer_app(&declares(CONTAINERS_RELEASE), running));
+        assert!(!needs_newer_app(
+            &declares(env!("CARGO_PKG_VERSION")),
+            running
+        ));
+        // The patch after it is a newer PecoFence.
+        let mut parts: Vec<u32> = running.split('.').map(|p| p.parse().unwrap()).collect();
+        parts[2] += 1;
+        let next = parts
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        assert!(needs_newer_app(&declares(&next), running));
     }
 
     #[test]

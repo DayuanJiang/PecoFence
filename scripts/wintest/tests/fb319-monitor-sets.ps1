@@ -58,6 +58,9 @@ public static class MonSets {
 '@
 trap { PfTrap $_; continue }
 $PfAllowLogErrors = $true
+# Animations on, as on a person's PC (a test box has them off): the fences waited to glide then, and the ones that
+# Windows had put on the primary monitor pushed those there away for good (0.5.6: L3 in the second round).
+[Anim]::Set($true)
 Add-Type -AssemblyName System.Windows.Forms
 $screens = @([System.Windows.Forms.Screen]::AllScreens)
 $sa = @($screens | Where-Object { $_.Primary })[0]; $sb = @($screens | Where-Object { -not $_.Primary })[0]

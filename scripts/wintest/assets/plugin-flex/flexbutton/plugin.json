@@ -1,0 +1,15 @@
+{
+  "id": "flexbutton",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Flex button"
+  },
+  "description": {
+    "en": "A test plugin of buttons with a glyph and words in a grid (plugin-flex.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

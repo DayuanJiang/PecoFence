@@ -3,8 +3,8 @@
 # An icon's colour is the mean of max(r, g, b) - min(r, g, b) over its 48 px box, on a grey
 # wallpaper (the plate is grey there, so only the icon counts). 0.5.1 fails the checks marked new.
 trap { PfTrap $_; continue }
-function Chroma($fence, $name) {
-  $pt = ItemPt $fence $name
+function Chroma($fence, $name) { return (ChromaAt (ItemPt $fence $name)) }
+function ChromaAt($pt) {
   $b = [Px]::Grab($pt[0] - 24, $pt[1] - 24, 48, 48); $px = [Px]::Pixels($b); $b.Dispose(); $s = 0
   foreach ($c in $px) { $r = ($c -shr 16) -band 255; $g = ($c -shr 8) -band 255; $bl = $c -band 255; $s += [Math]::Max($r, [Math]::Max($g, $bl)) - [Math]::Min($r, [Math]::Min($g, $bl)) }
   return [Math]::Round($s / [Math]::Max(1, $px.Count), 1)
@@ -63,6 +63,29 @@ Check 'pointer in the other fence: that one shows its full colour (new)' (Near $
 Away
 $endA = Chroma CalmA 'bl-edge'; $endB = Chroma CalmB 'bl-regedit'
 Check 'pointer away: both fences are calm' ((Near $endA $onA 2) -and (Near $endB $onB 2)) "edge $endA, regedit $endB"
+
+# One fence is left out of it (GitHub #222): fence set <fence> blendIcons false.
+Pf fence set CalmA blendIcons false | Out-Null
+Away
+$outA = Chroma CalmA 'bl-edge'; $outB = Chroma CalmB 'bl-regedit'
+Shot 'one-left-out'
+Check 'a fence that is left out shows its full colours at rest, the other stays calm' ((Near $outA $offA 2) -and (Near $outB $onB 2) -and (FenceGet CalmA).blendIcons -eq $false -and (FenceGet CalmB).blendIcons -eq $true) "edge $outA of $offA, regedit $outB, calm $onB"
+[G]::MoveTo($a.x + 200, $a.y + 18); Start-Sleep -Milliseconds 400; Away
+Check 'the pointer in it and away changes nothing there' (Near (Chroma CalmA 'bl-edge') $offA 2) ''
+# As tabs of one window each keeps its own: the icons stand in CalmA's window as in their own.
+$pa = ItemPt CalmA 'bl-edge'; $pb = ItemPt CalmB 'bl-regedit'; $pb = @(($pb[0] - $b.x + $a.x), ($pb[1] - $b.y + $a.y))
+Pf fence merge CalmB --into CalmA | Out-Null; Start-Sleep -Milliseconds 800
+[G]::Click($a.x + 118, $a.y + 18); Start-Sleep -Milliseconds 700; Away; Shot 'tab-calm'
+$tabB = ChromaAt $pb
+[G]::Click($a.x + 40, $a.y + 18); Start-Sleep -Milliseconds 700; Away; Shot 'tab-left-out'
+$tabA = ChromaAt $pa
+Check 'as tabs of one window each keeps its own' ((Near $tabA $offA 2) -and (Near $tabB $onB 2)) "edge $tabA of $offA, regedit $tabB, calm $onB"
+Pf fence detach CalmB | Out-Null; Pf fence move CalmB --x 520 --y 120 | Out-Null; Start-Sleep -Milliseconds 600
+PfStart -Lang 'zh-CN'
+Start-Sleep -Seconds 4
+Away
+Check 'after a start it is still left out' ((Near (Chroma CalmA 'bl-edge') $offA 2) -and (Near (Chroma CalmB 'bl-regedit') $onB 2)) ''
+Pf fence set CalmA blendIcons true | Out-Null
 
 # A start with the switch on.
 PfStart -Lang 'zh-CN'

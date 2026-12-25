@@ -93,25 +93,18 @@ pub struct DesktopArea {
 /// Windows' own desktop icons, as Explorer's desktop view had them when PecoFence read it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowsIconPlaces {
-    /// The spacing of Windows' icon grid as Explorer reports it (px at `explorer_dpi`).
-    pub spacing: (i32, i32),
-    /// The scale Explorer started at, which its reported spacing stays in.
-    pub explorer_dpi: Option<u32>,
+    /// The spacing of Windows' icon grid in DIPs.
+    pub spacing: (f32, f32),
     /// The top-left of each icon's place on Windows' desktop (screen px).
     pub places: BTreeMap<ItemId, (i32, i32)>,
 }
 
 impl WindowsIconPlaces {
-    /// Windows' grid spacing in px on a monitor at `scale` (its DPI / 96): Explorer reports it
-    /// in the scale it started at, while the icons stand at the monitor's scale.
+    /// Windows' grid spacing in px on a monitor at `scale` (its DPI / 96).
     pub fn spacing_at(&self, scale: f32) -> (i32, i32) {
-        let k = self
-            .explorer_dpi
-            .filter(|d| *d > 0)
-            .map_or(1.0, |d| scale * 96.0 / d as f32);
         (
-            (self.spacing.0 as f32 * k).round() as i32,
-            (self.spacing.1 as f32 * k).round() as i32,
+            (self.spacing.0 * scale).round() as i32,
+            (self.spacing.1 * scale).round() as i32,
         )
     }
 }
@@ -167,6 +160,14 @@ pub(super) struct LockPress {
     /// unlocked fence resizes): only a drag that leaves the fence, as a resize outward would,
     /// counts as refused. A drag inward selects icons and is no business of the lock.
     pub(super) leave_only: bool,
+}
+
+/// What [`FenceViewState::material_foreground`] keeps for a script or plugin fence: the text
+/// colours with the backing, with what they were worked out for (the crop's number, the
+/// theme of the plate, the text colours picked, the plate's opacity and tint).
+pub(super) struct PlateKept {
+    pub(super) key: (u64, Theme, Theme, u32, Option<[u32; 4]>),
+    pub(super) backed: Theme,
 }
 
 pub struct FenceViewState {
@@ -271,10 +272,25 @@ pub struct FenceViewState {
     pub(super) desktop_tip: Option<String>,
     pub(super) up_hovered: bool,
     pub(super) chevron_hovered: bool,
+    /// The pointer is on the view button (`view_button_box`).
+    pub(super) view_hovered: bool,
+    /// Where (screen px) and when the last click on the view button changed the view: the
+    /// second press of a double-click there does nothing (`view_click_again`).
+    pub(super) view_click: Option<((i32, i32), Instant)>,
+    /// The fence opened, or a hover expansion was kept open, with the pointer over it: where
+    /// the pointer was (screen px). The view button keeps away until the pointer has moved
+    /// from there (`hold_view_button`): the click or double-click on the title that opened
+    /// the fence is often followed by one more at the same place, and that one is the
+    /// title's, as it was before the button came up under it.
+    pub(super) view_rest_at: Option<(i32, i32)>,
     /// Control the mouse button is held on, and whether the pointer is still over it (Win32
     /// button semantics: the pressed fill hides when you drag off and returns when you come
     /// back; release outside cancels).
     pub(super) pressed: Option<PressTarget>,
+    /// The id of the plugin's row, cell, piece or drawn shape that was pressed last, as its
+    /// view had it then: a press that a new view cancels names it (`pointercancel`), and the
+    /// new view has no such thing to ask.
+    pub(super) pressed_script_id: Option<String>,
     pub(super) press_inside: bool,
     /// Client point of the press (a chevron press dragged past the threshold becomes a title
     /// drag, so the right end of the title row still moves the fence).
@@ -389,6 +405,10 @@ pub struct FenceViewState {
     pub(super) note: Option<String>,
     /// The note is being edited: what its editor holds, drawn in place of `note`.
     pub(super) note_edit: Option<NoteEditView>,
+    /// A plugin's box that is typed in on the fence itself (`box_edit`).
+    pub(super) box_edit: Option<super::box_edit::BoxEdit>,
+    /// Such a box closed while a word was composed: what still comes of the word is dropped.
+    pub(super) box_swallow: bool,
     /// A press in the edited note's text is held: moving the pointer selects.
     pub(super) note_drag: bool,
     /// The press held on a to-do of a note that is not being edited: a click on its
@@ -430,11 +450,22 @@ pub struct FenceViewState {
     pub(super) script: Option<ScriptView>,
     /// 网页层: the web plugin's page shown in place of the content.
     pub(super) web: Option<Rc<crate::web_plugin::WebFence>>,
+    /// The pages of this window's other web tabs that were shown here before: each stays
+    /// alive, hidden and out of the content panel, until its tab is shown again or its fence
+    /// is no longer a tab of this window (`set_tabs`). Music of a tab in the background plays
+    /// on, and a tab comes back as the page it was.
+    pub(super) web_parked: Vec<Rc<crate::web_plugin::WebFence>>,
     /// Its clickable rows as last drawn: row index and (left, top, right, bottom) in content
     /// DIPs.
-    pub(super) script_rows: Vec<(usize, usize, [f32; 4])>,
+    pub(super) script_painted: pecofence_render::Records,
     /// The clickable row and cell under the pointer (cell 0 for a plain row).
     pub(super) script_hover: Option<(usize, usize)>,
+    /// The row whose own area the pointer is on (in a container: the innermost one), which
+    /// its tip and `hover: "event"` go by.
+    pub(super) script_node: Option<(usize, usize)>,
+    /// A plugin's text box inside a container, open now: its row, and the content width
+    /// (DIPs) and scale it opened at. Its editor closes when one of the two changes.
+    pub(super) line_opened: Option<(usize, f32, f32)>,
     /// The hover plates of its rows and cells fading in and out (as `item_hover`).
     pub(super) script_fades: Fades<(usize, usize)>,
     /// Which form of the footer was drawn last (`FenceChrome::script_footer`), for the log.
@@ -457,6 +488,25 @@ pub struct FenceViewState {
     pub(super) quiet_glide: bool,
     /// A slider of the script being dragged (the mouse is captured).
     pub(super) slider_drag: Option<SliderDrag>,
+    /// The key that went down last went to a plugin that hears the keys: the character it
+    /// makes is not typed into the fence.
+    pub(super) key_to_plugin: bool,
+    /// A plugin's regions that scroll by themselves: by key ([`super::region_key`]), how far
+    /// the content is moved up and whether that is its end; the regions as drawn last; and a
+    /// thumb that is held: its region's row and where on the thumb it was taken (DIPs).
+    pub(super) region_scroll: Vec<(u64, [f32; 2], bool)>,
+    pub(super) script_regions: Vec<pecofence_render::fence_chrome::RegionDrawn>,
+    /// Where this fence's last drawing drew the text of its box that is typed in, and where
+    /// that box's row stood (`FenceChrome::take_edit`). The fence's own: the fences draw
+    /// with one chrome object, and another fence's drawing knows nothing of this box.
+    pub(super) box_drawn: (
+        Option<pecofence_render::fence_chrome::EditPlaced>,
+        Option<(usize, pecofence_render::Rect)>,
+    ),
+    pub(super) region_drag: Option<(usize, f32, bool)>,
+    /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
+    /// row): where it would go now, and when the rows last scrolled for it.
+    pub(super) reorder: Option<(Option<super::ReorderGap>, Instant)>,
     /// 便签与待办: the line whose check box is under the pointer.
     pub(super) note_box_hover: Option<usize>,
     /// 便签与待办: the web address under the pointer (its line and start).
@@ -484,6 +534,8 @@ pub struct FenceViewState {
     /// 筛选: the tag of a filtered single title once its box closed: the type (「类型：PDF」, or
     /// empty), the text and the count (empty when the count capsule shows it).
     pub(super) filter_tag: Option<(String, String, String)>,
+    /// 筛选: the filter box of the fence shown is open.
+    pub(super) filter_box: bool,
     /// 智能栅栏: the fence shows a search, so nothing is dropped into it.
     pub(super) refuses_drops: bool,
     /// A plugin fence whose plugin takes drops: what it takes.
@@ -533,21 +585,41 @@ pub struct FenceViewState {
     pub(super) theme: Theme,
     /// Last contrast choice for a clear plate; interior mutability keeps the draw API read-only.
     pub(super) glass_dark_text: Cell<Option<bool>>,
-    /// Fluent: whether the text had the halo when it was last picked (it keeps its state near
-    /// its threshold, like the colour). Reset with `glass_dark_text`.
-    pub(super) plate_halo: Cell<bool>,
+    /// How strong the backing of a script or plugin fence was when it was logged last (its
+    /// alpha, negative for the light one): the log gets a line when it changes.
+    pub(super) backing_logged: Cell<f32>,
+    /// A plugin fence made just now: when its first rows are drawn it asks for the height
+    /// they need (`Command::FirstRowsDrawn`), once.
+    pub(super) fit_first_rows: bool,
+    /// The fence shows a message of PecoFence's own (its plugin is not installed or was
+    /// taken down): where it is too short for the message it asks for the height that shows
+    /// it. The height asked for last, so that it asks once for a height (0: none yet).
+    pub(super) grow_to_rows: Option<i32>,
+    /// The view shown holds a control (`ScriptView::controls_after`): its rows get the
+    /// backing their weakest text needs.
+    pub(super) script_controls: bool,
+    /// The backing the plate was drawn with last (`draw_chrome_panel`).
+    pub(super) backing_drawn: Cell<ColorF>,
     /// Last contrast choice of a fully transparent fence for the bare wallpaper (its plate
     /// hidden); `glass_dark_text` keeps the one for its plate. Reset with it.
     pub(super) bare_dark_text: Cell<Option<bool>>,
     /// A script fence: whether its content was last drawn in light text (a plugin's `pf.theme`
     /// is `dark` then).
     pub(super) light_text: Cell<Option<bool>>,
-    /// The text colour and halo the content was last drawn with (`Theme::label_look`): a
+    /// The text colours the content was last drawn with (`Theme::label_look`): a
     /// fully transparent fence draws its content again when its plate comes or goes and the
     /// pick changes (`redraw_chrome_only`).
-    pub(super) content_look: Cell<Option<(ColorF, bool, ColorF)>>,
+    pub(super) content_look: Cell<Option<(ColorF, ColorF, ColorF)>>,
     pub(super) backdrops: Rc<BackdropSets>,
     pub(super) backdrop_crop: Option<Image>,
+    /// Counts the crops: what was worked out for one crop is kept until the next.
+    pub(super) crop_serial: u64,
+    /// A script or plugin fence's text colours with its backing and the plate's colours by
+    /// cell, as worked out last (`material_foreground`).
+    pub(super) plate_kept: RefCell<Option<PlateKept>>,
+    /// The backing's strength on its way to the one worked out last, and its colour
+    /// (`faded`). None: no backing was shown yet.
+    pub(super) backing_fade: Cell<Option<(Tween, ColorF)>>,
     /// Screen rect (left, top, width, height) `backdrop_crop` was cut for. While the height
     /// animates the crop covers the taller end, so the per-frame chrome draws reuse it.
     pub(super) backdrop_rect: Option<(i32, i32, i32, i32)>,
@@ -587,14 +659,44 @@ pub struct FenceViewState {
     /// Rolled (or rolling) to the width its title row needs (`rollUp.compactRolled`):
     /// `expanded_w_px` keeps its width.
     pub(super) compact_collapsed: bool,
-    /// Horizontal edge (or centre) kept still when `rollUp.compactRolled` narrows or widens this
-    /// fence, matching `Fence::geometry.anchor` (a left tab column always stays on the left).
+    /// The side edge that stays where it is when `rollUp.compactRolled` narrows or widens this
+    /// fence, as in `Fence::geometry.anchor` (a left tab column always stays on the left).
     pub(super) compact_align: pecofence_core::HorizontalAnchor,
+    /// The side edge of the screen the fence is docked at (`dock.rs`).
+    pub(super) dock: Option<HorizontalAnchor>,
+    /// Its window is the strip now: `expanded_w_px` keeps its width.
+    pub(super) at_strip: bool,
+    /// Where along the edge its strip lies (screen y), and the work area it is docked in.
+    pub(super) dock_top: i32,
+    pub(super) dock_work: RECT,
+    /// Its strip while the fence is open.
+    pub(super) stand_in: Option<super::dock::StandIn>,
+    /// When its strip was pressed: the second click of a double-click falls on the stand-in.
+    pub(super) strip_pressed: Option<Instant>,
+    /// The colours its strip was drawn with last, as picked for what lies behind it.
+    pub(super) strip_theme: Option<Theme>,
+    /// How far its opening has got: 0 the stand-in shows, 1 the picture is out of sight, 2 the
+    /// window is at the open fence's place (`FrameHandle::dock_step`). 3: it goes at once, for
+    /// another one that takes its place. 4: closed again, its window is back at the edge.
+    pub(super) dock_opened: u8,
+    /// When the wait of the pointer that opens it is over, and whether that rests at the edge
+    /// of the screen, over a window that may cover the strip.
+    pub(super) dock_due: Instant,
+    pub(super) dock_from_edge: bool,
+    /// When its roll was asked for, and when its opening slide began (for the log).
+    pub(super) dock_asked: Instant,
+    pub(super) dock_slid: Instant,
+    /// The next roll changes places with another docked fence at once (`dock.rs`).
+    pub(super) dock_hands_over: bool,
+    /// Opening, the docked fence whose place it takes once it is there.
+    pub(super) dock_takes: Option<HWND>,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,
     /// Independent of root show/hide fades and content tab/roll transitions.
     pub(super) idle_layer: ContainerVisual,
+    /// Holds the content panels, over the chrome (see where it is made).
+    pub(super) content_layer: ContainerVisual,
     pub(super) idle_fade: Tween,
     pub(super) idle_opacity_applied: f32,
     /// A popup menu of this fence is open (WM_ENTERMENULOOP to WM_EXITMENULOOP): the fence
@@ -719,6 +821,20 @@ pub struct FenceViewState {
     pub(super) row_bottom: bool,
     /// The `row_bottom` the running height animation started with: it keeps moving that edge.
     pub(super) anim_upward: bool,
+    /// What `update_shape_clip` last gave the compositor for a title row at the bottom
+    /// (`title_below`): the size the content layer is cut to (above the row), and how far the
+    /// root visual stands left of the window's right edge (`keeps_right_edge`) and above its
+    /// lower edge. None: no cut, at the left edge, at the top edge. Kept so that a step which
+    /// changes nothing makes no call.
+    pub(super) content_cut: Cell<Option<(i32, i32)>>,
+    pub(super) root_anchor: Cell<(Option<i32>, Option<i32>)>,
+    /// The title row is laid out for this width instead of the window's (`title_x_in`).
+    pub(super) row_w_for: Cell<Option<i32>>,
+    /// The part of a change of the window's width by which the title moves in the window as the
+    /// fence opens or rolls up (`glue_title`): 0 at the left end, about 1 at the right.
+    pub(super) title_moves: Cell<f32>,
+    /// How many steps of the running height animation made no picture (`holds_step`, tests).
+    pub(super) steps_held: Cell<u32>,
     /// How the height animation that runs sizes its windows, decided once for the whole
     /// animation (`height_once`): once for the animation, or at every step. None: not asked
     /// yet since the animation began.
@@ -772,19 +888,23 @@ pub struct FenceViewState {
     pub(super) spacing: i32,
     /// 图标对齐 of the icon grid (FenceView.icon_align).
     pub(super) icon_align: IconAlign,
+    /// 图标融入背景 takes in this fence (FenceView.blend_icons).
+    pub(super) blend_icons: bool,
     /// Keyboard/selection anchor: the last item clicked or moved to with the arrow keys.
     pub(super) anchor_index: Option<usize>,
     /// Start of a Shift range selection.
     pub(super) range_anchor: Option<usize>,
     /// A draw hit `DXGI_ERROR_DEVICE_REMOVED`; surfaces must be recreated (task 6).
     pub(super) device_lost: bool,
+    /// The redraws of this fence that failed with another error (`note_redraw`).
+    pub(super) redraw_failures: RedrawFailures,
     pub(super) drop_hover: bool,
     pub(super) roll_anim: Option<RollAnim>,
     /// Roll progress 0 (expanded) ..= 1 (rolled), phase-locked with the roll's height tween
     /// (same duration and curve): the chevron rotates with it instead of flipping at the end.
     pub(super) roll_t: Tween,
-    /// 1 while the fence is open only by a hover expansion, back to 0 over 167 ms when a click
-    /// keeps it open: the chevron keeps the rolled glyph meanwhile (`TitleState::peek`).
+    /// 1 while the fence is open only by a hover expansion, back to 0 in the time of a roll-up
+    /// when a click keeps it open: the chevron keeps the rolled glyph meanwhile (`TitleState::peek`).
     pub(super) peek_t: Tween,
     /// Auto-height settle (250 ms point-to-point): the bottom edge glides to the fitting
     /// height. Separate from `roll_anim` so it never blocks hover-peek or the chevron.
@@ -867,6 +987,11 @@ pub struct FenceViewState {
     /// on the fence: a hover peek must not open it again under that resting pointer. Lifted
     /// when the pointer leaves the fence, and by any expand.
     pub(super) peek_blocked: bool,
+    /// The pointer was off the fence while its window slid (`slides`), and `peek_blocked` stayed:
+    /// lifted when the pointer comes to the fence once it stands still (`note_pointer_move`).
+    pub(super) left_sliding: bool,
+    /// When the window last moved (WM_MOVE), for `slides`.
+    pub(super) moved_at: Option<Instant>,
     /// A hover expansion began with the pointer resting on the roll arrow: where (screen px)
     /// and when. The expansion can take the title row away from under the pointer (a fence at
     /// the bottom of the screen, 向上展开), and the click the pointer rested there for still
@@ -993,6 +1118,7 @@ impl FenceViewState {
             spacing: self.spacing,
             icon_align: self.icon_align,
             layout: self.wanted_layout,
+            blend_icons: self.blend_icons,
         }
     }
 
@@ -1019,6 +1145,7 @@ impl FenceViewState {
         self.label_lines = grid.label_lines;
         self.spacing = grid.spacing;
         self.icon_align = grid.icon_align;
+        self.blend_icons = grid.blend_icons;
         self.wanted_layout = grid.layout;
         self.layout = layout;
         if reload {
@@ -1160,6 +1287,13 @@ impl FenceViewState {
         }
     }
 
+    /// A roll is seen on its way: not with 展开动画快慢 at 瞬间, which switches Windows' animations
+    /// off for the roll alone.
+    pub(super) fn roll_animates(&self) -> bool {
+        self.motion.enabled()
+            && self.behavior.roll_speed.get() != pecofence_core::RollSpeed::Instant
+    }
+
     /// 像桌面一样排列: drawn like the Windows desktop (no title row, plate, rim or edges).
     pub(super) fn bare(&self) -> bool {
         self.desktop.is_some()
@@ -1168,7 +1302,11 @@ impl FenceViewState {
     /// 便签与待办: the line of the to-do whose check box (with a little slack) is at client
     /// point (`x`, `y`).
     pub(super) fn note_box_at(&self, x: i32, y: i32) -> Option<usize> {
-        if self.note.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
+        if self.note.is_none()
+            || self.rolled_up
+            || (y < self.content_y || self.in_row_below(y))
+            || x < self.content_x
+        {
             return None;
         }
         let scale = self.scale();
@@ -1189,7 +1327,11 @@ impl FenceViewState {
     /// window shows no note, the point is not in its content, or a check box is there
     /// (`press_tool_at` takes that press).
     pub(super) fn note_press(&self, x: i32, y: i32) -> Option<Command> {
-        if self.note.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
+        if self.note.is_none()
+            || self.rolled_up
+            || (y < self.content_y || self.in_row_below(y))
+            || x < self.content_x
+        {
             return None;
         }
         // A check box ticks, a web address opens (the second click of a double-click on one
@@ -1209,7 +1351,7 @@ impl FenceViewState {
         if self.note.is_none()
             || self.note_edit.is_some()
             || self.rolled_up
-            || y < self.content_y
+            || (y < self.content_y || self.in_row_below(y))
             || x < self.content_x
             || self.scrollbar_hit(x, y).is_some()
         {
@@ -1224,18 +1366,309 @@ impl FenceViewState {
             .map(|&(line, start, _)| (line, start))
     }
 
-    /// 脚本栅栏: the clickable row and cell at client point (`x`, `y`).
+    /// 脚本栅栏: the row and cell a click at client point (`x`, `y`) goes to. In a container
+    /// that is the first row from the one under the pointer upward that takes a click (a text
+    /// box, a row with an id); it also wears the hover and the pressed plate.
     pub(super) fn script_row_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
-        if self.script.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
+        let (row, cell) = self.script_node_at(x, y)?;
+        let rows = &self.script.as_ref()?.rows;
+        // A cell that takes a click is it (also in a row of a container), and so is a piece of
+        // a text.
+        let cells = &rows.get(row)?.cells;
+        if cells.get(cell).is_some_and(|c| c.clickable) || cell > cells.len() {
+            return Some((row, cell));
+        }
+        match super::row_up(rows, row, |r| r.clickable || r.drag.is_some()) {
+            Some(up) if up != row => Some((up, 0)),
+            _ => Some((row, cell)),
+        }
+    }
+
+    /// 脚本栅栏: the pointer at client (`x`, `y`) drags row `row` among its siblings: the gap it
+    /// would go to shows as a line (none outside the fence's content, where a release moves
+    /// nothing), and near an edge of the scrolling part the rows move by a line.
+    pub(super) fn reorder_moved(&mut self, row: usize, x: i32, y: i32) {
+        let scale = self.scale();
+        let (w, h) = self.content_size_px();
+        let (px, py) = (x - self.content_x, y - self.content_y);
+        let inside = px >= 0 && py >= 0 && px < w && py < h;
+        let cy = py as f32 / scale;
+        let area = |i: usize| {
+            let cells = self.script.as_ref()?.rows.get(i)?.cells.len();
+            self.script_area(i, cells).map(|r| (r[1], r[3]))
+        };
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let gap = (inside.then(|| super::reorder_gap(rows, area, row, cy))).flatten();
+        let band = (
+            self.script_scroll.band_top,
+            self.script_scroll.band_top + self.script_scroll.band_h,
+        );
+        let turn = match cy {
+            _ if !inside => 0.0,
+            y if y < band.0 + 16.0 => -1.0,
+            y if y > band.1 - 16.0 => 1.0,
+            _ => 0.0,
+        };
+        let Some((shown, scrolled)) = self.reorder.as_mut() else {
+            return;
+        };
+        let changed = std::mem::replace(shown, gap) != gap;
+        if changed {
+            tracing::debug!(fence = %self.active, row, cy, ?gap, "plugin row dragged among its siblings: its gap");
+        }
+        if turn != 0.0 && scrolled.elapsed() >= std::time::Duration::from_millis(150) {
+            *scrolled = Instant::now();
+            let to = self.scroll_target() + turn * self.scroll_dims().row_step;
+            self.scroll_to_by_wheel(
+                self.tool_line_snap(to),
+                std::time::Duration::from_millis(150),
+            );
+        }
+        if changed {
+            let _ = self.redraw_content();
+        }
+    }
+
+    /// 脚本栅栏: what stands at `row`, `cell` of the view shown, as a target that a later view is
+    /// asked for.
+    pub(super) fn script_target(&self, row: usize, cell: usize) -> super::ScriptTarget {
+        let shown = self.script.as_ref();
+        let (run, rows) = shown.map_or((0, &[][..]), |s| (s.run, &s.rows[..]));
+        super::script_target(run, rows, row, cell)
+    }
+
+    /// 脚本栅栏: where target `t` stands in the view shown now (its row and cell), None when it
+    /// is gone.
+    pub(super) fn script_resolve(&self, t: &super::ScriptTarget) -> Option<(usize, usize)> {
+        let s = self.script.as_ref()?;
+        super::resolve_target(s.run, &s.rows, t)
+    }
+
+    /// 脚本栅栏: the row and cell whose own area holds client point (`x`, `y`): the one painted
+    /// last there.
+    pub(super) fn script_node_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+        if self.script.is_none()
+            || self.rolled_up
+            || (y < self.content_y || self.in_row_below(y))
+            || x < self.content_x
+        {
             return None;
         }
         let scale = self.scale();
         let cx = (x - self.content_x) as f32 / scale;
         let cy = (y - self.content_y) as f32 / scale;
-        self.script_rows
-            .iter()
-            .find(|(_, _, r)| cx >= r[0] && cx < r[2] && cy >= r[1] && cy < r[3])
-            .map(|&(row, cell, _)| (row, cell))
+        let at = self.script_painted.at(cx, cy)?;
+        Some(self.script_pair(&self.script_painted.items[at]))
+    }
+
+    /// 脚本栅栏: the row and cell a painted record stands for. A row behind its cells counts as
+    /// the cell after its last one (a plain row as cell 0), a piece of its text that takes a
+    /// click as one after that.
+    pub(super) fn script_pair(&self, p: &pecofence_render::Painted) -> (usize, usize) {
+        let rows = self.script.as_ref().map(|s| &s.rows);
+        let cells = rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.cells.len());
+        match p.part {
+            pecofence_render::Part::Cell(c) => (p.row, c),
+            pecofence_render::Part::Row => (p.row, cells),
+            pecofence_render::Part::Piece(piece) => (p.row, cells + 1 + piece),
+            // A step of the row's drawing stands after the pieces.
+            pecofence_render::Part::Shape(step) => {
+                let pieces = rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.spans.len());
+                (p.row, cells + 1 + pieces + step)
+            }
+        }
+    }
+
+    /// The innermost region that scrolls by itself under client point (`x`, `y`), with the
+    /// point in content DIPs and whether it is on the region's sideways thumb; `thumb`: only
+    /// when the point is on one of its thumbs (a little wider than drawn). A region in a region
+    /// is under the point where the outer one shows it.
+    pub(super) fn region_at(&self, x: i32, y: i32, thumb: bool) -> Option<(usize, f32, f32, bool)> {
+        if self.script.is_none() || self.rolled_up {
+            return None;
+        }
+        let scale = self.scale();
+        let cx = (x - self.content_x) as f32 / scale;
+        let cy = (y - self.content_y) as f32 / scale;
+        let regions = &self.script_regions;
+        let inside = |r: &pecofence_render::Rect| {
+            cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+        };
+        let shows = |at: usize| {
+            let up = |at: &usize| regions.get(*at).and_then(|r| r.parent);
+            std::iter::successors(Some(at), up).all(|at| inside(&regions[at].view))
+        };
+        let near = |t: Option<pecofence_render::Rect>, across: bool| {
+            t.is_some_and(|t| match across {
+                true => cx >= t.left && cx < t.right && cy >= t.top - 6.0 && cy < t.bottom + 3.0,
+                false => cx >= t.left - 6.0 && cx < t.right + 3.0 && cy >= t.top && cy < t.bottom,
+            })
+        };
+        let at = (0..regions.len()).rev().find(|at| {
+            let r = &regions[*at];
+            shows(*at) && (!thumb || near(r.thumb, false) || near(r.thumb_x, true))
+        })?;
+        Some((at, cx, cy, near(regions[at].thumb_x, true)))
+    }
+
+    /// Moves the content of the region drawn at `at` to `offset` (held to what there is)
+    /// sideways (`axis` 0) or up and down (1) and draws the fence again; false when it stands
+    /// there already. The popup over a text box that stands in the region closes with its
+    /// text: the box moves away under it. (A box typed in on the fence goes with its row.)
+    pub(super) fn region_scroll_to(&mut self, at: usize, axis: usize, offset: f32) -> bool {
+        let Some(r) = self.script_regions.get(at).copied() else {
+            return false;
+        };
+        let mut to = r.offset;
+        to[axis] = offset.clamp(0.0, r.max[axis]);
+        if (to[axis] - r.offset[axis]).abs() < 0.5 {
+            return false;
+        }
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let Some(key) = rows.get(r.row).map(|row| super::region_key(row, r.row)) else {
+            return false;
+        };
+        let inside = |row: usize| {
+            let up = |i: &usize| rows.get(*i).and_then(|r| r.parent).filter(|p| p < i);
+            std::iter::successors(Some(row), up).any(|p| p == r.row)
+        };
+        if let Some((row, _, _)) = self.line_opened.filter(|l| inside(l.0)) {
+            self.line_opened = None;
+            self.queue.push(Command::PluginLineMoved {
+                fence: self.active,
+                row,
+            });
+        }
+        self.region_scroll.retain(|k| k.0 != key);
+        self.region_scroll.push((key, to, to[1] >= r.max[1] - 0.5));
+        tracing::debug!(fence = %self.active, row = r.row, axis, to = to[axis], max = r.max[axis], "plugin region scrolled");
+        let _ = self.redraw_content();
+        true
+    }
+
+    /// The wheel over the regions under client point (`x`, `y`): the innermost one that can
+    /// still move that way takes it, `notches` of three lines down or (`sideways`) to the
+    /// right; at its end the wheel is the next one's outward. False when none moved.
+    pub(super) fn region_wheel(&mut self, x: i32, y: i32, sideways: bool, notches: f32) -> bool {
+        let step = 3.0 * self.script_scroll.row_step.max(16.0);
+        let axis = usize::from(!sideways);
+        let mut at = self.region_at(x, y, false).map(|r| r.0);
+        while let Some(i) = at {
+            let r = self.script_regions[i];
+            if self.region_scroll_to(i, axis, r.offset[axis] + notches * step) {
+                return true;
+            }
+            at = r.parent;
+        }
+        false
+    }
+
+    /// The held thumb of the region of row `row`, taken `grab` DIPs under its top (or right
+    /// of its left edge: `sideways`), follows the pointer at client (`x`, `y`): the region's
+    /// content goes where the thumb stands for.
+    pub(super) fn region_drag_to(&mut self, row: usize, grab: f32, sideways: bool, x: i32, y: i32) {
+        let Some(at) = self.script_regions.iter().position(|r| r.row == row) else {
+            self.region_drag = None;
+            return;
+        };
+        let r = self.script_regions[at];
+        let scale = self.scale();
+        let (thumb, pointer, from, room, axis) = match sideways {
+            true => {
+                let cx = (x - self.content_x) as f32 / scale;
+                (r.thumb_x, cx, r.view.left, r.view.width(), 0)
+            }
+            false => {
+                let cy = (y - self.content_y) as f32 / scale;
+                (r.thumb, cy, r.view.top, r.view.height(), 1)
+            }
+        };
+        let Some(thumb) = thumb else {
+            return;
+        };
+        let length = if sideways {
+            thumb.width()
+        } else {
+            thumb.height()
+        };
+        let way = (room - length).max(1.0);
+        self.region_scroll_to(at, axis, (pointer - grab - from) / way * r.max[axis]);
+    }
+
+    /// A plugin fence: what its plugin hears of a press (`up`: of the release after one) on
+    /// target `t`, with the pointer at client (`x`, `y`): where that is from the target's top
+    /// left, in DIPs, and the modifier keys held. None for a script fence, and for a target
+    /// that the view shown now does not have.
+    pub(super) fn plugin_pointer(
+        &self,
+        t: super::ScriptTarget,
+        up: bool,
+        (x, y): (i32, i32),
+    ) -> Option<Command> {
+        use pecofence_platform::msg::{VK_CONTROL, VK_MENU, VK_SHIFT};
+        let at = self.script_resolve(&t)?;
+        (self.script.as_ref()?.rows.get(at.0)).filter(|r| r.plugin)?;
+        let records = &self.script_painted.items;
+        let own = records.iter().find(|p| self.script_pair(p) == at)?.rect;
+        let scale = self.scale();
+        let cx = (x - self.content_x) as f32 / scale - own.left;
+        let cy = (y - self.content_y) as f32 / scale - own.top;
+        Some(Command::PluginPointer {
+            fence: self.active,
+            target: t,
+            up,
+            at: (cx, cy),
+            keys: [VK_CONTROL, VK_SHIFT, VK_MENU].map(window::key_down),
+        })
+    }
+
+    /// 脚本栅栏: the part of the area of row `row`, cell `cell` that shows (content DIPs).
+    pub(super) fn script_area(&self, row: usize, cell: usize) -> Option<[f32; 4]> {
+        let records = &self.script_painted;
+        let at = (records.items.iter()).position(|p| self.script_pair(p) == (row, cell))?;
+        let r = records.shown(at)?;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+
+    /// 脚本栅栏: the areas that take the pointer as the debug dump lists them (the row, the
+    /// cell, the part that shows): the rows in their order, a row's cells before the row
+    /// itself, a container's rows from the one painted last to the first.
+    pub(super) fn script_areas(&self) -> Vec<(usize, usize, [f32; 4])> {
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let top = |mut i: usize| {
+            while let Some(p) = rows.get(i).and_then(|r| r.parent).filter(|p| *p < i) {
+                i = p;
+            }
+            i
+        };
+        let records = &self.script_painted;
+        let mut out: Vec<(usize, usize, [f32; 4])> = Vec::new();
+        // Where the areas of the top-level row being listed start.
+        let mut group: Option<(usize, usize)> = None;
+        let close = |group: Option<(usize, usize)>, out: &mut Vec<(usize, usize, [f32; 4])>| {
+            let Some((row, from)) = group.filter(|g| g.1 < out.len()) else {
+                return;
+            };
+            let cells = rows.get(row).map_or(0, |r| r.cells.len());
+            if rows.get(row).is_some_and(|r| r.container) {
+                out[from..].reverse();
+            } else if cells > 0 && out[from].1 == cells {
+                out[from..].rotate_left(1);
+            }
+        };
+        for (i, p) in records.items.iter().enumerate() {
+            let row = top(p.row);
+            if group.map(|g| g.0) != Some(row) {
+                close(group, &mut out);
+                group = Some((row, out.len()));
+            }
+            if let Some(r) = records.shown(i) {
+                let (row, cell) = self.script_pair(p);
+                out.push((row, cell, [r.left, r.top, r.right, r.bottom]));
+            }
+        }
+        close(group, &mut out);
+        out
     }
 
     /// A plugin fence's pointer went from row `old` to row `new` (row, cell): what the App
@@ -1245,25 +1678,95 @@ impl FenceViewState {
         old: Option<(usize, usize)>,
         new: Option<(usize, usize)>,
     ) -> Option<Command> {
-        let (old, new) = (old.map(|h| h.0), new.map(|h| h.0));
         let rows = &self.script.as_ref()?.rows;
-        let tells = |at: Option<usize>| {
-            let row = at.and_then(|i| rows.get(i));
-            row.and_then(|r| r.hover.as_ref()).is_some_and(|h| h.event)
+        // The row that tells: the one under the pointer, or the first container upward.
+        let telling = |at: Option<(usize, usize)>| {
+            let event = |r: &super::ScriptRowView| r.hover.as_ref().is_some_and(|h| h.event);
+            at.and_then(|h| super::row_up(rows, h.0, event))
         };
-        let row = new.filter(|_| tells(new));
-        (old != new && (tells(old) || row.is_some())).then_some(Command::PluginHover {
+        let (old, row) = (telling(old), telling(new));
+        (old != row).then_some(Command::PluginHover {
             fence: self.active,
-            row,
+            // The row itself stands after its last cell.
+            row: row.map(|i| self.script_target(i, rows[i].cells.len())),
         })
+    }
+
+    /// The window is about to show another fence (`set_tabs`): what the pointer and the keys
+    /// hold on the tool of the fence shown ends, while `active` still names that fence. Its
+    /// plugin hears that the pointer left its row and that a press on a row of its is
+    /// cancelled. A held slider, region thumb, dragged row or to-do is let go where it stood,
+    /// and the picture of an open note editor goes with its tab (the app saves the text by the
+    /// note's own id). The heights a plugin asked for its own window (`fit_first_rows`,
+    /// `grow_to_rows`) are not carried to another tab. Nothing is drawn here: the content of
+    /// the new tab follows.
+    pub(super) fn end_tool_inputs(&mut self) {
+        let node = self.script_node.take();
+        let hover_end = self.plugin_hover_moved(node, None);
+        let press = matches!(self.pressed, Some(PressTarget::ScriptRow(_)));
+        let held = self.slider_drag.is_some()
+            || self.region_drag.is_some()
+            || self.reorder.is_some()
+            || self.todo_drag.is_some()
+            || self.note_drag;
+        let editor = self.note_edit.is_some();
+        if hover_end.is_some() || press || held || editor {
+            tracing::info!(
+                fence = %self.active,
+                hover = hover_end.is_some(),
+                press,
+                held,
+                editor,
+                "the window shows another fence: what was held on this fence's tool ends (hover: its plugin is told that the pointer left the row; press: that the press on its row is cancelled; held: a slider, a region's thumb, a dragged row or to-do, a selection in the note; editor: the note's editor was still drawn)"
+            );
+        }
+        if let Some(cmd) = hover_end {
+            self.queue.push(cmd);
+        }
+        if press {
+            self.queue
+                .push(Command::ScriptPressCancelled { fence: self.active });
+        }
+        if matches!(
+            self.pressed,
+            Some(PressTarget::ScriptRow(_) | PressTarget::NoteBox(_) | PressTarget::NoteLink(..))
+        ) {
+            self.pressed = None;
+            self.press_inside = false;
+        }
+        self.script_hover = None;
+        self.slider_drag = None;
+        self.region_drag = None;
+        self.region_scroll.clear();
+        self.reorder = None;
+        self.line_opened = None;
+        self.wheel_plugin_accum = (None, 0);
+        self.todo_drag = None;
+        self.note_slide.clear();
+        self.note_lift = None;
+        self.note_drag = false;
+        if self.note_edit.take().is_some() {
+            // A hover expansion that the editor held open counts down again.
+            self.resume_peek_close();
+        }
+        self.fit_first_rows = false;
+        self.grow_to_rows = None;
     }
 
     /// The plugin row or cell at client (x, y) whose wheel is the plugin's (`wheel: true`).
     pub(super) fn plugin_wheel_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
-        let (row, cell) = self.script_row_at(x, y)?;
-        let r = self.script.as_ref()?.rows.get(row)?;
-        let on = r.cells.get(cell).map_or(r.wheel, |c| c.wheel);
-        on.then_some((row, cell))
+        let (row, cell) = self.script_node_at(x, y)?;
+        let rows = &self.script.as_ref()?.rows;
+        let from = match rows.get(row)?.cells.get(cell) {
+            Some(c) if c.wheel => return Some((row, cell)),
+            // Over a cell that does not take it, its row does not either (as at top level); a
+            // container above it may.
+            Some(_) => rows[row].parent.filter(|p| *p < row)?,
+            None => row,
+        };
+        // The row itself, else the first container upward that takes the wheel.
+        let up = super::row_up(rows, from, |r| r.wheel)?;
+        Some((up, rows[up].cells.len()))
     }
 
     /// 脚本栅栏: where client x `x` is on a slider drawn in `rect` (content DIPs), 0 to 1.
@@ -1286,44 +1789,48 @@ impl FenceViewState {
     /// instead (`press_tool_at`).
     pub(super) fn script_slider_press(&mut self, x: i32, y: i32) -> Option<Command> {
         let (row, cell) = self.script_row_at(x, y)?;
-        let slider = self
-            .script
-            .as_ref()?
-            .rows
-            .get(row)?
-            .cells
-            .get(cell)
-            .is_some_and(|c| c.slider.is_some());
-        if !slider {
-            return None;
-        }
-        let rect = self
-            .script_rows
-            .iter()
-            .find(|(r, c, _)| *r == row && *c == cell)
-            .map(|h| h.2)?;
+        let slider = (self.script.as_ref()?.rows.get(row)?.cells.get(cell))
+            .filter(|c| c.slider.is_some())?;
+        // A plugin's `range` input hears `input` from the press on and `change` at the release;
+        // a slider cell hears `change` all along, and none for a press that does not move.
+        let range = matches!(slider.control, Some(super::Control::Range { .. }));
+        let rect = self.script_area(row, cell)?;
         let fraction = self.slider_fraction(rect, x);
+        let target = self.script_target(row, cell);
         self.slider_drag = Some(SliderDrag {
-            row,
-            cell,
+            target,
             rect,
             last: Instant::now(),
-            moved: false,
+            moved: range,
         });
         Some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target,
             fraction: Some(fraction),
-            dragging: false,
+            dragging: range,
             double: false,
         })
     }
 
+    /// Row `row` is a light plugin's and the plugin has no handler for `dblclick`: a second
+    /// press within the double-click time is a press as the first (pressed look, the click at
+    /// the release), on a plain row, a to-do, a piece, a drawn shape and a cell alike. A
+    /// counter's "+1" pressed twice quickly counts two.
+    pub(super) fn second_press_is_a_press(&self, row: usize) -> bool {
+        let Some(script) = self.script.as_ref() else {
+            return false;
+        };
+        !script.dblclick && script.rows.get(row).is_some_and(|r| r.plugin)
+    }
+
     /// 脚本栅栏: the second click of a double-click at client point (`x`, `y`) on a row or cell
-    /// with a `dblaction=`: the command that sends it.
+    /// with a `dblaction=`: the command that sends it. None on a row of a plugin without a
+    /// handler for `dblclick` (`second_press_is_a_press`).
     pub(super) fn script_double_click(&self, x: i32, y: i32) -> Option<Command> {
         let (row, cell) = self.script_row_at(x, y)?;
+        if self.second_press_is_a_press(row) {
+            return None;
+        }
         let view = self.script.as_ref()?.rows.get(row)?;
         let dbl = match view.cells.get(cell) {
             Some(c) => c.dbl,
@@ -1331,8 +1838,7 @@ impl FenceViewState {
         };
         dbl.then_some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target: self.script_target(row, cell),
             fraction: None,
             dragging: false,
             double: true,
@@ -1342,19 +1848,18 @@ impl FenceViewState {
     /// 脚本栅栏: the pointer moved to client x `x` while a slider is held: the command that
     /// tells the script, at most every 80 ms.
     pub(super) fn slider_drag_move(&mut self, x: i32) -> Option<Command> {
-        let (row, cell, rect) = {
+        let (target, rect) = {
             let sd = self.slider_drag.as_mut()?;
             sd.moved = true;
             if sd.last.elapsed() < std::time::Duration::from_millis(80) {
                 return None;
             }
             sd.last = Instant::now();
-            (sd.row, sd.cell, sd.rect)
+            (sd.target, sd.rect)
         };
         Some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target,
             fraction: Some(self.slider_fraction(rect, x)),
             dragging: true,
             double: false,
@@ -1367,8 +1872,7 @@ impl FenceViewState {
         let sd = self.slider_drag.take()?;
         sd.moved.then(|| Command::ScriptRowClicked {
             fence: self.active,
-            row: sd.row,
-            cell: sd.cell,
+            target: sd.target,
             fraction: Some(self.slider_fraction(sd.rect, x)),
             dragging: false,
             double: false,
@@ -1392,7 +1896,7 @@ impl FenceViewState {
         let Some(action) = self.empty_action_draw() else {
             return false;
         };
-        if self.rolled_up || x < self.content_x || y < self.content_y {
+        if self.rolled_up || x < self.content_x || (y < self.content_y || self.in_row_below(y)) {
             return false;
         }
         let scale = self.scale();
@@ -1495,18 +1999,28 @@ impl FenceViewState {
         std::mem::replace(&mut self.empty_action_hover, over) != over
     }
 
-    /// The fence shown is a tool (小工具) in place of items: it takes no drops, merges or
-    /// marquee, and counts no items.
+    /// The fence shown is a tool (小工具) in place of items: it takes no drops and no marquee,
+    /// and counts no items. Its window can be merged with others like any fence's.
     pub(super) fn shows_tool(&self) -> bool {
         self.note.is_some() || self.clock.is_some() || self.script.is_some() || self.web.is_some()
+    }
+
+    /// 自动高度 acts now: the window follows the height of its icons. While the fence shown is
+    /// a tool it keeps the height it has (a tool has no rows of icons to fit).
+    pub(super) fn follows_grid(&self) -> bool {
+        self.auto_height && !self.shows_tool()
     }
 
     /// What the title row shows in place of the fence's name once the fence is rolled up
     /// (feedback #175): 时钟与日期's time, hours and minutes in Windows' region format (12 or 24
     /// hours), or a light plugin's `view.caption` (the 时钟 plugin's time). None for any other
-    /// fence, or when Windows gives no time. Asked rolled or not: the compact rolled width
-    /// measures it before a roll-up starts.
+    /// fence, or when Windows gives no time. None too in a window with more than one tab: its
+    /// title row is the strip, and each pill keeps its fence's name. Asked rolled or not: the
+    /// compact rolled width measures it before a roll-up starts.
     pub(super) fn caption_when_rolled(&self) -> Option<String> {
+        if self.tabs.len() > 1 || self.dock.is_some() {
+            return None;
+        }
         let time = (self.clock)
             .is_some()
             .then(|| pecofence_platform::fileinfo::clock_texts(false).0);
@@ -1529,6 +2043,7 @@ impl FenceViewState {
     /// strip only where every tab fits before it (`tabs_leave_count_room`).
     pub(super) fn shows_rolled_count(&self) -> bool {
         !self.shows_tool()
+            && self.dock.is_none()
             && self.title_count.is_none()
             && self.filter_tag.is_none()
             && self.tabs_leave_count_room()
@@ -1586,8 +2101,7 @@ impl FenceViewState {
 /// A script fence's slider held down: where it is drawn (content DIPs), when the script was last
 /// told its position and whether the pointer moved since the press.
 pub(super) struct SliderDrag {
-    pub(super) row: usize,
-    pub(super) cell: usize,
+    pub(super) target: super::ScriptTarget,
     pub(super) rect: [f32; 4],
     pub(super) last: Instant,
     pub(super) moved: bool,
@@ -1602,6 +2116,29 @@ pub(super) fn rolled_caption_of(
     match clock_time {
         Some(time) => (!time.is_empty()).then_some(time),
         None => plugin.map(str::to_string),
+    }
+}
+
+/// What a fence keeps of its redraws that failed with an error that is no device loss: how
+/// many, and which kinds the log already has. A kind is the part (the content, else the
+/// chrome) with the error's code: a draw that fails once fails at every frame, so each kind
+/// is written once per fence.
+#[derive(Default)]
+pub(super) struct RedrawFailures {
+    pub(super) failed: u32,
+    said: Vec<(bool, i32)>,
+}
+
+impl RedrawFailures {
+    /// A redraw of the content (else of the chrome) failed with `code`. The failed redraws
+    /// so far when this kind is the first of its kind here and a log line is due.
+    pub(super) fn note(&mut self, content: bool, code: i32) -> Option<u32> {
+        self.failed = self.failed.saturating_add(1);
+        if self.said.contains(&(content, code)) {
+            return None;
+        }
+        self.said.push((content, code));
+        Some(self.failed)
     }
 }
 

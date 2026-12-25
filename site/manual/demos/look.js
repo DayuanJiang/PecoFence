@@ -1,5 +1,5 @@
 // 4.1 主题、透明度和颜色: 常规 → 主题风格 Liquid Glass (all fences switch), 栅栏菜单 → 栅栏选项…
-// (settings jump to 栅栏 with the fence selected), 色调 绿 → 只给标题栏上色, wheel down to the end of
+// (settings jump to 栅栏 with the fence picked in the list), 色调 绿 → 只给标题栏上色, wheel down to the end of
 // 外观, 标题字号 大, 不透明度 全透明 (bare icons and title; the default glass fades in under the pointer).
 (() => {
     'use strict';
@@ -7,7 +7,7 @@
         rowY, pointer, drawPointer, taskbar, loopFade, T } = PM;
 
     const D = 12.8;
-    const WIN = { x: 16, y: 16, w: 500, h: 390 };
+    const WIN = { x: 12, y: 16, w: 512, h: 390 };
     const F0 = { x: 536, y: 60, w: 246, h: 236 };
     const GREEN = '10893E';                         // fence_options.rs TINT_PALETTE 绿
 
@@ -16,13 +16,11 @@
     const RCLICK = 2.75, MENU = { x: 598, y: 72, a: 2.8, b: 3.5 };
     const OPTIONS_AT = 3.5;                         // 栅栏选项… → 栅栏 page
     const TINT_AT = 4.55, TOP_AT = 5.45;            // 色调 绿, 只给标题栏上色
-    const SCROLL = [6.3, 6.7], SCROLL_PX = 80;      // wheel: 标题字号 comes into view, next to the pointer
+    const SCROLL = [6.3, 6.7];                      // wheel: 标题字号 comes to where the pointer is
     const SIZE_CLICK = 7.0, SIZE_AT = 7.6;          // 标题字号 → 大
     const OPA_CLICK = 8.3, OPA_AT = 8.85;           // 不透明度 → 全透明
 
-    const SWATCHES = [null, 'E74856', 'F7630C', 'FFB900', '10893E', '00B7C3', '0078D4', '8764B8', 'E3008C', '7A7574'];
-    const OPACITY = ['全透明', '更透明', '默认', '更厚实'];
-    const SIZES = ['小', '标准', '大', '特大'];
+    const FENCES = ['桌面', '工作', '程序', '文件夹'];
 
     function build(root) {
         const r = {};
@@ -52,42 +50,15 @@
         w.foot.textContent = T('{0} 个栅栏 · {1} 个项目').replace('{0}', '4').replace('{1}', '21');
         ({ g: r.gen, tiles: r.tiles } = SM.generalPage(w));
 
-        const f = r.fen = SM.page(w, 'fences');
-        SM.header(f, '栅栏');
-        const picker = SM.block(f, 'set-pick', 30, 0);
-        r.dot = el('span', null, picker.n);
-        Object.assign(r.dot.style, { left: '2px', top: '5.5px', width: '11px', height: '11px', borderRadius: '50%', background: '#' + GREEN,
-            boxShadow: 'inset 0 0 0 1px rgba(0,0,0,.2)' });
-        r.fenceSel = SM.select(picker, '工作', 160, { left: 2, top: 0 });
-        const count = el('span', 'set-s', picker.n, T('{0} 个栅栏').replace('{0}', '4'));
-        Object.assign(count.style, { right: '10px', top: '5px', color: '#8a8a8a' });
-        SM.drawInput(SM.input(SM.card(f, { ic: '\uE8AC', t: '栅栏名称', textW: 160 }), '', 140), '工作', false, 0);
-        SM.drawToggle(SM.toggle(SM.card(f, { ic: '\uE745', t: '自动高度', s: '高度跟随内容行数，内容增减时平滑过渡', textW: 200 })), false);
-        SM.h3(f, '外观');
-        r.opa = SM.select(SM.card(f, { ic: '\uE744', t: '不透明度', s: '全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色', textW: 190 }), '默认', 100);
-        const tint = SM.card(f, { ic: '\uE790', t: '色调', s: '给玻璃染上一层颜色，标签页的色条随之变化', textW: 118 });
-        r.sw = SWATCHES.map((hex, i) => {
-            const c = SM.ctrl(tint, 'set-sw' + (hex ? '' : ' none'), 15, 15, { right: 10 + (SWATCHES.length - 1 - i) * 19.5, label: null });
-            if (hex) c.n.style.background = '#' + hex;
-            return c;
-        });
-        r.topCard = SM.card(f, { ic: '\uE737', t: '只给标题栏上色', s: '关闭后，整个栅栏都会染上色调', textW: 200 });
-        r.topTog = SM.toggle(r.topCard);
-        // 标题颜色's line is the reason why 跟随色调 is greyed: it shows in the row while the fence has
-        // no 色调 (layout takes it away once 绿 is picked).
-        r.tc = SM.card(f, { ic: '\uE8D2', t: '标题颜色', s: '要跟随色调，请先选一种色调', keep: true, textW: 190 });
-        SM.select(r.tc, '跟随主题', 100);
-        r.size = SM.select(SM.card(f, { ic: '\uE8E9', t: '标题字号', s: '栅栏标题和标签页文字的大小', textW: 190 }), '标准', 100);
-        SM.select(SM.card(f, { ic: '\uE737', t: '显示标题栏', s: '鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现', textW: f.cardW - 34 - 120 - 24 }),
-            '跟随常规设置', 120);
+        r.fen = SM.fencesPage(w, FENCES);
 
         // the fence menu (menus.rs show_fence_menu; 标签页 is there because other fences exist)
         r.menu = menu(S, ['收起', '重命名', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
             { t: '粘贴', key: 'Ctrl+V', dis: 1 }, { t: '标签页', sub: 1 }, '-', '适应内容大小', '锁定位置和大小', '栅栏选项…',
             '删除栅栏', '-', { t: '添加到桌面', sub: 1 }], 196);
         r.menu.n.style.zIndex = 3;
-        r.opaPop = SM.popup(S, OPACITY, 100);
-        r.sizePop = SM.popup(S, SIZES, 100);
+        r.opaPop = SM.popup(S, SM.OPACITIES, r.fen.opacity.w);
+        r.sizePop = SM.popup(S, SM.SIZES, r.fen.titleSize.w);
         r.ptr = pointer(S);
         taskbar(root);
 
@@ -101,38 +72,33 @@
         page: t >= OPTIONS_AT + .05 ? 'fences' : 'general',
         tint: t >= TINT_AT + .02,
         top: t >= TOP_AT + .02,
-        scroll: SCROLL_PX * ramp(t, SCROLL[0], SCROLL[1], E.out),
+        scroll: scrollBy * ramp(t, SCROLL[0], SCROLL[1], E.out),
         size: t >= SIZE_AT + .02 ? '大' : '标准',
         opacity: t >= OPA_AT + .02 ? '全透明' : '默认',
     });
 
     function layout(r, s) {
-        r.topCard.on = s.tint;
-        // With a 色调 nothing is greyed in 标题颜色: no line, the title in the middle of the row.
-        show(r.tc.s, !s.tint);
-        r.tc.t.style.top = (s.tint ? 12.5 : 6) + 'px';
-        r.fen.scroll = s.scroll;
+        r.fen.f.scroll = s.scroll;
         SM.stack(r.gen);
-        SM.stack(r.fen);
-        show(r.dot, s.tint);
-        r.fenceSel.left = s.tint ? 22 : 2;
-        r.fenceSel.n.style.left = r.fenceSel.left + 'px';
+        SM.drawFences(r.fen, { picked: '工作', tint: s.tint ? GREEN : null, titleOnly: s.top, transparent: s.opacity === '全透明' });
     }
 
-    let PATH, CLICKS, CHIPS, POP;
+    let PATH, CLICKS, CHIPS, POP, scrollBy = 0;
     function plan(r) {
+        layout(r, st(SCROLL[0]));
+        scrollBy = r.fen.titleSize.b.y - r.fen.titleOnly.y;
         const at = (t, c, dx = 0, dy = 0) => {
             layout(r, st(t));
             return SM.at(c, dx, dy);
         };
         const tile = at(THEME_AT, r.tiles[1], -10, -10);
         const opt = { x: MENU.x + 70, y: MENU.y + rowY(r.menu, '栅栏选项…') };
-        const green = at(TINT_AT, r.sw[4]);
-        const tog = (layout(r, st(TOP_AT)), SM.switchAt(r.topTog));   // the switch, however long its caption
-        const size = at(SIZE_CLICK, r.size, -16, 0);
-        const sb = (layout(r, st(SIZE_CLICK)), SM.box(r.size));
-        const opa = at(OPA_CLICK, r.opa, -16, 0);
-        const ob = (layout(r, st(OPA_CLICK)), SM.box(r.opa));
+        const green = at(TINT_AT, r.fen.tints.find(c => c.hex === GREEN));
+        const tog = (layout(r, st(TOP_AT)), SM.switchAt(r.fen.titleOnlyTog));   // the switch, however long its caption
+        const size = at(SIZE_CLICK, r.fen.titleSize, -16, 0);
+        const sb = (layout(r, st(SIZE_CLICK)), SM.box(r.fen.titleSize));
+        const opa = at(OPA_CLICK, r.fen.opacity, -16, 0);
+        const ob = (layout(r, st(OPA_CLICK)), SM.box(r.fen.opacity));
         POP = {
             size: { x: sb.x, y: sb.y - 2 - r.sizePop.h },     // no room below: opens upwards
             opa: { x: ob.x, y: ob.y + ob.h + 2 },
@@ -170,10 +136,8 @@
         SM.drawNav(r.w, t, [[0, 'general'], [OPTIONS_AT + .05, 'fences']], [], p);
         layout(r, s);
         SM.drawTiles(r.tiles, s.lg, p, s.page === 'general');
-        r.sw.forEach((c, i) => c.n.classList.toggle('on', s.tint ? i === 4 : i === 0));
-        SM.drawToggle(r.topTog, s.top);
-        SM.drawSelect(r.size, s.size, p, t >= SIZE_CLICK && t < SIZE_AT);
-        SM.drawSelect(r.opa, s.opacity, p, t >= OPA_CLICK && t < OPA_AT);
+        SM.drawSelect(r.fen.titleSize, s.size, p, t >= SIZE_CLICK && t < SIZE_AT);
+        SM.drawSelect(r.fen.opacity, s.opacity, p, t >= OPA_CLICK && t < OPA_AT);
         SM.drawPopup(r.sizePop, t, POP.size.x, POP.size.y, SIZE_CLICK + .02, SIZE_AT, p, '标准');
         SM.drawPopup(r.opaPop, t, POP.opa.x, POP.opa.y, OPA_CLICK + .02, OPA_AT, p, '默认');
         drawMenu(r.menu, t, MENU.x, MENU.y, MENU.a, MENU.b, p);

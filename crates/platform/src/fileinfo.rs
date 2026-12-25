@@ -512,9 +512,57 @@ pub fn format_size_kb(bytes: u64, is_folder: bool) -> String {
     out
 }
 
+/// The size as File Explorer's tip writes it: in KB, MB, GB or TB by its magnitude, with three
+/// digits that count, cut off and not rounded ("1.17 MB", "12.3 KB", "123 KB"), and the next
+/// unit from 1,000 of a unit on ("0.97 MB"), as Windows' StrFormatByteSize does. None under
+/// 1 KB: the tip writes the bytes there, in the user's language.
+pub fn format_size(bytes: u64) -> Option<String> {
+    if bytes < 1024 {
+        return None;
+    }
+    let unit = (1..=4u32).find(|u| bytes < 1000 << (10 * u)).unwrap_or(4);
+    // The value in hundredths of the unit.
+    let hundredths = (u128::from(bytes) * 100) >> (10 * unit);
+    let (whole, part) = (hundredths / 100, hundredths % 100);
+    let number = match whole {
+        0..=9 => format!("{whole}.{part:02}"),
+        10..=99 => format!("{whole}.{}", part / 10),
+        _ => whole.to_string(),
+    };
+    let name = ["KB", "MB", "GB", "TB"][unit as usize - 1];
+    Some(format!("{number} {name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tips_size_is_written_by_its_magnitude_as_explorers() {
+        let size = |bytes: u64| format_size(bytes).unwrap_or_else(|| format!("{bytes} bytes"));
+        assert_eq!(
+            (size(0), size(1023)),
+            ("0 bytes".into(), "1023 bytes".into())
+        );
+        assert_eq!(
+            (size(1024), size(1536)),
+            ("1.00 KB".into(), "1.50 KB".into())
+        );
+        // Cut off, not rounded: 12,799 bytes are 12.499 KB.
+        assert_eq!(
+            (size(12_799), size(126_464)),
+            ("12.4 KB".into(), "123 KB".into())
+        );
+        // From 1,000 KB on the next unit.
+        assert_eq!(
+            (size(1_023_999), size(1_024_000)),
+            ("999 KB".into(), "0.97 MB".into())
+        );
+        assert_eq!(size(1_237_319), "1.17 MB");
+        assert_eq!(size(5 << 30), "5.00 GB");
+        assert_eq!(size(3 << 40), "3.00 TB");
+        assert_eq!(size(u64::MAX), "16777215 TB");
+    }
 
     #[test]
     fn sizes_round_up_like_explorer() {

@@ -247,7 +247,7 @@ if ($Part -match 'P') {
   Js "document.querySelector('a[data-page=fences]').click()" | Out-Null
   Start-Sleep -Milliseconds 800
   $id = (FenceGet 'TfP').id | ConvertTo-Json
-  Js "($set)('fenceSel', $id)" | Out-Null
+  PickFence ($id | ConvertFrom-Json) | Out-Null
   Start-Sleep -Milliseconds 800
   $tOpts = Js "[...document.getElementById('fenceTitleOnHover').options].map(o => o.value).join()"
   Js "($set)('fenceTitleOnHover', 'never')" | Out-Null

@@ -7,12 +7,15 @@ use pecofence_core::{READY_THEME_PREFIX, READY_THEMES};
 
 /// The theme for `mode`, retinted with the user's accent when it could be read (WinUI
 /// AccentFillColorDefault: AccentLight2 on dark, AccentDark1 on light). A custom theme
-/// starts from its own base style and its values win over the accent.
+/// starts from its own base style and its values win over the accent. A size chosen in 栅栏圆角
+/// wins over both, as a theme file with that `cornerRadius` (GitHub #310); the name strip of a
+/// docked fence is never rounder than the fences.
 pub(super) fn theme_for(
     mode: ThemeMode,
     style: pecofence_core::ThemeStyle,
     custom: Option<&CustomTheme>,
     accent: Option<&systheme::AccentPalette>,
+    corners: pecofence_core::FenceCorners,
 ) -> Theme {
     let style = custom.map_or(style, |c| c.base);
     let mut theme = Theme::for_mode(mode);
@@ -32,10 +35,15 @@ pub(super) fn theme_for(
                 p.light2
             });
     }
-    match custom {
+    let mut theme = match custom {
         Some(c) => c.apply(theme),
         None => theme,
+    };
+    if let Some(radius) = corners.radius() {
+        theme.corner_radius = radius;
+        theme.strip_radius = theme.strip_radius.min(radius);
     }
+    theme
 }
 
 /// The custom theme the settings name, read from the `themes` folder: None when no theme is
@@ -177,8 +185,8 @@ pub(super) fn apply_menu_colors(menu: pecofence_core::MenuColor, mode: ThemeMode
     tray::set_dark_menus(dark);
 }
 
-/// 菜单样式: the fence menu and the tray menu in Windows 11's look or as Windows' classic menus,
-/// from the next menu that opens. `reason`: what keeps them classic whatever the setting says.
+/// 菜单样式: the menus in Windows 11's look or as Windows' classic menus, from the next menu that
+/// opens. `reason`: what keeps them classic whatever the setting says.
 pub(super) fn apply_menu_style(style: pecofence_core::MenuStyle) {
     let reason = pecofence_platform::menu_w11::forced_classic().unwrap_or("none");
     tracing::info!(?style, reason, "menu style set");
@@ -370,6 +378,15 @@ impl MonitorRecipe {
                     bgra: d.bgra,
                 };
                 if self.position == WallpaperPosition::Span {
+                    // Where 跨区 was measured to cut a taller picture as 填充 does: one monitor
+                    // on build 26100 (see `FILL_TOP_SHARE` for what was not measured).
+                    let top_share = if (span_w, span_h) == (w, h)
+                        && pecofence_platform::desktop::os_build() >= 26100
+                    {
+                        pecofence_render::backdrop::FILL_TOP_SHARE
+                    } else {
+                        0.5
+                    };
                     // This monitor's part, already at the backdrop's size.
                     decoded = pecofence_render::backdrop::map_span(
                         &picture,
@@ -381,6 +398,7 @@ impl MonitorRecipe {
                         h,
                         self.downscale,
                         self.background,
+                        top_share,
                     );
                     (&decoded, WallpaperPosition::Stretch)
                 } else {
@@ -583,16 +601,79 @@ pub(super) fn backdrop_signature(
 /// and tinted, for the "backdrops ready" line: a report of white fences (feedback #313) had that
 /// line and nothing that told a white backdrop from any other.
 fn backdrop_brightness(images: &[Image]) -> u32 {
-    let Some(image) = images.first() else {
-        return 0;
+    images.first().map_or(0, |image| {
+        pecofence_platform::live_wallpaper::mean_brightness(&image.bgra)
+    })
+}
+
+/// The last [`check_backdrop`]: the backdrop's brightness and Explorer's own (-1: not read).
+static BACKDROP_CHECK: [std::sync::atomic::AtomicI32; 2] =
+    [const { std::sync::atomic::AtomicI32::new(-1) }; 2];
+/// Why the last [`check_backdrop`] could not read Explorer's window (empty: it could).
+static BACKDROP_UNREAD: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
+
+/// What [`check_backdrop`] is given for the backdrop just built (`images`, of `recipes`): its
+/// brightness and how many monitors got a picture. None with a live wallpaper's capture:
+/// Explorer's window is then not what the monitor shows.
+fn backdrop_to_check(recipes: &[MonitorRecipe], images: &[Image]) -> Option<(u32, usize)> {
+    (!images.is_empty() && recipes.iter().all(|r| r.live.is_none())).then(|| {
+        (
+            backdrop_brightness(images),
+            recipes.iter().filter(|r| r.path.is_some()).count(),
+        )
+    })
+}
+
+/// One log line with the brightness of a backdrop just built ([`backdrop_to_check`]) beside
+/// that of Explorer's own wallpaper window. The backdrop is built from the file the wallpaper
+/// read names; when the two are far apart the fences got another picture than the desktop
+/// shows (the dark look's tint leaves a backdrop within about 15 of its picture, the light
+/// look's lifts it by up to 50). Feedback #313 reported white fences in dark mode and
+/// nothing in its log told a white desktop from a wrong read. For the decoding thread, after
+/// it handed the backdrop over: reading the window waits for Windows' compositor.
+fn check_backdrop((backdrop, pictures): (u32, usize)) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let read = pecofence_platform::live_wallpaper::explorer_wallpaper_brightness();
+    let desktop = read.map_or(-1, |(brightness, _)| brightness as i32);
+    // Which of Explorer's windows was read, or why none gave pixels.
+    let (what, reason) = match read {
+        Ok((_, window)) => (window, ""),
+        Err(why) => ("", why),
     };
-    let every = (image.bgra.len() / 4 / 4096).max(1);
-    let (mut sum, mut count) = (0u64, 0u64);
-    for px in image.bgra.as_chunks::<4>().0.iter().step_by(every) {
-        sum += (px[0] as u64 * 29 + px[1] as u64 * 150 + px[2] as u64 * 77) >> 8;
-        count += 1;
+    BACKDROP_CHECK[0].store(backdrop as i32, Relaxed);
+    BACKDROP_CHECK[1].store(desktop, Relaxed);
+    if let Ok(mut unread) = BACKDROP_UNREAD.lock() {
+        *unread = reason;
     }
-    (sum / count.max(1)) as u32
+    tracing::info!(
+        backdrop,
+        desktop,
+        readable = read.is_ok(),
+        what,
+        reason,
+        pictures,
+        "backdrop check: the backdrop's brightness beside that of Explorer's own desktop window (desktop; -1: no pixels of it, and reason says why; what: the window that was read)"
+    );
+}
+
+/// The last [`check_backdrop`] for a report: `backdrop 233, desktop 58`.
+pub(super) fn backdrop_check_words() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [backdrop, desktop] = BACKDROP_CHECK.each_ref().map(|v| v.load(Relaxed));
+    check_words(
+        backdrop,
+        desktop,
+        BACKDROP_UNREAD.lock().map_or("", |why| *why),
+    )
+}
+
+/// [`backdrop_check_words`] of the two numbers (-1: none) and of why the desktop gave none.
+fn check_words(backdrop: i32, desktop: i32, unread: &str) -> String {
+    match (backdrop, desktop) {
+        (-1, _) => "backdrop not checked".to_string(),
+        (backdrop, -1) => format!("backdrop {backdrop}, desktop unread ({unread})"),
+        (backdrop, desktop) => format!("backdrop {backdrop}, desktop {desktop}"),
+    }
 }
 
 /// E_PENDING: the monitor topology or the wallpaper is not ready yet.
@@ -676,6 +757,8 @@ impl StartupBackdrops {
                         images,
                     })
                 });
+                let to_check = (outcome.as_ref().ok())
+                    .and_then(|built| backdrop_to_check(&built.recipes, &built.images));
                 let notify = match slot.lock() {
                     Ok(mut slot) => {
                         slot.outcome = Some(outcome.map_err(|error| error.to_string()));
@@ -692,6 +775,9 @@ impl StartupBackdrops {
                         0,
                         0,
                     );
+                }
+                if let Some(built) = to_check {
+                    check_backdrop(built);
                 }
             }
         };
@@ -942,6 +1028,9 @@ pub(super) fn fence_style_for(f: &pecofence_core::Fence) -> FenceStyle {
         tab_rail: 0.0,
         hide_count_and_chevron: false,
         rail_chevron_first: false,
+        title_below: false,
+        dock: None,
+        strip: None,
     }
 }
 
@@ -1111,7 +1200,7 @@ impl App {
         let candidates = other_desktop_snapshots(
             &snapshot,
             &wallpaper::desktop_wallpapers(),
-            wallpaper::desktop_id(),
+            wallpaper::desktop_id_kept(),
         );
         for candidate in candidates {
             if candidate
@@ -1387,9 +1476,14 @@ impl App {
                         .collect::<Result<Vec<_>>>()
                 })
                 .map_err(|error| error.to_string());
+            let to_check =
+                (images.as_ref().ok()).and_then(|images| backdrop_to_check(&recipes, images));
             let job: super::light_host::UiJob =
                 Box::new(move |app: &mut App| then(app, recipes, images));
             Self::post_job(&jobs, control, job);
+            if let Some(built) = to_check {
+                check_backdrop(built);
+            }
         };
         let spawned = std::thread::Builder::new()
             .name("pecofence-wallpaper-decode".into())
@@ -1690,6 +1784,10 @@ impl App {
             tracing::info!(info_tips, "Explorer's pop-up description setting changed");
         }
         self.follow_extensions_setting(false);
+        if self.name_edit_waits && !pecofence_platform::shell_icons::desktop_icons_hidden() {
+            self.name_edit_waits = false;
+            window::set_timer(self.control.hwnd(), TIMER_NAME_EDIT, 500);
+        }
         let icons_only = pecofence_platform::shell_icons::icons_only();
         if std::mem::replace(&mut self.icons_only, icons_only) != icons_only {
             let asked = self.ctx.icons.borrow_mut().recheck_previews();
@@ -1704,20 +1802,27 @@ impl App {
         // races) must re-layout, or every later set_fence_bounds normalizes against a stale
         // work area and the saved geometry drifts by the taskbar height. Once the monitors
         // settled, like a display change.
-        let fresh = work_areas();
-        if fresh != self.state.work_areas {
-            tracing::info!("work areas changed behind a settings broadcast; re-laying out");
-            window::set_timer(self.control.hwnd(), TIMER_WORKAREA, DISPLAY_SETTLE_MS);
-            return;
+        if !self.follow_work_areas("a settings broadcast") {
+            self.refresh_visuals(false);
         }
-        self.refresh_visuals(false);
+    }
+
+    /// Lays the fences out again when a work area is not what the layout knows. True: it will.
+    pub(super) fn follow_work_areas(&self, behind: &str) -> bool {
+        let moved = work_areas() != self.state.work_areas;
+        if moved {
+            tracing::info!(behind, "work areas changed; re-laying out");
+            window::set_timer(self.control.hwnd(), TIMER_WORKAREA, DISPLAY_SETTLE_MS);
+        }
+        moved
     }
 
     /// Icon labels and List / Details rows follow the desktop's icon-title font
     /// (`SPI_GETICONTITLELOGFONT`, which already carries the Accessibility text size; re-read on
     /// WM_SETTINGCHANGE) unless the custom theme names its own (its size times the text size),
     /// and titles the theme's title font. 「字体」 (`font`, feedback #208) takes the place of
-    /// both families, at the sizes and weights they have. When a font changed, every fence
+    /// both families, at the sizes and weights they have, and 「图标名称字号」 (`label_size`,
+    /// feedback #239, #391) makes the names smaller or larger from there. When a font changed, every fence
     /// refits its labels and re-lays out its grid or rows, then settles its auto height.
     /// The texts the start is about to draw, laid out ahead on a thread of their own
     /// (`fence_chrome::prepare_text`). With `wake`, when the App is made: the fences' titles,
@@ -1802,6 +1907,8 @@ impl App {
         let title_family = chosen.clone().or(fonts.title_family);
         let system = sysparams::icon_title_font();
         let text_scale = sysparams::text_scale_percent() as f32 / 100.0;
+        // 图标名称字号, a step from the size the names have by themselves.
+        let step = self.state.config.settings.label_size.label_scale();
         let family = chosen
             .or(fonts.label_family)
             .or_else(|| system.as_ref().map(|f| f.family.clone()));
@@ -1815,7 +1922,7 @@ impl App {
                 .label_weight
                 .or(system.as_ref().map(|f| f.weight))
                 .unwrap_or(400);
-            (family, size, weight)
+            (family, size * step, weight)
         });
         (title_family, fonts.title_weight, label)
     }
@@ -1846,8 +1953,9 @@ impl App {
         if !titles && !labels {
             return;
         }
+        let size = self.ctx.chrome.label_size();
         let family = label.map(|(family, _, _)| family);
-        tracing::info!(label = ?family, title = ?title_family, "fonts changed");
+        tracing::info!(label = ?family, title = ?title_family, size, "fonts changed");
         // The shadows a theme draws under text were made from the old font's glyphs.
         self.ctx.chrome.forget_text_shadows();
         let ids: Vec<FenceId> = self.fences.keys().copied().collect();
@@ -1906,6 +2014,7 @@ impl App {
                     exit_after_ms: None,
                     dump_stats: false,
                     open_settings: false,
+                    new_fence: false,
                     portal: None,
                     test_script: None,
                     instance: None,
@@ -1925,11 +2034,19 @@ impl App {
         let style_changed = self.ctx.theme.borrow().liquid_glass
             != (style == pecofence_core::ThemeStyle::LiquidGlass)
             || custom != self.custom_theme;
-        if mode == self.theme_mode && !style_changed && !accent_changed && !force {
+        let corners = self.state.config.settings.fence_corners;
+        let theme = theme_for(mode, style, custom.as_ref(), accent.as_ref(), corners);
+        // 栅栏圆角 alone keeps the wallpaper sets and the icons, so it shows at once.
+        let corners_changed = self.ctx.theme.borrow().corner_radius != theme.corner_radius;
+        if mode == self.theme_mode
+            && !style_changed
+            && !accent_changed
+            && !corners_changed
+            && !force
+        {
             return;
         }
         let theme_changed = mode != self.theme_mode || style_changed;
-        let theme = theme_for(mode, style, custom.as_ref(), accent.as_ref());
         // The wallpaper sets are accent-independent and expensive: rebuild them only for a
         // mode change (or a forced refresh), not for a Settings › Colours retint. They are
         // decoded on a worker thread, and until the pictures are there nothing changes: this
@@ -2043,6 +2160,8 @@ impl App {
             ?style,
             theme = theme_label(chosen),
             loaded = self.custom_theme.is_some(),
+            square_corners = corners == pecofence_core::FenceCorners::Square,
+            corner_dip = theme.corner_radius,
             accent = ?accent.map(|a| a.accent),
             "theme refreshed"
         );
@@ -2154,6 +2273,23 @@ mod prewarm_tests {
 }
 
 #[cfg(test)]
+mod backdrop_check_tests {
+    use super::check_words;
+
+    #[test]
+    fn a_report_says_why_the_desktop_was_not_read() {
+        assert_eq!(check_words(55, 58, ""), "backdrop 55, desktop 58");
+        assert_eq!(
+            check_words(55, -1, "PrintWindow drew nothing"),
+            "backdrop 55, desktop unread (PrintWindow drew nothing)"
+        );
+        assert_eq!(check_words(-1, -1, ""), "backdrop not checked");
+        // A black desktop is a number, not "unread".
+        assert_eq!(check_words(7, 0, ""), "backdrop 7, desktop 0");
+    }
+}
+
+#[cfg(test)]
 mod tray_icon_tests {
     use super::tray_icon_image;
 
@@ -2206,6 +2342,38 @@ mod ready_theme_tests {
         assert_eq!(ready_themes_json()[0]["theme"]["base"], "fluent");
         assert!(ready_theme("builtin:rounded").is_none());
         assert!(ready_theme("warm").is_none());
+    }
+
+    /// 栅栏圆角: 直角 takes the rounding away in both styles and from a theme file's own
+    /// radius, and changes nothing else of the look; 跟随主题 leaves what they give.
+    #[test]
+    fn square_corners_win_over_the_style_and_the_theme_file() {
+        use pecofence_core::{FenceCorners, ThemeStyle};
+        let file = CustomTheme::parse(r#"{ "base": "fluent", "cornerRadius": 24 }"#).unwrap();
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for (style, custom, radius) in [
+                (ThemeStyle::Fluent, None, 8.0),
+                (ThemeStyle::LiquidGlass, None, 16.0),
+                (ThemeStyle::LiquidGlass, Some(&file), 24.0),
+            ] {
+                let theme = |corners| theme_for(mode, style, custom, None, corners);
+                let round = theme(FenceCorners::FollowTheme);
+                let square = theme(FenceCorners::Square);
+                let own = theme(FenceCorners::Px(20));
+                assert_eq!((own.corner_radius, own.strip_radius), (20.0, 8.0));
+                let small = theme(FenceCorners::Px(4));
+                assert_eq!((small.corner_radius, small.strip_radius), (4.0, 4.0));
+                assert_eq!(theme(FenceCorners::Px(0)), square);
+                assert_eq!(round.corner_radius, radius);
+                assert_eq!(square.corner_radius, 0.0);
+                let rounded_again = Theme {
+                    corner_radius: radius,
+                    strip_radius: 8.0,
+                    ..square
+                };
+                assert_eq!(rounded_again, round);
+            }
+        }
     }
 
     /// 纯色 covers the wallpaper in both colour modes (feedback #234).

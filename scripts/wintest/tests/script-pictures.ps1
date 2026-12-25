@@ -18,7 +18,8 @@
 #   S  a script that keeps printing, twelve screens 120 ms apart, each a line and a photo of 20 MB from a file of
 #      its own (200 ms to decode): screens come on screen while it prints, each with its line and its photo in
 #      one frame, the last one printed is the one shown at the end, and none is decoded in a draw
-# (A script fence as a tab of another fence does not exist: a tool fence takes no part in tabs.)
+# (A script fence that is a tab of another fence, 0.5.7 on: its rows wait for their pictures only while its
+# tab is the one shown, tool-tabs.ps1.)
 # Every part says the longest message of the UI thread. On a build before the change the checks marked
 # (new) fail. The text is red and the pictures blue, on a grey wallpaper: the frames are read by colour.
 trap { PfTrap $_; continue }
@@ -324,6 +325,14 @@ function SpTick() {
 function SpStream() {
   trap { PfTrap $_; continue }
   Case 'S a script that keeps printing screens with photos'
+  # Each of the twelve photos is read once before the stream begins. The checks below time how soon a screen
+  # follows its photo, and they stand on a photo that decodes in about 0.2 s. On a box in its first quarter of an
+  # hour the first read of such a file from the disk took 1 to 3.6 s now and then (18 of 120 first reads of a copy
+  # made 30 s before, by a plain loop of 4 KB reads without PecoFence; none of 60 on a box that had run for
+  # hours; 2026-12-15): Windows' own work after a start keeps the disk busy. PecoFence then decoded one photo in
+  # 1.1 to 3.2 s on its worker thread, the thread of the windows never waited over 27 ms, and two checks of this
+  # case failed in 10 of 11 runs on such boxes. Read once, a file comes from memory.
+  foreach ($f in @('sp-20mb.jpg') + @('bcdefghijkl'.ToCharArray() | ForEach-Object { "sp-20mb-$_.jpg" })) { [void][IO.File]::ReadAllBytes("$PfRun\$f") }
   Remove-Item "$PfRun\sp-stream-first.txt", "$PfRun\sp-stream-last.txt" -ErrorAction SilentlyContinue
   SpMark
   Start-Process $Cli -ArgumentList 'fence', 'create', '--script', "$PfRun\sp-stream.ps1", '--title', 'Stream', '--rect', '120,110,420,420' -WindowStyle Hidden

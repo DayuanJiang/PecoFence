@@ -1,0 +1,15 @@
+{
+  "id": "counter",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Counter"
+  },
+  "description": {
+    "en": "A test plugin without a handler for dblclick: quick presses on its rows all count (plugin-events.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

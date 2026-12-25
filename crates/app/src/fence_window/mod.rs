@@ -6,8 +6,8 @@
 use crate::anchor::{self, AnchorCell};
 use crate::commands::{
     Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
-    WM_APP_FADE_DONE, WM_APP_SCRIPT_PICTURE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL,
-    WM_APP_TAB_SWAP_DONE, WM_APP_UNMINIMIZE, WM_APP_ZOOM_PRESS,
+    WM_APP_DOCK_HAND_OVER, WM_APP_FADE_DONE, WM_APP_SCRIPT_PICTURE, WM_APP_SET_VISIBLE,
+    WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_UNMINIMIZE, WM_APP_ZOOM_PRESS,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{
@@ -115,9 +115,11 @@ fn own_file_op_running() -> bool {
 }
 
 mod api;
+mod box_edit;
 mod consts;
 mod desktop_layout;
 mod dnd;
+mod dock;
 mod frame;
 mod group;
 mod handler;
@@ -138,10 +140,15 @@ mod web;
 mod window_drag;
 mod zoom;
 
+pub(crate) use handler::found_file_drag_out;
+
 pub use api::FenceWindow;
+pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
+pub use dock::DOCK_STRIP_CLASS;
 pub use frame::FrameHandle;
-pub(crate) use roll::{compact_left_for_width, expanded_span_for_width};
+pub use hit::view_after_click;
+pub(crate) use roll::left_for_width;
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;
@@ -194,17 +201,25 @@ pub struct Behavior {
     pub snapping: std::cell::Cell<bool>,
     /// Gap kept to other fences and the work-area edges while snapping, in DIPs
     /// (`snapping.gapPx`).
-    pub snap_gap_dip: std::cell::Cell<i32>,
+    pub snap_gap_dip: std::cell::Cell<f32>,
     /// Resizing keeps whole icon columns and rows (`snapping.sizeToCells`).
     pub size_to_cells: std::cell::Cell<bool>,
     /// Alignment guides while dragging / resizing with snapping on (`snapping.guideLines`).
     pub guide_lines: std::cell::Cell<bool>,
+    /// 允许栅栏重叠 (`snapping.allowOverlap`): a fence stays where it is let go, on another
+    /// one too, and an edge dragged by hand does not stop at a neighbour.
+    pub allow_overlap: std::cell::Cell<bool>,
     pub backdrop: std::cell::Cell<BackdropMode>,
     /// Rolled fences expand on a single title click (hover peek off while set).
     pub click_to_expand: std::cell::Cell<bool>,
     /// How long the pointer rests on a rolled fence before it expands, and on a tab before
     /// the hover switch (`rollUp.hoverSpeed`).
     pub hover_speed: std::cell::Cell<pecofence_core::HoverSpeed>,
+    /// How long a fence takes to open and to roll up (`rollUp.rollSpeed`).
+    pub roll_speed: std::cell::Cell<pecofence_core::RollSpeed>,
+    /// The same two for docked fences, in ms (`rollUp.dockWaitMs`, `rollUp.dockSlideMs`).
+    pub dock_wait_ms: std::cell::Cell<u32>,
+    pub dock_slide_ms: std::cell::Cell<u32>,
     /// Title row drawn only while hovered; at rest the plate starts at the content.
     pub title_on_hover: std::cell::Cell<bool>,
     /// Title (or tab strip) position in the title row (`titleAlign`).
@@ -280,6 +295,9 @@ pub struct Behavior {
     /// A rolled fence expanded under the pointer: the next rolled fence the pointer comes to
     /// waits `TAB_HOVER_NEXT_MS` only (as the tabs of a strip do after a hover switch).
     pub roll_quick: std::cell::Cell<bool>,
+    /// The docked fence a hover opened last, and where the strips of its edge begin (screen x):
+    /// the next one there takes its place at once (`dock.rs`).
+    pub dock_open: std::cell::Cell<Option<(HWND, i32)>>,
     /// When the pointer left the title of a rolled or hover-expanded fence while `roll_quick`
     /// (`TAB_HOVER_NEXT_KEEP` later the full wait is back).
     pub roll_title_left: std::cell::Cell<Option<Instant>>,
@@ -307,8 +325,10 @@ pub const OPENING_SHOWS: std::time::Duration = std::time::Duration::from_secs(12
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pushed {
     pub hwnd: HWND,
-    /// Window top the pass gave it.
+    /// Window top the pass gave it, and for a fence that opened upward the bottom edge too:
+    /// that is the edge its height keeps.
     pub top: i32,
+    pub bottom: Option<i32>,
     /// How far below its resting top that is (negative: above it).
     pub dy: i32,
     /// The fences that pushed it, directly or through the ones in between.
@@ -317,6 +337,14 @@ pub struct Pushed {
     /// fence that pushed it), and the largest shift (px) of this push so far: for the log lines.
     pub blocked: bool,
     pub max_dy: i32,
+}
+
+impl Pushed {
+    /// `hwnd` at `rect` is still where the pass put it, so its shift stands: by its top, or
+    /// by its bottom edge for a fence that opened upward (its top moves with its height).
+    pub fn is_at(&self, hwnd: HWND, rect: &RECT) -> bool {
+        self.hwnd == hwnd && (self.top == rect.top || self.bottom == Some(rect.bottom))
+    }
 }
 
 /// A window in the system move / size loop and, for a title drag, the selection moving along.
@@ -402,15 +430,38 @@ impl Behavior {
     }
 
     /// The wait before the rolled fence the pointer came to expands: the hover delay of
-    /// 「展开快慢」, or the short wait once a hover has expanded a rolled fence.
+    /// 「悬停等待时间」, or the short wait once a hover has expanded a rolled fence.
     /// With whether it is the short wait, which counts only while the pointer rests
-    /// (`handler::arm_peek_open`).
-    pub fn peek_open_wait(&self) -> (u32, bool) {
+    /// (`handler::arm_peek_open`). So does every wait on the strip of a `docked` fence.
+    pub fn peek_open_wait(&self, hwnd: HWND, docked: bool) -> (u32, bool) {
         self.note_rolled_title_pointer(true);
-        let quick = self.roll_quick.get();
-        let ms = tab_hover_wait_ms(self.hover_open_ms(), quick);
-        tracing::debug!(ms, quick, "hover expand armed");
-        (ms, quick)
+        // (The pointer on a strip beside that of an open docked fence.)
+        let edge = window::window_rect(hwnd).left;
+        let quick = self.roll_quick.get() || self.dock_open.get().is_some_and(|o| o.1 == edge);
+        let ms = tab_hover_wait_ms(self.open_wait_ms(docked), quick);
+        tracing::debug!(ms, quick, docked, "hover expand armed");
+        (ms, quick || docked)
+    }
+
+    /// The first wait before a rolled fence opens, under the pointer or a dragged file.
+    pub fn open_wait_ms(&self, docked: bool) -> u32 {
+        if docked {
+            self.dock_rest_ms()
+        } else {
+            self.hover_open_ms()
+        }
+    }
+
+    /// `dock_wait_ms` less the three frames that pass before the slide is seen (`dock_step`):
+    /// the fence comes when the wait is over.
+    pub fn dock_rest_ms(&self) -> u32 {
+        self.dock_wait_ms.get() - self.dock_frames_ms()
+    }
+
+    /// The time of those three frames, or all of the wait when it is shorter.
+    pub fn dock_frames_ms(&self) -> u32 {
+        let frames = 3 * pecofence_platform::frameclock::refresh_interval();
+        self.dock_wait_ms.get().min(frames.as_millis() as u32)
     }
 
     /// A rolled fence expanded under the pointer: the next ones wait the short time.
@@ -487,12 +538,7 @@ impl Behavior {
 
     /// `rect`, `hwnd`'s window rectangle, without the push shift: what the layout records.
     pub fn resting_rect(&self, hwnd: HWND, mut rect: RECT) -> RECT {
-        if let Some(p) = self
-            .pushed
-            .borrow()
-            .iter()
-            .find(|p| p.hwnd == hwnd && p.top == rect.top)
-        {
+        if let Some(p) = self.pushed.borrow().iter().find(|p| p.is_at(hwnd, &rect)) {
             rect.top -= p.dy;
             rect.bottom -= p.dy;
         }
@@ -520,9 +566,13 @@ impl Behavior {
 
 /// The snapping gap (`snapping.gapPx`, DIPs) in device px at `scale`, rounded. Every place
 /// that lines fences up takes it from here: cut off in some and rounded in others, a fence
-/// moved next to another sat 1 px closer than one sized to it (a gap of 3 at 150 %).
-pub fn snap_gap_px(gap_dip: i32, scale: f32) -> i32 {
-    (gap_dip as f32 * scale).round() as i32
+/// moved next to another sat 1 px closer than one sized to it (a gap of 3 at 150 %). A gap under
+/// 1 DIP (`snapping.onePixelGap`) is one device px at every scale.
+pub fn snap_gap_px(gap_dip: f32, scale: f32) -> i32 {
+    if gap_dip > 0.0 && gap_dip < 1.0 {
+        return 1;
+    }
+    (gap_dip * scale).round() as i32
 }
 
 /// A rectangle the user drew for a new fence, moved as a fence dragged there snaps: the
@@ -606,6 +656,9 @@ pub struct ItemView {
     /// Last write time (Unix seconds) and size in bytes, for the details columns.
     pub mtime: i64,
     pub size: u64,
+    /// The mark of a cloud file on its icon (`shell::cloud_mark`), and whether the icon is a
+    /// shortcut that shows its arrow: the mark then stands beside the arrow.
+    pub cloud: Option<(pecofence_platform::shell::CloudMark, bool)>,
     /// Local calendar day of `mtime` ("按时间分组" sections); namespace items have none.
     local_date: Option<CivilDate>,
     /// Label fitted to the cell width (computed lazily).
@@ -718,6 +771,7 @@ impl ItemView {
             icon_only,
             mtime,
             size,
+            cloud: None,
             local_date,
             label: None,
             label_wide: false,
@@ -750,6 +804,20 @@ pub struct ScriptView {
     /// A light plugin's `view.caption`: the title row shows it in place of the name while the
     /// fence is rolled up (a clock's time, feedback #175).
     pub caption: Option<String>,
+    /// A light plugin's view: the number of the plugin's start (0 for a script's output). A
+    /// press made on the view of an earlier start does nothing in a later one's.
+    pub run: u32,
+    /// A light plugin with a handler for `keydown`: the keys PecoFence does not keep go to it,
+    /// and the fence's window has no input method.
+    pub keys: bool,
+    /// A light plugin with a handler for `dblclick`: the second press of a double-click on a
+    /// row is the double-click. Without one it is a press as any other, and its release a
+    /// click: quick presses on a counter all count.
+    pub dblclick: bool,
+    /// The view of a light plugin that declares less than PecoFence 0.5.7: its rows keep the
+    /// sizes 0.5.6 gave them (a box's padding, the distance of rows, a to-do row one line of
+    /// text), so that in a fence sized for it nothing is taller and no line wraps earlier.
+    pub old_sizes: bool,
 }
 
 /// A note while its editor is open (`crate::note_edit`): the text as it stands in the
@@ -761,6 +829,62 @@ pub struct NoteEditView {
     pub anchor: usize,
     pub active: usize,
     pub caret_on: bool,
+}
+
+impl ScriptView {
+    /// Whether the view holds a control: a box, a drop-down, a button, a slider, another of
+    /// HTML's inputs, or a plate (a card, a chip, a text with a background of its own); or a
+    /// plugin's grey text, the weakest a view has (over a wallpaper's bright part the passed
+    /// row of a countdown read at 2.1 : 1 and next month's days of a calendar at 2.7 : 1). The
+    /// backing behind a fence's rows is for such a view; a view of plain rows, text pieces
+    /// and to-dos has none and looks as the note, clock and folder fences beside it.
+    pub fn has_controls(&self) -> bool {
+        let live = self.rows.iter().enumerate().filter(|(_, r)| !r.hidden);
+        live.into_iter().any(|(at, r)| {
+            let cell = |c: &ScriptCellView| {
+                c.slider.is_some() || c.button.is_some() || c.control.is_some()
+            };
+            // A plate is a background with something on it. An empty box with one is a rule
+            // line or a colour mark, and `transparent` paints nothing.
+            let paints = |c: &str| !c.trim().eq_ignore_ascii_case("transparent");
+            let filled = |s: &host_view::Style| {
+                s.background.as_deref().is_some_and(paints) || s.background_image.is_some()
+            };
+            let holds = !r.text.is_empty()
+                || !r.spans.is_empty()
+                || (self.rows.get(at + 1)).is_some_and(|next| next.parent == Some(at));
+            r.input.as_ref().is_some_and(|i| i.kind != "note")
+                || r.cells.iter().any(cell)
+                || (holds && r.style.as_ref().is_some_and(filled))
+                || (r.plugin && grey_text(r))
+        })
+    }
+
+    /// [`Self::has_controls`] for the view that follows one for which it was `was`: a view
+    /// that shows nothing yet (正在运行…, a plugin that starts again) keeps it, so the backing
+    /// does not go and come back between two views with controls.
+    pub fn controls_after(&self, was: bool) -> bool {
+        if self.quiet { was } else { self.has_controls() }
+    }
+}
+
+/// Whether a plugin's row shows a text in grey (`color: "gray"`, a style's `GrayText`): its
+/// own, a cell's, a piece's or a drawing's.
+fn grey_text(r: &ScriptRowView) -> bool {
+    let grey = |c: &Option<String>| {
+        let c = c.as_deref().unwrap_or_default().trim().to_ascii_lowercase();
+        matches!(c.as_str(), "gray" | "grey" | "graytext")
+    };
+    let styled = |s: &Option<host_view::Style>| s.as_ref().is_some_and(|s| grey(&s.color));
+    fn drawn(steps: &[host_view::Step], grey: &dyn Fn(&Option<String>) -> bool) -> bool {
+        let inside = |s: &host_view::Step| drawn(s.g.as_deref().unwrap_or_default(), grey);
+        (steps.iter()).any(|s| (s.text.is_some() && grey(&s.color)) || inside(s))
+    }
+    grey(&r.color)
+        || styled(&r.style)
+        || r.cells.iter().any(|c| grey(&c.color))
+        || (r.spans.iter()).any(|s| grey(&s.color) || styled(&s.style))
+        || (r.canvas.as_ref()).is_some_and(|c| drawn(&c.draw, &grey))
 }
 
 /// One row of a script fence as drawn (see `pecofence_core::script_output`).
@@ -820,6 +944,248 @@ pub struct ScriptRowView {
     /// A plugin row's drag, as the app checked it: a press that leaves the drag threshold
     /// starts it, and the plugin hears `dragend`.
     pub drag: Option<RowDrag>,
+    /// The user may drag the row to another place among its siblings (`draggable`).
+    pub draggable: bool,
+    /// A region that scrolls by itself in which a row is followed (`follow`): it stays at its
+    /// end while it stands there.
+    pub sticks: bool,
+    /// A row inside a container (a plugin row with `children`): its container's place in the
+    /// rows. A container's rows follow it. `key`: of a top-level container, a number that
+    /// changes with what places its boxes. `style`: the row's CSS style.
+    pub parent: Option<usize>,
+    pub container: bool,
+    pub key: u64,
+    pub style: Option<host_view::Style>,
+    /// A script's row: the line of the output it was read from, and which of the line's cells
+    /// stands first in it (a line with a text box is several rows).
+    pub source: (usize, usize),
+}
+
+/// Where a row that is dragged among its siblings would go: the line shows at the top of row
+/// `row` (`below`: at its bottom, after the last sibling), and the row would then stand before
+/// row `before` (None: at the end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReorderGap {
+    pub row: usize,
+    pub below: bool,
+    pub before: Option<usize>,
+}
+
+/// The gap nearest to height `y` for row `dragged` of `rows` among its siblings (the rows of
+/// its container, or the top-level rows) that take the pointer: `area` gives a row's top and
+/// bottom as drawn. None where the row stands already (above itself or above the sibling
+/// after it), or when it has no sibling.
+pub fn reorder_gap(
+    rows: &[ScriptRowView],
+    area: impl Fn(usize) -> Option<(f32, f32)>,
+    dragged: usize,
+    y: f32,
+) -> Option<ReorderGap> {
+    let parent = rows.get(dragged)?.parent;
+    let siblings: Vec<(usize, (f32, f32))> = (0..rows.len())
+        .filter(|&i| rows[i].parent == parent)
+        .filter_map(|i| Some((i, area(i)?)))
+        .collect();
+    let at = siblings.iter().position(|(i, _)| *i == dragged)?;
+    // Above the first sibling whose middle is under the pointer, else after the last one.
+    let to = (siblings.iter()).position(|(_, (top, bottom))| y < (top + bottom) / 2.0);
+    let to = to.unwrap_or(siblings.len());
+    if to == at || to == at + 1 {
+        return None;
+    }
+    Some(match siblings.get(to) {
+        Some((row, _)) => ReorderGap {
+            row: *row,
+            below: false,
+            before: Some(*row),
+        },
+        None => ReorderGap {
+            row: siblings.last()?.0,
+            below: true,
+            before: None,
+        },
+    })
+}
+
+/// A row's or a cell's colour as drawn on a dark or a light plate. A plugin's may say how
+/// opaque it is; a script's is a name or `#rrggbb`.
+pub(crate) fn script_color(
+    plugin: bool,
+    color: &Option<String>,
+    dark: bool,
+) -> Option<pecofence_render::ColorF> {
+    use pecofence_core::script_output::{color_rgb, plugin_rgba};
+    let color = color.as_deref()?;
+    let [r, g, b, a] = match plugin {
+        true => plugin_rgba(color, dark)?,
+        false => color_rgb(color, dark).map(|[r, g, b]| [r, g, b, 0xFF])?,
+    };
+    Some(pecofence_render::ColorF::from_rgba8(r, g, b, a))
+}
+
+/// What a thing of a script fence that takes a click is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetKind {
+    /// A row (a container is one).
+    Row,
+    /// A cell of a row of cells.
+    Cell,
+    /// A row's text box.
+    Input,
+    /// A piece of a row's text that takes a click (`id` or `href`).
+    Piece,
+    /// A step of a row's drawing that has an id.
+    Shape,
+}
+
+/// One thing of one view of a script fence: what a press, a tip, an open text box and a
+/// click that waits for the app stand on. The view may be another by the time they act (a
+/// plugin shows a new one up to ten times a second), so the thing is looked up again in the
+/// rows of that moment ([`resolve_target`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScriptTarget {
+    /// The start of the plugin whose view it was in ([`ScriptView::run`]).
+    pub run: u32,
+    pub kind: TargetKind,
+    /// Its id as a hash; None when it has none.
+    pub id: Option<u64>,
+    /// Where it stood: the row and the cell (a plain row's cell is 0; the row itself stands
+    /// after its last cell, and its pieces after that).
+    pub row: usize,
+    pub cell: usize,
+}
+
+/// The kind and the id of what stands at `row`, `cell` of `rows`.
+fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetKind, Option<u64>)> {
+    let hash = |id: &Option<String>| {
+        id.as_ref().map(|id| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut h);
+            h.finish()
+        })
+    };
+    let r = rows.get(row)?;
+    // A step of the row's drawing stands after the pieces; it is known by its id.
+    if cell > r.cells.len() + r.spans.len() {
+        let step = (r.canvas.as_ref()?.draw).get(cell - r.cells.len() - r.spans.len() - 1)?;
+        return Some((TargetKind::Shape, hash(&step.id)));
+    }
+    // A piece is known by its id, else by its address.
+    if cell > r.cells.len() {
+        let piece = r.spans.get(cell - r.cells.len() - 1)?;
+        let id = if piece.id.is_some() {
+            &piece.id
+        } else {
+            &piece.href
+        };
+        return Some((TargetKind::Piece, hash(id)));
+    }
+    let line = r.input.as_ref().filter(|i| i.is_field());
+    Some(match (r.cells.get(cell), line) {
+        (Some(c), _) => (TargetKind::Cell, hash(&c.id)),
+        (None, Some(line)) => (TargetKind::Input, hash(&line.id)),
+        (None, None) => (TargetKind::Row, hash(&r.id)),
+    })
+}
+
+/// The id of what stands at `row`, `cell` of `rows`, as a pointer event names it: the cell's,
+/// the row's (also for its text box), the piece's, the drawn shape's.
+pub fn target_id(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<String> {
+    let r = rows.get(row)?;
+    let after = cell.checked_sub(r.cells.len() + 1);
+    match (r.cells.get(cell), after) {
+        (Some(c), _) => c.id.clone(),
+        (None, None) => r.id.clone(),
+        (None, Some(p)) => match r.spans.get(p) {
+            Some(piece) => piece.id.clone(),
+            None => (r.canvas.as_ref()?.draw).get(p - r.spans.len())?.id.clone(),
+        },
+    }
+}
+
+/// What a region that scrolls by itself keeps its place by: its id, else its row's place.
+pub fn region_key(row: &ScriptRowView, at: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match &row.id {
+        Some(id) => id.hash(&mut h),
+        None => at.hash(&mut h),
+    }
+    h.finish()
+}
+
+/// What stands at `row`, `cell` of the rows of run `run`, as a target.
+pub fn script_target(run: u32, rows: &[ScriptRowView], row: usize, cell: usize) -> ScriptTarget {
+    let (kind, id) = target_at(rows, row, cell).unwrap_or((TargetKind::Row, None));
+    ScriptTarget {
+        run,
+        kind,
+        id,
+        row,
+        cell,
+    }
+}
+
+/// Where target `t` stands in `rows`, the rows of run `run` now: the row and the cell. A thing
+/// with an id is found by its kind and id: the only one, or among several the one at its old
+/// place, else the first. When no thing has its id, or it has none, the thing at its old
+/// place is it when that is of its kind and has no id either. None: the thing is gone (a
+/// press on it is cancelled), or the plugin was started again since.
+pub fn resolve_target(
+    run: u32,
+    rows: &[ScriptRowView],
+    t: &ScriptTarget,
+) -> Option<(usize, usize)> {
+    if run != t.run {
+        return None;
+    }
+    let here = target_at(rows, t.row, t.cell);
+    if t.id.is_some() {
+        if here == Some((t.kind, t.id)) {
+            return Some((t.row, t.cell));
+        }
+        // A row's cells; the row itself (and its text box) stands after its last cell, its
+        // pieces after that.
+        let parts = |r: &ScriptRowView| match t.kind {
+            TargetKind::Cell => 0..r.cells.len(),
+            TargetKind::Piece => r.cells.len() + 1..r.cells.len() + 1 + r.spans.len(),
+            TargetKind::Shape => {
+                let from = r.cells.len() + 1 + r.spans.len();
+                from..from + r.canvas.as_ref().map_or(0, |c| c.draw.len())
+            }
+            _ => r.cells.len()..r.cells.len() + 1,
+        };
+        let mut all =
+            (rows.iter().enumerate()).flat_map(|(row, r)| parts(r).map(move |cell| (row, cell)));
+        if let Some(at) =
+            all.find(|&(row, cell)| target_at(rows, row, cell) == Some((t.kind, t.id)))
+        {
+            return Some(at);
+        }
+    }
+    (here == Some((t.kind, None))).then_some((t.row, t.cell))
+}
+
+/// The row that row `at` of `rows` stands for when the pointer is on it: `at` itself when
+/// `has` holds for it, else the first container upward from it for which it holds. A row of a
+/// container that has no click, tip, menu or `hover: "event"` of its own hands the pointer to
+/// its container.
+pub fn row_up(
+    rows: &[ScriptRowView],
+    at: usize,
+    has: impl Fn(&ScriptRowView) -> bool,
+) -> Option<usize> {
+    let mut at = Some(at);
+    while let Some(i) = at {
+        let row = rows.get(i)?;
+        if has(row) {
+            return Some(i);
+        }
+        // A container stands before its rows.
+        at = row.parent.filter(|p| *p < i);
+    }
+    None
 }
 
 /// What a drag of a plugin row carries out.
@@ -873,17 +1239,38 @@ pub struct ScriptCellView {
     /// A plugin cell's look under the pointer, and whether the wheel over it is the plugin's.
     pub hover: Option<host_view::Hover>,
     pub wheel: bool,
-    /// The cell is a text box (`input=`) of a script, drawn as one; true: it is empty and its
-    /// text is the hint.
-    pub field: Option<bool>,
+    /// The cell stands for a plugin row's input of one of HTML's types.
+    pub control: Option<Control>,
+    /// The cell is HTML's input of type `button` or `submit`, drawn as a button of this kind.
+    pub button: Option<pecofence_render::fence_chrome::ButtonKind>,
+    /// A button's own height in DIPs (its style's `height`); 0: a control's.
+    pub line: f32,
+    /// A button's own corner radius (its style's `borderRadius`) and the size of its icon
+    /// (its style's `fontSize`; 0: the usual one).
+    pub radius: Option<f32>,
+    pub glyph: f32,
+    /// A plugin's cell that takes a click and has no look of its own: a command's quiet
+    /// plate, a glyph's square under the pointer, or neither.
+    pub shape: pecofence_render::fence_chrome::CellShape,
 }
 
-/// The action of a script's text box, which the box is known by.
-fn box_action(r: &pecofence_core::script_output::ScriptRow) -> Option<String> {
-    match (&r.input, &r.action) {
-        (Some(_), Some(pecofence_core::script_output::RowAction::Script(a))) => Some(a.clone()),
-        _ => None,
-    }
+/// A plugin row's input that is drawn as a cell, with what its events carry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// `checkbox`: a click turns it over.
+    Checkbox,
+    /// `checkbox` with `switch`: a check box drawn as a switch.
+    Switch,
+    /// `range`: a slider from `min` to `max` in steps of `step`.
+    Range { min: f64, max: f64, step: f64 },
+    /// `radio`: one of the inputs of its `name` is chosen; its `value` and its own id.
+    Radio {
+        name: Option<String>,
+        value: String,
+        id: Option<String>,
+    },
+    /// `color`: its value (`#rrggbb`), shown as a swatch; a click opens Windows' dialog.
+    Color(String),
 }
 
 impl ScriptRowView {
@@ -915,52 +1302,28 @@ impl ScriptRowView {
     /// A script's output read as rows with their parameters.
     pub fn from_output(text: &str) -> Vec<Self> {
         use pecofence_core::script_output::{RowAction, ScriptLine, parse};
-        parse(text)
-            .into_iter()
-            .map(|line| match line {
+        let mut rows = Vec::new();
+        for (line, (source, parsed)) in text.lines().zip(parse(text)).enumerate() {
+            let row = match parsed {
                 ScriptLine::Separator => Self {
                     separator: true,
                     ..Self::default()
                 },
+                ScriptLine::Cells(cells) if cells.iter().any(|c| c.input.is_some()) => {
+                    let boxes = Self::line_of_boxes(cells, line, source, rows.len());
+                    rows.extend(boxes);
+                    continue;
+                }
                 ScriptLine::Cells(cells) => Self {
-                    cells: cells
-                        .into_iter()
-                        .map(|c| ScriptCellView {
-                            id: box_action(&c),
-                            field: c.input.as_ref().map(String::is_empty),
-                            tip: c.tooltip.clone().or_else(|| c.target().map(str::to_string)),
-                            clickable: c.clickable(),
-                            text: c.input.filter(|v| !v.is_empty()).unwrap_or(c.text),
-                            color: c.color,
-                            slider: c.slider,
-                            width: c.width,
-                            align: c.align,
-                            checked: c.checked,
-                            bold: c.bold,
-                            gap: c.gap,
-                            dbl: c.dbl_action.is_some(),
-                            checkbox: c.checkbox,
-                            image: c.image,
-                            image_height: c.height.unwrap_or(96.0),
-                            fill: c.fill,
-                            under: c.under,
-                            ..ScriptCellView::default()
-                        })
-                        .collect(),
+                    cells: cells.into_iter().map(script_cell).collect(),
                     ..Self::default()
                 },
                 ScriptLine::Row(r) => Self {
-                    id: box_action(&r),
-                    input: r.input.clone().map(|value| host_view::Input {
-                        kind: "line".into(),
-                        value,
-                        placeholder: r.text.clone(),
-                        ..host_view::Input::default()
-                    }),
                     tip: r.tooltip.clone().or_else(|| r.target().map(str::to_string)),
                     clickable: r.clickable(),
                     opens: matches!(r.action, Some(RowAction::Href(_) | RowAction::Open(_))),
-                    dbl: r.dbl_action.is_some(),
+                    dbl: r.dbl_action.is_some() && r.input.is_none(),
+                    input: script_box(&r),
                     image: r.image.clone(),
                     hidden: r.hidden,
                     pane: r.pane.clone(),
@@ -973,25 +1336,150 @@ impl ScriptRowView {
                     icon: r.icon,
                     ..Self::default()
                 },
-            })
-            .collect()
+            };
+            rows.push(Self {
+                source: (line, 0),
+                ..row
+            });
+        }
+        rows
+    }
+
+    /// Line `line` of a script's output, a row of cells with a text box in it, as the rows from
+    /// place `at` on: a text box is a row of its own in a view, so the line is a container as a
+    /// light plugin's (a CSS flexbox) that holds the boxes, and the cells between them as rows
+    /// of cells. `source` is the line as printed.
+    fn line_of_boxes(
+        cells: Vec<pecofence_core::script_output::ScriptRow>,
+        line: usize,
+        source: &str,
+        at: usize,
+    ) -> Vec<Self> {
+        use host_view::{Len, Style};
+        use pecofence_core::script_output::ScriptRow;
+        use std::hash::{Hash, Hasher};
+        // DIPs at the normal text size: from one thing's edge to the next one's, and how far a
+        // button's plate reaches past its text.
+        const GAP: f32 = 8.0;
+        const PLATE: f32 = 7.0;
+        const LEAST: f32 = 60.0;
+        let dip = |v: f32| Len::Rem(v / pecofence_render::fence_chrome::TOOL_TEXT_SIZES[1]);
+        let stretches = |c: &ScriptRow| c.fill || c.slider.is_some();
+        let plate = |c: &ScriptRow| match c.input.is_none() && c.clickable() {
+            true => PLATE,
+            false => 0.0,
+        };
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut key);
+        let mut rows = vec![Self {
+            container: true,
+            key: key.finish(),
+            source: (line, 0),
+            style: Some(Style {
+                // Without a cell that stretches the line goes on under itself in a narrow fence,
+                // as every row of cells.
+                wrap: u8::from(!cells.iter().any(stretches)),
+                gap: [dip(GAP), Len::Auto],
+                align_items: 3,
+                ..Style::default()
+            }),
+            ..Self::default()
+        }];
+        let mut first = 0;
+        while let Some(c) = cells.get(first) {
+            let input = script_box(c);
+            let end = match &input {
+                Some(_) => first + 1,
+                None => (cells.iter().skip(first).position(|c| c.input.is_some()))
+                    .map_or(cells.len(), |n| first + n),
+            };
+            let (group, last) = (&cells[first..end], &cells[end - 1]);
+            let after =
+                (cells.get(end)).map(|next| last.gap.unwrap_or(GAP + plate(last) + plate(next)));
+            let grow = group.iter().filter(|c| stretches(c)).count() as f32;
+            let mut style = Style {
+                grow: Some(grow),
+                margin: [None, after.map(dip), None, None],
+                ..Style::default()
+            };
+            let mut row = Self {
+                parent: Some(at),
+                source: (line, first),
+                ..Self::default()
+            };
+            if input.is_some() {
+                style.min_width = dip(c.width.map_or(LEAST, |w| w.min(LEAST)));
+                match c.fill {
+                    true => style.basis = Len::Px(0.0),
+                    false => style.width = c.width.map_or(Len::Auto, dip),
+                }
+                row.clickable = true;
+                row.tip = c.tooltip.clone();
+                row.color = c.color.clone();
+                row.bold = c.bold;
+                row.input = input;
+            } else {
+                row.cells = group.iter().cloned().map(script_cell).collect();
+            }
+            rows.push(Self {
+                style: Some(style),
+                ..row
+            });
+            first = end;
+        }
+        rows
     }
 
     /// The text box of `action` among a script's `rows` shows `text`: what the user typed
     /// there, until the script prints again.
     pub fn set_typed(rows: &mut [Self], action: &str, text: &str) {
-        for row in rows {
-            if row.id.as_deref() == Some(action)
-                && let Some(input) = &mut row.input
-            {
-                input.value = text.to_string();
-            }
-            let boxes = row.cells.iter_mut().filter(|c| c.field.is_some());
-            for cell in boxes.filter(|c| c.id.as_deref() == Some(action)) {
-                cell.text = text.to_string();
-                cell.field = Some(text.is_empty());
-            }
+        let boxes = rows.iter_mut().filter_map(|r| r.input.as_mut());
+        for input in boxes.filter(|i| i.id.as_deref() == Some(action)) {
+            input.value = text.to_string();
         }
+    }
+}
+
+/// The most a script's text box takes (UTF-16 units): the script prints it back in its output,
+/// up to nine characters for one when it is percent-encoded, and the output has a limit.
+const MAX_SCRIPT_INPUT: usize = 500;
+
+/// The text box of a script's row or cell (`input=`): a light plugin's one-line input, known by
+/// its action. None for a row or cell without one.
+fn script_box(r: &pecofence_core::script_output::ScriptRow) -> Option<host_view::Input> {
+    let Some(pecofence_core::script_output::RowAction::Script(action)) = &r.action else {
+        return None;
+    };
+    Some(host_view::Input {
+        kind: "line".into(),
+        id: Some(action.clone()),
+        value: r.input.clone()?,
+        placeholder: r.text.clone(),
+        max: Some(MAX_SCRIPT_INPUT),
+        ..host_view::Input::default()
+    })
+}
+
+/// A cell of a script's row of cells.
+fn script_cell(c: pecofence_core::script_output::ScriptRow) -> ScriptCellView {
+    ScriptCellView {
+        tip: c.tooltip.clone().or_else(|| c.target().map(str::to_string)),
+        clickable: c.clickable(),
+        text: c.text,
+        color: c.color,
+        slider: c.slider,
+        width: c.width,
+        align: c.align,
+        checked: c.checked,
+        bold: c.bold,
+        gap: c.gap,
+        dbl: c.dbl_action.is_some(),
+        checkbox: c.checkbox,
+        image: c.image,
+        image_height: c.height.unwrap_or(96.0),
+        fill: c.fill,
+        under: c.under,
+        ..ScriptCellView::default()
     }
 }
 
@@ -1014,6 +1502,8 @@ pub struct TabView {
     pub desktop_icon: bool,
     /// Items and files can be dropped on its pill (not on a smart fence's).
     pub takes_drops: bool,
+    /// A tool (小工具): it holds no icons.
+    pub tool: bool,
 }
 
 type ViewCell = Rc<RefCell<Option<FenceViewState>>>;

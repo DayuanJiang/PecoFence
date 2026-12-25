@@ -66,6 +66,26 @@ function PartA() {
   Check 'a name that begins with the doubled letter: ll is a text of its own (Llama)' ($one -eq 'Lemon' -and (FText Work) -eq 'll' -and $s.items -eq 1 -and $s.focused -eq 'Llama') "l: [$one], ll: $(Say Work)"
   Key 0x1B; WaitFilterGone Work | Out-Null
 
+  Case 'A1b the box: the whole title row, in the colours of the mode, its corners by the look'
+  Pf settings set themeStyle liquidGlass | Out-Null; Pf settings set labelColor auto | Out-Null
+  foreach ($look in @(@('liquidGlass', 'light', 'round ends'), @('liquidGlass', 'dark', 'round ends'), @('fluent', 'light', 'small corners'))) {
+    Pf settings set themeStyle $look[0] | Out-Null; Pf settings set theme $look[1] | Out-Null; Start-Sleep -Milliseconds 1500
+    Focus1 Work; Keys 'rep'
+    $b = Rect ([G]::FindWindowW('PecoFence.Filter', [NullString]::Value)); $f = (FenceGet Work).windowRect
+    Check "$($look[0]) $($look[1]): the box is as wide as the title row, 6 from both sides, in its middle" ($b.L - $f.x -eq 6 -and $f.x + $f.w - $b.R -eq 6 -and $b.T - $f.y -eq 4 -and $b.B - $b.T -eq 28) "box $($b.L),$($b.T) to $($b.R),$($b.B), fence $($f.x),$($f.y) $($f.w) wide"
+    # The field in the middle, and the row of the box's left end where a round end has none yet.
+    $g = [Px]::Grab([int](($b.L + $b.R) / 2), $b.T + 10, 20, 6); $mid = MeanRgb $g; $g.Dispose(); $lum = ($mid[0] + $mid[1] + $mid[2]) / 3
+    Check "$($look[0]) $($look[1]): the field is $($look[1])" (($look[1] -eq 'light' -and $lum -gt 200) -or ($look[1] -eq 'dark' -and $lum -lt 110)) "field $($mid -join ',')"
+    $g = [Px]::Grab($b.L + 3, $b.T + 3, 1, 1); $in = MeanRgb $g; $g.Dispose()
+    $g = [Px]::Grab($b.L + 3, $b.T - 2, 1, 1); $out = MeanRgb $g; $g.Dispose()
+    $near = { param($p, $q) [math]::Abs($p[0] - $q[0]) + [math]::Abs($p[1] - $q[1]) + [math]::Abs($p[2] - $q[2]) }
+    $round = (& $near $in $out) -lt (& $near $in $mid)
+    Check "$($look[0]) $($look[1]): it has $($look[2])" ($round -eq ($look[2] -eq 'round ends')) "3 px inside its corner $($in -join ','), outside it $($out -join ','), its field $($mid -join ',')"
+    Shot "A1b-$($look[0])-$($look[1])"
+    Key 0x1B; WaitFilterGone Work | Out-Null
+  }
+  Pf settings set theme light | Out-Null
+
   Case 'A2 Delete and the keys of a text stay with the text'
   Focus1 Work
   Keys 'rep'

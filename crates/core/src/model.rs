@@ -27,10 +27,15 @@ pub const ICON_SIZE_STEP: u32 = 4;
 /// The lowest `idleOpacity`: a fence at rest can still be seen and found again.
 pub const IDLE_OPACITY_MIN: f32 = 0.1;
 
+/// The icon size a fence takes that is nearest to `size`.
+pub fn icon_size_nearest(size: u32) -> u32 {
+    let size = size.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
+    (size + ICON_SIZE_STEP / 2) / ICON_SIZE_STEP * ICON_SIZE_STEP
+}
+
 /// An icon size edited by hand loads as the nearest size in range.
 fn icon_size_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    let size = u32::deserialize(d)?.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
-    Ok((size + ICON_SIZE_STEP / 2) / ICON_SIZE_STEP * ICON_SIZE_STEP)
+    Ok(icon_size_nearest(u32::deserialize(d)?))
 }
 
 /// Label lines edited by hand load as 3 at most.
@@ -191,6 +196,52 @@ pub const UNUSED_SETTINGS: &[&str] = &[
     "rollUp.closeGraceMs",
 ];
 
+/// 新栅栏也用这些设置 (feedback #286, #293, #279): the 外观 and 布局 of one fence, kept for the
+/// fences made later. A fence that exists is not touched by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct NewFences {
+    /// The name of the fence they were taken from, as it was then.
+    pub from: String,
+    /// Icon size, spacing, view, sort order, name lines and alignment. A new fence takes its
+    /// icon size from `iconSize` (默认图标大小), which the button sets too.
+    pub view: FenceView,
+    /// Opacity, tint, title colour, title size and 显示标题栏.
+    #[serde(default)]
+    pub appearance: AppearanceOverride,
+    /// `iconSize` before the button set it: 恢复默认 puts it back.
+    #[serde(deserialize_with = "icon_size_in_range")]
+    pub icon_size_before: u32,
+}
+
+impl NewFences {
+    /// The 外观 and 布局 of `fence` in the window of `window` (its tab host or itself), as
+    /// 应用到所有栅栏 takes them: what belongs to a window comes from the window's fence.
+    fn of(fence: &Fence, window: &Fence, icon_size_before: u32) -> Self {
+        let own = fence.appearance.clone().unwrap_or_default();
+        Self {
+            from: fence.title.clone(),
+            view: FenceView {
+                auto_height: false,
+                column_widths: None,
+                columns_visible: None,
+                group_by_date: false,
+                blend_icons: true,
+                ..fence.view.clone()
+            },
+            appearance: AppearanceOverride {
+                title_rgb: own.title_rgb,
+                title_size: own.title_size,
+                text_size: None,
+                tab_rgb: None,
+                ..window.appearance.clone().unwrap_or_default()
+            },
+            icon_size_before,
+        }
+    }
+}
+
 /// 双击空白放大 (`fence_window/zoom.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -215,9 +266,8 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
-    /// 菜单样式: the fence menu and the tray menu compact, as Windows draws its own menus and
-    /// the menu of an icon (the default, so the three look alike), or in the look of Windows
-    /// 11's menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
+    /// 菜单样式: the menu of an icon, the fence menu and the tray menu compact, as Windows draws
+    /// its classic menus (the default), or in the look of Windows 11's own menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
     /// default and saved it into every file: `windows11` in a file that 0.5.4 saved is read as
     /// `compact`, once.
     #[serde(default)]
@@ -237,11 +287,21 @@ pub struct Settings {
     /// While it loads, its `base` takes the place of `themeStyle`.
     #[serde(default)]
     pub custom_theme: Option<String>,
+    /// 栅栏圆角 (GitHub #310): a size for the corners of every fence, 8 by default, or the theme's
+    /// own. A file without it and with a theme file of the user's own has the theme's corners
+    /// (`ConfigStore::parse_file`).
+    #[serde(default)]
+    pub fence_corners: FenceCorners,
     /// 字体 (feedback #208): the font family of the fence titles, tabs and item names. None
     /// keeps the theme file's fonts, else Windows' (Segoe UI Variable for titles, the desktop
     /// icon font for names). A family that is not installed is ignored.
     #[serde(default)]
     pub font: Option<String>,
+    /// 图标名称字号 (feedback #239, #391): the size of the item names in every fence and view,
+    /// in steps from the size they have by themselves (the theme file's, else that of the names
+    /// on Windows' desktop, which Windows' text size enlarges).
+    #[serde(default)]
+    pub label_size: TitleSize,
     /// Colour of the item names in every fence; fence titles have their own `titleColor`.
     #[serde(default)]
     pub label_color: LabelColor,
@@ -254,6 +314,10 @@ pub struct Settings {
     /// Icon size of new fences, in DIPs: 24 to 128 in steps of 4.
     #[serde(deserialize_with = "icon_size_in_range")]
     pub icon_size: u32,
+    /// 新栅栏也用这些设置: the look and layout every new fence starts with, taken from one
+    /// fence by the button on the 「栅栏」 page. null = the built-in ones.
+    #[serde(default)]
+    pub new_fences: Option<NewFences>,
     pub quick_hide: QuickHideSettings,
     pub roll_up: RollUpSettings,
     pub show_desktop: ShowDesktopSetting,
@@ -271,6 +335,14 @@ pub struct Settings {
     /// 「在此显示文件夹…」 buttons at its corner.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
+    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs.
+    #[serde(default = "default_true")]
+    pub desktop_menu_new_fence: bool,
+    /// 预览桌面 (Win+逗号) 时保持栅栏可见: the fences stay while Windows' desktop peek hides the
+    /// windows, also the one of a window thumbnail on the taskbar. Off by default: on, Windows
+    /// leaves the fences out of the slide between virtual desktops.
+    #[serde(default)]
+    pub keep_in_desktop_peek: bool,
     /// 每个虚拟桌面各用一套栅栏: a new fence shows only on the Windows virtual desktop it is made
     /// on (its `virtualDesktops`); off, new fences show on every desktop. Fences that exist keep
     /// their own choice either way.
@@ -394,6 +466,12 @@ pub struct ToolSettings {
     /// may start them. Off by default; off, `pf.run` is refused.
     #[serde(default)]
     pub allow_system: bool,
+    /// A light plugin's text boxes (one line, several lines, a number) are typed in on the
+    /// fence itself, with the same text drawing as at rest, in place of the popup with
+    /// Windows' edit control. On by default; no row on the settings page. Off: the popup of
+    /// 0.5.6 opens for every box.
+    #[serde(default = "default_true")]
+    pub own_editor: bool,
 }
 
 impl Default for ToolSettings {
@@ -404,6 +482,7 @@ impl Default for ToolSettings {
             dialog_jump: false,
             everything: false,
             allow_system: false,
+            own_editor: true,
         }
     }
 }
@@ -497,6 +576,10 @@ pub struct PeekSettings {
     /// shortcut turns this off.
     #[serde(default)]
     pub double_ctrl: bool,
+    /// 打开速览时显示搜索框 (linux.do 3135080): every Peek opens with the empty search box, as
+    /// one by `doubleCtrl` does. Off, as up to 0.5.6: the box comes with the first letter typed.
+    #[serde(default = "default_true")]
+    pub show_search: bool,
 }
 
 impl Default for PeekSettings {
@@ -507,6 +590,7 @@ impl Default for PeekSettings {
             hotkey: PeekHotkey::CtrlAltSpace,
             custom_hotkey: None,
             double_ctrl: false,
+            show_search: true,
         }
     }
 }
@@ -535,6 +619,49 @@ impl Settings {
         self.windows_desktop_hotkey
             .as_deref()
             .and_then(|t| crate::hotkey::Hotkey::parse(t).and_then(|h| h.check()).ok())
+    }
+
+    /// 新栅栏也用这些设置: new fences look like `fence`, shown in the window of `window` (its
+    /// tab host or itself), from now on.
+    pub fn take_new_fences(&mut self, fence: &Fence, window: &Fence) {
+        let before = match &self.new_fences {
+            // Another fence's settings in place of the ones taken before.
+            Some(n) if n.view.icon_size == self.icon_size => n.icon_size_before,
+            _ => self.icon_size,
+        };
+        let taken = NewFences::of(fence, window, before);
+        self.icon_size = taken.view.icon_size;
+        self.new_fences = Some(taken);
+    }
+
+    /// 恢复默认: new fences start with the built-in settings again. 默认图标大小 goes back to
+    /// what it was, unless it was changed since.
+    pub fn drop_new_fences(&mut self) {
+        if let Some(n) = self.new_fences.take()
+            && n.view.icon_size == self.icon_size
+        {
+            self.icon_size = n.icon_size_before;
+        }
+    }
+
+    /// Whether `fence` in the window of `window` looks as new fences do now
+    /// (`take_new_fences`).
+    pub fn is_like_new_fences(&self, fence: &Fence, window: &Fence) -> bool {
+        self.new_fences.as_ref().is_some_and(|n| {
+            let now = NewFences::of(fence, window, n.icon_size_before);
+            now.view == self.new_fence_view() && now.appearance == n.appearance
+        })
+    }
+
+    /// The view a new fence starts with.
+    pub fn new_fence_view(&self) -> FenceView {
+        FenceView {
+            icon_size: self.icon_size,
+            ..self
+                .new_fences
+                .as_ref()
+                .map_or_else(FenceView::default, |n| n.view.clone())
+        }
     }
 }
 
@@ -585,11 +712,14 @@ impl Default for Settings {
             idle_opacity: 1.0,
             theme_style: ThemeStyle::Fluent,
             custom_theme: None,
+            fence_corners: FenceCorners::default(),
             font: None,
+            label_size: TitleSize::Normal,
             label_color: LabelColor::Auto,
             title_align: TitleAlign::Left,
             tab_bar: TabBar::Top,
             icon_size: 48,
+            new_fences: None,
             quick_hide: QuickHideSettings::default(),
             roll_up: RollUpSettings::default(),
             show_desktop: ShowDesktopSetting::KeepVisible,
@@ -597,6 +727,8 @@ impl Default for Settings {
             keep_icons_hidden: false,
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
+            desktop_menu_new_fence: true,
+            keep_in_desktop_peek: false,
             per_desktop_fences: false,
             feature_tips: true,
             undo_notices: true,
@@ -650,8 +782,7 @@ pub enum MenuColor {
     Dark,
 }
 
-/// 菜单样式. The item menu is Windows' classic menu in both: most of its entries are Windows'
-/// and other programs'. So are all menus on Windows 10 and under a high-contrast theme.
+/// 菜单样式. On Windows 10 and under a high-contrast theme all menus are compact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -659,8 +790,44 @@ pub enum MenuStyle {
     /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
     #[default]
     Compact,
-    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
+    /// Rows 32 DIPs tall with a rounded highlight, and buttons side by side for 剪切, 复制,
+    /// 重命名, 共享 and 删除 in the menu of an icon, as Windows 11 draws its own menus.
     Windows11,
+}
+
+/// 栅栏圆角. A size wins over the theme: a theme file's `cornerRadius` counts only with
+/// `followTheme`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum FenceCorners {
+    /// 跟随主题: the radius of the style or of the theme file (Fluent 8, Liquid Glass 16).
+    FollowTheme,
+    /// No rounding, as 0.
+    Square,
+    /// The radius in DIPs, stored as the bare number: 0 to 28, 8 by default.
+    #[serde(untagged)]
+    Px(#[cfg_attr(feature = "schema", schemars(range(max = 28)))] u8),
+}
+
+impl Default for FenceCorners {
+    fn default() -> Self {
+        Self::Px(8)
+    }
+}
+
+impl FenceCorners {
+    /// The largest radius of the list on the settings page.
+    pub const MAX_PX: u8 = 28;
+
+    /// The radius that wins over the theme's, in DIPs; None: the theme's own.
+    pub fn radius(self) -> Option<f32> {
+        match self {
+            Self::FollowTheme => None,
+            Self::Square => Some(0.0),
+            Self::Px(px) => Some(f32::from(px.min(Self::MAX_PX))),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,7 +934,7 @@ pub enum QuickHideScope {
     FencesOnly,
 }
 
-/// 「展开快慢」 beside 「收起的栅栏怎么展开」: the hover delay before a rolled fence expands and,
+/// 「悬停等待时间」 (「展开快慢」 up to 0.5.6) under 「收起的栅栏怎么展开」: the hover delay before a rolled fence expands and,
 /// with 「鼠标悬停时切换标签页」, before the tab under the pointer is switched to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -791,6 +958,50 @@ impl HoverSpeed {
             Self::Slow => 1000,
         }
     }
+}
+
+/// 「展开动画快慢」 (feedback #280): how long a fence takes to open and to roll up on the screen,
+/// however it is opened. Apart from [`HoverSpeed`], the wait before a hover opens it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum RollSpeed {
+    /// Open or rolled up with the next picture, as with Windows' animation effects off.
+    Instant,
+    /// Half the time of `normal`.
+    #[default]
+    Fast,
+    /// Opens in 333 ms, rolls up in 167 ms: the times up to 0.5.6. (`slow`, twice as long, was in
+    /// test builds of 0.5.7 only.)
+    #[serde(alias = "slow")]
+    Normal,
+}
+
+impl RollSpeed {
+    /// What takes `normal` at `Normal` takes this long.
+    pub fn time(self, normal: std::time::Duration) -> std::time::Duration {
+        match self {
+            Self::Instant => std::time::Duration::ZERO,
+            Self::Fast => normal / 2,
+            Self::Normal => normal,
+        }
+    }
+}
+
+/// A speed this version does not know loads as the default (as `idle_opacity_in_range`: one word
+/// must not make the whole file unreadable). The command line refuses it before it gets here.
+fn known_roll_speed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RollSpeed, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(RollSpeed::deserialize(value).unwrap_or_default())
+}
+
+/// (Out of range the nearest value, as `idle_opacity_in_range`.)
+fn dock_wait_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(f64::deserialize(d)?.clamp(0.0, 2000.0) as u32)
+}
+
+fn dock_slide_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(f64::deserialize(d)?.clamp(50.0, 1000.0) as u32)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -818,6 +1029,16 @@ pub struct RollUpSettings {
     /// time (feedback #98).
     #[serde(default)]
     pub hover_speed: HoverSpeed,
+    /// How long the animation of a fence that opens or rolls up takes (feedback #280).
+    #[serde(default, deserialize_with = "known_roll_speed")]
+    pub roll_speed: RollSpeed,
+    /// How long the pointer rests on the strip of a fence docked at the side of the screen
+    /// before the fence slides out (ms, 0 to 2000).
+    #[serde(deserialize_with = "dock_wait_in_range")]
+    pub dock_wait_ms: u32,
+    /// How long it slides out (ms, 50 to 1000); back it takes half of that, but at least 83 ms.
+    #[serde(deserialize_with = "dock_slide_in_range")]
+    pub dock_slide_ms: u32,
     /// Draw the title (and tabs) only while the mouse is over the fence; a fence's
     /// `appearance.titleOnHover` overrides it.
     #[serde(default)]
@@ -853,6 +1074,9 @@ impl Default for RollUpSettings {
             close_grace_ms: 400,
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
+            roll_speed: RollSpeed::Fast,
+            dock_wait_ms: 100,
+            dock_slide_ms: 100,
             title_on_hover: false,
             hide_inactive_scrollbar: false,
             push_neighbors: true,
@@ -872,11 +1096,22 @@ pub struct SnappingSettings {
     pub enabled: bool,
     /// Gap, in DIPs, fences keep to each other and the screen edges while snapping.
     pub gap_px: i32,
+    /// 「0.5 px」 in 栅栏间距 (GitHub #269, #310): the gap is one screen pixel on every screen,
+    /// whatever its scale; `gapPx` then holds 1. A key of its own because a fraction in
+    /// `gapPx` makes versions up to 0.5.6 refuse the whole file.
+    #[serde(default)]
+    pub one_pixel_gap: bool,
     /// Resizing keeps whole icon columns and rows.
     pub size_to_cells: bool,
-    /// While snapping, guide lines along the edges a dragged or resized fence lines up with
-    /// and the screen centre lines it snapped to.
+    /// Guide lines along the edges a dragged or resized fence is level with and the screen
+    /// centre lines its centre is on: where snapping pulled it, and where the hand alone put
+    /// it (snapping off, or Alt held).
     pub guide_lines: bool,
+    /// 允许栅栏重叠: a fence let go on another one stays there, a fence that stands open neither
+    /// pushes nor stops another, and the fence pressed last is on top (`Layout::z_order`).
+    /// Off: a dropped fence moves to the nearest free place and a start pulls overlaps apart.
+    #[serde(default)]
+    pub allow_overlap: bool,
 }
 
 impl Default for SnappingSettings {
@@ -884,8 +1119,10 @@ impl Default for SnappingSettings {
         Self {
             enabled: true,
             gap_px: 8,
+            one_pixel_gap: false,
             size_to_cells: false,
             guide_lines: true,
+            allow_overlap: false,
         }
     }
 }
@@ -995,12 +1232,16 @@ pub enum ItemSourceSpec {
     },
 }
 
-/// Horizontal edge (or centre) an [`Anchor`] holds onto.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The side edge a rolled-up fence keeps when it is only as wide as its title
+/// (`rollUp.compactRolled`): the right one at the right of the screen. A fence in the middle
+/// keeps its left edge like one at the left, so the names of a column there stay in one line.
+/// Also the side edge of the screen a fence is docked at (`Fence::dock`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub enum HorizontalAnchor {
     #[default]
     Left,
-    Center,
     Right,
 }
 
@@ -1022,9 +1263,23 @@ pub enum Anchor {
 impl Anchor {
     pub const fn horizontal(self) -> HorizontalAnchor {
         match self {
-            Self::LeftTop | Self::LeftBottom | Self::LeftVCenter => HorizontalAnchor::Left,
             Self::RightTop | Self::RightBottom | Self::RightVCenter => HorizontalAnchor::Right,
-            Self::HCenterTop | Self::HCenterBottom | Self::Center => HorizontalAnchor::Center,
+            _ => HorizontalAnchor::Left,
+        }
+    }
+
+    /// The same edge up and down, held at `side` across.
+    pub fn held_at(self, side: HorizontalAnchor) -> Self {
+        if self.horizontal() == side {
+            return self;
+        }
+        match self {
+            Self::RightTop => Self::LeftTop,
+            Self::RightBottom => Self::LeftBottom,
+            Self::RightVCenter => Self::LeftVCenter,
+            Self::LeftTop | Self::HCenterTop => Self::RightTop,
+            Self::LeftBottom | Self::HCenterBottom => Self::RightBottom,
+            Self::LeftVCenter | Self::Center => Self::RightVCenter,
         }
     }
 }
@@ -1055,6 +1310,15 @@ pub enum SortMode {
     Size,
     /// Most-opened first (launch count kept per item).
     OpenCount,
+}
+
+impl SortMode {
+    /// Whether this order runs from the largest down (降序). 修改日期, 大小 and 打开次数 start
+    /// with the newest, the largest and the most opened, as in File Explorer, the others with
+    /// the smallest; `reverse` (`ViewSettings::reverse`) turns each round.
+    pub fn descending(self, reverse: bool) -> bool {
+        matches!(self, Self::Date | Self::Size | Self::OpenCount) != reverse
+    }
 }
 
 /// How a fence lays out its items (Fences 6 "view style").
@@ -1107,6 +1371,10 @@ pub struct FenceView {
     /// when reversed. Manual order and Group by date turn it off.
     #[serde(default)]
     pub folders_first: bool,
+    /// 图标融入背景 (`icons.chameleon`) takes in this fence's icons (GitHub #222); false: they
+    /// keep their colours while it is on.
+    #[serde(default = "default_true")]
+    pub blend_icons: bool,
     /// 图标对齐 (#154): where a row of icons that does not fill the width sits (icons view only).
     /// The file keeps it in two keys (see `icon_align_keys`).
     #[serde(flatten, with = "icon_align_keys")]
@@ -1185,6 +1453,7 @@ impl Default for FenceView {
             columns_visible: None,
             group_by_date: false,
             folders_first: false,
+            blend_icons: true,
             icon_align: IconAlign::Left,
         }
     }
@@ -1257,6 +1526,19 @@ pub enum TitleSize {
     Normal,
     Large,
     ExtraLarge,
+}
+
+impl TitleSize {
+    /// 图标名称字号: the item names' size over the one they have at `normal`, the default: 10,
+    /// 12, 14 and 16 DIPs where that is Windows' 12.
+    pub fn label_scale(self) -> f32 {
+        match self {
+            Self::Small => 10.0 / 12.0,
+            Self::Normal => 1.0,
+            Self::Large => 14.0 / 12.0,
+            Self::ExtraLarge => 16.0 / 12.0,
+        }
+    }
 }
 
 /// Distance between icons in the grid (Fences "icon spacing").
@@ -1456,16 +1738,25 @@ pub struct Fence {
     pub hide_when_empty: bool,
     /// Expand upward (向上展开): the bottom edge stays put while the fence rolls up, expands or
     /// changes height, so a fence resting on the taskbar grows away from it. `geometry` is still
-    /// the expanded rect; rolled up, the title row sits at its bottom.
+    /// the expanded rect; the title row sits at its bottom, rolled up and open.
     #[serde(default)]
     pub expand_upward: bool,
     /// While docked at the top, raise this window above normal windows on pointer hover.
     #[serde(default)]
     pub raise_on_hover: bool,
     /// With `expand_upward`: the bottom edge is the one that stays put (it last opened upward);
-    /// rolled up, its title row sits at the bottom of `geometry` instead of at the top.
+    /// its title row sits at the bottom of `geometry` instead of at the top, rolled up and open.
     #[serde(default)]
     pub bottom_anchored: bool,
+    /// Docked at the left or right edge of its monitor's work area (停靠到屏幕两侧):
+    /// `geometry`, the open fence, lies flush with that edge, and rolled up only a strip shows
+    /// there, beside which the fence opens. A window's property, as `raise_on_hover`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock: Option<HorizontalAnchor>,
+    /// Docked: how far down the work area its strip begins, in DIPs. (The open fence begins
+    /// there too, or higher where it would not fit above the bottom.)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dock_y: f32,
     /// 像桌面一样排列 (the inbox, and the fence made for another monitor's loose icons, which
     /// follows the inbox's switch): no plate, title row, rim or shadow; the icons stand down
     /// columns from the top-left of the monitor's work area, around the other fences, like the
@@ -1502,11 +1793,26 @@ pub struct Fence {
     /// case-folded like Windows paths, in forward order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folder_orders: BTreeMap<String, Vec<String>>,
+    /// 允许栅栏重叠: its window's place among the fences, 1 for the lowest; the fence pressed
+    /// last has the highest. None: no place noted, and it lies above the ones that have one
+    /// (a new fence). Written and read only while `snapping.allowOverlap` is on; without it
+    /// a start stacks the windows in the order of the list, as always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<u32>,
     #[serde(default)]
     pub items: Vec<ItemRef>,
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 impl Fence {
+    /// 向上展开 applies. A docked fence opens sideways: the choice waits until it is not.
+    pub fn opens_upward(&self) -> bool {
+        self.expand_upward && self.dock.is_none()
+    }
+
     pub fn new(title: &str, kind: FenceKind, geometry: NormGeometry) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -1530,12 +1836,15 @@ impl Fence {
             expand_upward: false,
             raise_on_hover: false,
             bottom_anchored: false,
+            dock: None,
+            dock_y: 0.0,
             desktop_layout: false,
             free_placement: false,
             desktop_cells: BTreeMap::new(),
             tool: None,
             smart: None,
             virtual_desktops: Vec::new(),
+            z: None,
             folder_views: Vec::new(),
             folder_orders: BTreeMap::new(),
             items: Vec::new(),
@@ -1817,6 +2126,7 @@ struct TabPlacement {
     expand_upward: bool,
     bottom_anchored: bool,
     raise_on_hover: bool,
+    dock: (Option<HorizontalAnchor>, f32),
 }
 
 impl TabPlacement {
@@ -1833,6 +2143,7 @@ impl TabPlacement {
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
             raise_on_hover: fence.raise_on_hover,
+            dock: (fence.dock, fence.dock_y),
         }
     }
 
@@ -1847,6 +2158,7 @@ impl TabPlacement {
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
         fence.raise_on_hover = self.raise_on_hover;
+        (fence.dock, fence.dock_y) = self.dock;
     }
 }
 
@@ -1885,6 +2197,8 @@ impl Layout {
                 fence.tab_host = None;
                 fence.active_tab = None;
                 fence.tab_order.clear();
+                // It goes where it is let go; docked stays the window it left.
+                fence.dock = None;
             } else if remaining.contains(&fence.id) {
                 if fence.id == remaining_host {
                     fence.tab_host = None;
@@ -1898,6 +2212,7 @@ impl Layout {
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
                         fence.raise_on_hover = group.raise_on_hover;
+                        (fence.dock, fence.dock_y) = group.dock;
                     }
                 } else {
                     fence.tab_host = Some(remaining_host);
@@ -2548,13 +2863,24 @@ impl Config {
     /// geometry and roll state `to` saved for it; one `to` has no spot for keeps the one it had
     /// in `from`.
     pub fn carry_fences(&mut self, from: usize, to: usize, now: &[WorkArea]) -> Carried {
-        type Spot = (NormGeometry, bool, f32, BTreeMap<ItemId, [u16; 2]>);
+        type Cells = BTreeMap<ItemId, [u16; 2]>;
+        type Spot = ((NormGeometry, Option<f32>), bool, f32, bool, Cells);
         let spots: HashMap<FenceId, Spot> = self.layouts[to]
             .fences
             .iter()
             .map(|f| {
                 let cells = f.desktop_cells.clone();
-                (f.id, (f.geometry.clone(), f.rolled_up, f.expanded_h, cells))
+                let anchored = f.bottom_anchored;
+                (
+                    f.id,
+                    (
+                        (f.geometry.clone(), f.dock.map(|_| f.dock_y)),
+                        f.rolled_up,
+                        f.expanded_h,
+                        anchored,
+                        cells,
+                    ),
+                )
             })
             .collect();
         let unchanged: Vec<String> = (self.layouts[from].fingerprint.iter())
@@ -2569,17 +2895,26 @@ impl Config {
         for f in &mut fences {
             let stays = unchanged.contains(&f.geometry.monitor);
             match spots.get(&f.id) {
-                Some((geometry, rolled_up, expanded_h, _))
+                Some(((geometry, _), rolled_up, expanded_h, _, _))
                     if stays && geometry.monitor == f.geometry.monitor =>
                 {
                     carried.rearranged |= (geometry, rolled_up, expanded_h)
                         != (&f.geometry, &f.rolled_up, &f.expanded_h);
                     carried.stayed.push(f.id);
                 }
-                Some((geometry, rolled_up, expanded_h, cells)) => {
+                Some(((geometry, dock_y), rolled_up, expanded_h, anchored, cells)) => {
                     f.geometry = geometry.clone();
-                    f.rolled_up = *rolled_up;
+                    // Where its strip was on these monitors, if it was docked there.
+                    f.dock_y = dock_y.unwrap_or(f.dock_y);
+                    // Docked, or no longer docked, since: a docked fence would stand open here
+                    // because it was open as an ordinary one.
+                    if f.dock.is_some() == dock_y.is_some() {
+                        f.rolled_up = *rolled_up;
+                    }
                     f.expanded_h = *expanded_h;
+                    // The edge the rect hangs from belongs to the rect: a rolled 向上展开
+                    // fence stands at the bottom of the one it saved here, or at its top.
+                    f.bottom_anchored = *anchored;
                     // 自由摆放: the icon cells these monitors saved; a setup that saved none
                     // starts from the other one's (fitted into this work area when shown).
                     if !cells.is_empty() {
@@ -2998,6 +3333,24 @@ mod tests {
         assert_eq!(saved["raiseOnHover"], true);
         let restored: Fence = serde_json::from_value(saved).unwrap();
         assert!(restored.raise_on_hover);
+    }
+
+    /// A fence that is not docked writes no `dock` field, so files of users who never dock one
+    /// stay as they were.
+    #[test]
+    fn dock_side_round_trips() {
+        let mut fence = Fence::new("Drawer", FenceKind::Virtual, note_geo());
+        let plain = serde_json::to_value(&fence).unwrap();
+        assert!(plain.get("dock").is_none());
+        fence.dock = Some(HorizontalAnchor::Right);
+        let saved = serde_json::to_value(&fence).unwrap();
+        assert_eq!(saved["dock"], "right");
+        assert!(saved.get("dockY").is_none());
+        fence.dock_y = 120.5;
+        let saved = serde_json::to_value(&fence).unwrap();
+        assert_eq!(saved["dockY"], 120.5);
+        let restored: Fence = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.dock, Some(HorizontalAnchor::Right));
     }
 
     /// A fence without a tool writes no `tool` field, so files and snapshots of users who never
@@ -3595,6 +3948,8 @@ mod tests {
         let mut json = serde_json::to_value(Settings::default()).unwrap();
         let obj = json.as_object_mut().unwrap();
         assert!(obj.remove("offerNewFence").is_some());
+        assert!(obj.remove("desktopMenuNewFence").is_some());
+        assert!(obj.remove("keepInDesktopPeek").is_some());
         assert!(obj.remove("featureTips").is_some());
         assert!(obj.remove("undoNotices").is_some());
         assert!(obj.remove("hideInboxWhenIconsShown").is_some());
@@ -3603,10 +3958,32 @@ mod tests {
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert!(legacy.show_tray_icon);
         assert!(legacy.offer_new_fence);
+        assert!(legacy.desktop_menu_new_fence);
+        assert!(!legacy.keep_in_desktop_peek);
         assert!(legacy.feature_tips);
         assert!(legacy.undo_notices);
         assert!(!legacy.hide_inbox_when_icons_shown);
         assert!(!legacy.keep_icons_hidden);
+    }
+
+    /// 允许栅栏重叠: a configuration written before the switch existed has neither the switch
+    /// nor a fence's place in the stack, and loads with the switch off and no place. A fence
+    /// without a place writes none, so with the switch off the file is as before.
+    #[test]
+    fn a_file_from_before_allow_overlap_loads_with_the_switch_off_and_no_places() {
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        let snapping = settings["snapping"].as_object_mut().unwrap();
+        assert_eq!(snapping.remove("allowOverlap").unwrap(), false);
+        let old: Settings = serde_json::from_value(settings).unwrap();
+        assert!(!old.snapping.allow_overlap);
+        let fence = serde_json::to_value(Fence::new("Work", FenceKind::Virtual, geo())).unwrap();
+        assert!(fence.get("z").is_none(), "{fence}");
+        let read: Fence = serde_json::from_value(fence).unwrap();
+        assert_eq!(read.z, None);
+        let mut placed = read;
+        placed.z = Some(3);
+        let back: Fence = serde_json::from_value(serde_json::to_value(&placed).unwrap()).unwrap();
+        assert_eq!(back.z, Some(3));
     }
 
     #[test]
@@ -3619,8 +3996,14 @@ mod tests {
         json.as_object_mut().unwrap().remove("customTheme");
         json.as_object_mut().unwrap().remove("menuColor");
         json.as_object_mut().unwrap().remove("menuStyle");
+        json.as_object_mut().unwrap().remove("fenceCorners");
+        json.as_object_mut().unwrap().remove("labelSize");
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
+        assert_eq!(legacy.fence_corners, FenceCorners::Px(8));
+        // The names keep their size to the last bit: nothing is laid out again.
+        assert_eq!(legacy.label_size, TitleSize::Normal);
+        assert_eq!(12.3_f32 * legacy.label_size.label_scale(), 12.3);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
         assert_eq!(legacy.menu_style, MenuStyle::Compact);
         assert_eq!(legacy.custom_theme, None);
@@ -3639,15 +4022,49 @@ mod tests {
                 label_color: LabelColor::White,
                 menu_color: MenuColor::Light,
                 menu_style: MenuStyle::Windows11,
+                fence_corners: FenceCorners::Square,
+                label_size: TitleSize::ExtraLarge,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
+            assert_eq!(json["fenceCorners"], "square");
+            assert_eq!(json["labelSize"], "extraLarge");
             assert_eq!(json["menuColor"], "light");
             assert_eq!(json["menuStyle"], "windows11");
             assert_eq!(json["labelColor"], "white");
             assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
         }
+    }
+
+    /// 栅栏圆角: 8 for everybody who did not choose, a size as the bare number, and the two words.
+    #[test]
+    fn fence_corners_are_8_unless_a_size_or_the_theme_is_chosen() {
+        assert_eq!(Settings::default().fence_corners.radius(), Some(8.0));
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["fenceCorners"], 8);
+        for (stored, corners, radius) in [
+            (serde_json::json!("square"), FenceCorners::Square, Some(0.0)),
+            (serde_json::json!(0), FenceCorners::Px(0), Some(0.0)),
+            (serde_json::json!(12), FenceCorners::Px(12), Some(12.0)),
+            (serde_json::json!(200), FenceCorners::Px(200), Some(28.0)),
+            (
+                serde_json::json!("followTheme"),
+                FenceCorners::FollowTheme,
+                None,
+            ),
+        ] {
+            json["fenceCorners"] = stored.clone();
+            let read: Settings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(
+                (read.fence_corners, read.fence_corners.radius()),
+                (corners, radius)
+            );
+            assert_eq!(serde_json::to_value(&read).unwrap()["fenceCorners"], stored);
+        }
+        // A word that is none of the two is an error, as for every setting with a list.
+        json["fenceCorners"] = "round".into();
+        assert!(serde_json::from_value::<Settings>(json).is_err());
     }
 
     /// 图标对齐 右对齐 (GitHub #222) is written as `iconAlignRight` beside an `iconAlign` that
@@ -3683,6 +4100,59 @@ mod tests {
         v.as_object_mut().unwrap().remove("iconAlign");
         let old: FenceView = serde_json::from_value(v).unwrap();
         assert_eq!(old.icon_align, IconAlign::Left);
+    }
+
+    /// 展开动画快慢 (feedback #280): settings from before it are fast, like new ones; `slow` of the
+    /// test builds is read as `normal`, and a word no version knows does not make the file
+    /// unreadable.
+    #[test]
+    fn roll_speed_is_fast_unless_chosen() {
+        use std::time::Duration;
+        let read = |value: Option<serde_json::Value>| {
+            let mut json = serde_json::to_value(Settings::default()).unwrap();
+            let roll_up = json["rollUp"].as_object_mut().unwrap();
+            assert_eq!(roll_up.remove("rollSpeed").unwrap(), "fast");
+            if let Some(value) = value {
+                roll_up.insert("rollSpeed".into(), value);
+            }
+            let settings: Settings = serde_json::from_value(json).unwrap();
+            settings.roll_up.roll_speed
+        };
+        assert_eq!(read(None), RollSpeed::Fast);
+        for (word, speed) in [
+            ("instant", RollSpeed::Instant),
+            ("fast", RollSpeed::Fast),
+            ("normal", RollSpeed::Normal),
+            ("slow", RollSpeed::Normal),
+            ("later", RollSpeed::Fast),
+        ] {
+            assert_eq!(read(Some(word.into())), speed, "{word}");
+        }
+        assert_eq!(read(Some(serde_json::Value::Null)), RollSpeed::Fast);
+        assert_eq!(serde_json::to_value(RollSpeed::Normal).unwrap(), "normal");
+        let open = Duration::from_millis(334);
+        assert_eq!(RollSpeed::Normal.time(open), open);
+        assert_eq!(RollSpeed::Fast.time(open), open / 2);
+        assert!(RollSpeed::Instant.time(open).is_zero());
+    }
+
+    /// The two times of docked fences: missing in a file from before them, and edited by hand.
+    #[test]
+    fn dock_times_missing_or_out_of_range() {
+        let read = |wait: Option<f64>, slide: Option<f64>| {
+            let mut json = serde_json::to_value(Settings::default()).unwrap();
+            let roll_up = json["rollUp"].as_object_mut().unwrap();
+            for (key, value) in [("dockWaitMs", wait), ("dockSlideMs", slide)] {
+                roll_up.remove(key);
+                roll_up.extend(value.map(|v| (key.to_string(), v.into())));
+            }
+            let s: Settings = serde_json::from_value(json).unwrap();
+            (s.roll_up.dock_wait_ms, s.roll_up.dock_slide_ms)
+        };
+        assert_eq!(read(None, None), (100, 100));
+        assert_eq!(read(Some(0.0), Some(150.0)), (0, 150));
+        assert_eq!(read(Some(-5.0), Some(0.0)), (0, 50));
+        assert_eq!(read(Some(1e9), Some(1e9)), (2000, 1000));
     }
 
     /// Settings from before `rollUp.hideCountAndChevron` keep the count and chevron; the switch
@@ -3795,6 +4265,12 @@ mod tests {
         assert_eq!(view(50, 4), (52, 3));
         assert_eq!(view(16, 255), (24, 3));
         assert_eq!(view(256, 1), (128, 1));
+        // The sizes of the Windows desktop a first start takes: 小 / 中 / 大图标 as they are, a
+        // Ctrl+wheel size to the nearest step, the largest ones to the largest a fence takes.
+        let windows = [(32, 32), (48, 48), (96, 96), (57, 56), (16, 24), (256, 128)];
+        for (size, takes) in windows {
+            assert_eq!(icon_size_nearest(size), takes);
+        }
         let mut json = serde_json::to_value(Settings::default()).unwrap();
         json["iconSize"] = 70.into();
         assert_eq!(
@@ -3824,6 +4300,71 @@ mod tests {
             work_h: 1040.0,
             anchor: Anchor::LeftTop,
         }
+    }
+
+    /// 新栅栏也用这些设置: a new fence starts with the 外观 and 布局 of the fence they were taken
+    /// from and nothing else of it; the file keeps them, 恢复默认 takes them back with the icon
+    /// size, and an icon size chosen meanwhile stays.
+    #[test]
+    fn new_fences_take_the_look_and_layout_of_one_fence() {
+        let mut window = Fence::new("工作", FenceKind::Virtual, geo());
+        window.appearance = Some(AppearanceOverride {
+            opacity: Some(0.55),
+            tint_rgb: Some([1, 2, 3]),
+            title_rgb: Some([9, 9, 9]),
+            tab_rgb: Some([4, 5, 6]),
+            ..Default::default()
+        });
+        let mut tab = Fence::new("学习", FenceKind::Virtual, geo());
+        tab.view.icon_size = 64;
+        tab.view.spacing = 16;
+        tab.view.sort = SortMode::Name;
+        tab.view.auto_height = true;
+        tab.view.column_widths = Some([90.0, 90.0, 90.0]);
+        tab.appearance = Some(AppearanceOverride {
+            title_size: Some(TitleSize::Large),
+            opacity: Some(1.6),
+            ..Default::default()
+        });
+
+        let mut settings = Settings::default();
+        assert!(!settings.is_like_new_fences(&tab, &window));
+        settings.take_new_fences(&tab, &window);
+        assert!(settings.is_like_new_fences(&tab, &window));
+        assert!(!settings.is_like_new_fences(&window, &window));
+        let kept = settings.new_fences.clone().unwrap();
+        // The window's plate, the tab's own title; nothing that is not in the two groups.
+        assert_eq!(kept.from, "学习");
+        assert_eq!(
+            (kept.appearance.opacity, kept.appearance.tint_rgb),
+            (Some(0.55), Some([1, 2, 3]))
+        );
+        assert_eq!(
+            (kept.appearance.title_rgb, kept.appearance.title_size),
+            (None, Some(TitleSize::Large))
+        );
+        assert_eq!(kept.appearance.tab_rgb, None);
+        let view = settings.new_fence_view();
+        assert_eq!(
+            (view.icon_size, view.spacing, view.sort),
+            (64, 16, SortMode::Name)
+        );
+        assert!(!view.auto_height && view.column_widths.is_none());
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+
+        // Another fence's in place of them: 恢复默认 still knows the size before the first.
+        window.view.icon_size = 96;
+        settings.take_new_fences(&window, &window);
+        assert_eq!(settings.new_fence_view().icon_size, 96);
+        let mut back = settings.clone();
+        back.drop_new_fences();
+        assert_eq!(back, Settings::default());
+        // 默认图标大小 moved since: new fences take it, and it stays.
+        settings.icon_size = 32;
+        assert_eq!(settings.new_fence_view().icon_size, 32);
+        settings.drop_new_fences();
+        assert_eq!((settings.icon_size, settings.new_fences), (32, None));
     }
 
     #[test]
@@ -4069,6 +4610,7 @@ mod tests {
                         // Which end of the rect the rolled title row sits at goes with it.
                         fences[0].expand_upward = rolled;
                         fences[0].raise_on_hover = rolled;
+                        fences[0].dock = rolled.then_some(HorizontalAnchor::Right);
                         fences[0].bottom_anchored = rolled;
                         let before = fences.clone();
                         let mut layout = Layout {
@@ -4101,6 +4643,9 @@ mod tests {
                         assert_eq!(group.view.auto_height, before[0].view.auto_height);
                         assert_eq!(group.expand_upward, before[0].expand_upward);
                         assert_eq!(group.raise_on_hover, before[0].raise_on_hover);
+                        assert_eq!(group.dock, before[0].dock);
+                        let torn = layout.fences.iter().find(|f| f.id == tab).unwrap();
+                        assert_eq!(torn.dock, None);
                         assert_eq!(group.bottom_anchored, before[0].bottom_anchored);
                         for old in &before {
                             let current = layout.fences.iter().find(|f| f.id == old.id).unwrap();
@@ -4371,6 +4916,33 @@ mod tests {
         assert_eq!(l[1].geometry, new.geometry);
     }
 
+    /// Docked at a side edge on one set, where it is rolled up to its strip, a fence is rolled up
+    /// on the other set too, where it was open last; no longer docked, it is open there again.
+    /// The spot is the one saved there, and what was rolled up or opened later counts.
+    #[test]
+    fn a_fence_docked_on_one_set_is_rolled_up_on_the_other() {
+        let mut c = Config::default();
+        let mut f = Fence::new("A", FenceKind::Virtual, geo());
+        c.layouts.push(saved(&[("GSM7787#A", D1), ("BOE1#L", D2)]));
+        c.layouts.push(saved(&[("BOE1#L", D1)]));
+        c.layouts[0].fences = vec![f.clone()];
+        f.geometry.x = 40.0;
+        c.layouts[1].fences = vec![f];
+        let mut go = |from: usize, dock: Option<HorizontalAnchor>, rolled: bool| {
+            let f = &mut c.layouts[from].fences[0];
+            (f.dock, f.dock_y, f.rolled_up) = (dock, 7.0, rolled);
+            c.carry_fences(from, 1 - from, &[]);
+            let f = &c.layouts[1 - from].fences[0];
+            (f.geometry.x, f.dock, f.rolled_up)
+        };
+        let (left, x) = (Some(HorizontalAnchor::Left), geo().x);
+        assert_eq!(go(0, left, true), (40.0, left, true));
+        assert_eq!(go(1, None, false), (x, None, false));
+        assert_eq!(go(0, None, true), (40.0, None, false));
+        assert_eq!(go(1, left, true), (x, left, true));
+        assert_eq!(go(0, left, false), (40.0, left, true));
+    }
+
     /// Feedback #319: a notebook with an external monitor. What was arranged on the notebook's
     /// screen while the monitor was connected stays when it goes; the monitor's own fences take
     /// the spots the notebook alone saved, and go home when it is back.
@@ -4425,6 +4997,37 @@ mod tests {
         };
         assert!(c.carry_fences(1, 0, &[scaled]).stayed.is_empty());
         assert_eq!(spot(&c, 0, moved.id), ("BOE1#L".into(), 500.0, true));
+    }
+
+    /// The edge a 向上展开 fence keeps belongs to its spot: rolled up at the bottom of the rect
+    /// one set of monitors saved, open and hanging from its top edge in the other's. With the
+    /// edge left behind, the rolled title row came back at the other end of the saved rect.
+    #[test]
+    fn a_carried_fence_takes_the_edge_its_spot_was_saved_with() {
+        let at = |f: &Fence, monitor: &str, rolled: bool, anchored: bool| {
+            let mut f = f.clone();
+            (f.geometry.monitor, f.rolled_up, f.bottom_anchored) =
+                (monitor.into(), rolled, anchored);
+            f.expand_upward = true;
+            f
+        };
+        let shelf = Fence::new("Shelf", FenceKind::Virtual, geo());
+        let (notebook, external) = (monitor("BOE1#L", D1), monitor("GSM7787#A", D2));
+        let mut c = Config::default();
+        c.layouts.push(saved(&[("BOE1#L", D1)]));
+        c.layouts.push(saved(&[("BOE1#L", D1), ("GSM7787#A", D2)]));
+        c.layouts[0].fences = vec![at(&shelf, "BOE1#L", false, false)];
+        c.layouts[1].fences = vec![at(&shelf, "GSM7787#A", true, true)];
+        let spot = |c: &Config, l: usize| {
+            let f = &c.layouts[l].fences[0];
+            (f.geometry.monitor.clone(), f.rolled_up, f.bottom_anchored)
+        };
+        // The monitor comes: the fence goes to its taskbar, rolled up at the rect's bottom.
+        c.carry_fences(0, 1, &[notebook.clone(), external]);
+        assert_eq!(spot(&c, 1), ("GSM7787#A".into(), true, true));
+        // It goes: open on the notebook, hanging from its top edge.
+        c.carry_fences(1, 0, std::slice::from_ref(&notebook));
+        assert_eq!(spot(&c, 0), ("BOE1#L".into(), false, false));
     }
 
     /// Fence review S7: 100 %, then a 150 % sign-in (squeezed spots), then a second monitor at

@@ -3,7 +3,11 @@
 # Dot-source it in a steps file: `. C:\pf\kit\deskicons.ps1`.
 #   [DeskIcons]::List()               one line per icon: parsing name | x | y (listview px)
 #   [DeskIcons]::Place(name, x, y)    moves the icon whose parsing name or file name is `name`
+#   [DeskIcons]::Select(name, flags)  SVSI_ flags for one icon (1 selected, 4 deselect the others, 16 focused);
+#                                     Select('', 4) takes the selection from every icon
+#   [DeskIcons]::Selected()           the selected icons' names, "|" between them
 #   [DeskIcons]::Spacing()            Windows' icon grid spacing "cx,cy" (px)
+#   [DeskIcons]::SetIconSize(px)      大图标 96, 中等图标 48, 小图标 32
 #   [DeskIcons]::Flags() / SetFlags   the view's FWF_ flags (1 自动排列图标, 4 将图标与网格对齐)
 #   [DeskIcons]::Origin()             the listview's client origin on the screen "x,y"
 #   [DeskIcons]::ListSpacing()        the list view's own spacing (LVM_GETITEMSPACING) "cx,cy"
@@ -160,6 +164,37 @@ public static class DeskIcons {
     return "not found";
   }
 
+  // The icon whose parsing name ends with `name` gets the SVSI_ flags given (1 selected, 4 the
+  // others lose the selection, 16 focused); with an empty name the flags go to no item (4: every
+  // icon loses the selection).
+  public static string Select(string name, uint flags) {
+    IntPtr dv; var v = View(out dv);
+    if (name == "") return "hr=0x" + v.SelectItem(-1, flags).ToString("X");
+    int n; v.ItemCount(2, out n);
+    for (int i = 0; i < n; i++) {
+      IntPtr pidl;
+      if (v.Item(i, out pidl) != 0) continue;
+      string pn = Name(pidl, 0x80028000);
+      CoTaskMemFree(pidl);
+      if (pn.EndsWith("\\" + name, StringComparison.OrdinalIgnoreCase) || string.Equals(pn, name, StringComparison.OrdinalIgnoreCase)) return "hr=0x" + v.SelectItem(i, flags).ToString("X");
+    }
+    return "not found";
+  }
+  // The file names of the selected icons, "|" between them ("" when none is selected).
+  public static string Selected() {
+    IntPtr dv; var v = View(out dv);
+    var o = new List<string>();
+    // GetSelectedItem looks after the index given, as LVM_GETNEXTITEM does.
+    int i = -1;
+    while (v.GetSelectedItem(i, out i) == 0 && i >= 0) {
+      IntPtr pidl;
+      if (v.Item(i, out pidl) != 0) break;
+      o.Add(Name(pidl, 0));
+      CoTaskMemFree(pidl);
+    }
+    return string.Join("|", o.ToArray());
+  }
+
   public static string Spacing() {
     IntPtr dv; var v = View(out dv);
     var pt = new PT(); v.GetSpacing(ref pt);
@@ -167,6 +202,8 @@ public static class DeskIcons {
     return pt.X + "," + pt.Y + " icon " + size + " mode " + mode + " autoArrange " + (v.GetAutoArrange() == 0);
   }
 
+  // The size Windows draws the icons in (小图标 32, 中等图标 48, 大图标 96).
+  public static int SetIconSize(int size) { IntPtr dv; var v = View(out dv); return v.SetViewModeAndIconSize(1, size); }
   public static uint Flags() { IntPtr dv; var v = View(out dv); uint f; v.GetCurrentFolderFlags(out f); return f; }
   public static int SetFlags(uint mask, uint flags) { IntPtr dv; var v = View(out dv); return v.SetCurrentFolderFlags(mask, flags); }
 

@@ -3611,7 +3611,8 @@ impl ICoreWebView2EnvironmentOptions8_Vtbl {
 }
 impl windows_core::RuntimeName for ICoreWebView2EnvironmentOptions8 {}
 // Not from the metadata the rest of this file comes from: the two interfaces a custom scheme
-// needs (WebView2.h, SDK 1.0.1587), implemented by the app (`options.rs`), never called by it.
+// needs (WebView2.h, SDK 1.0.1587) and the one for tracking prevention, implemented by the app
+// (`options.rs`), never called by it.
 windows_core::imp::define_interface!(
     ICoreWebView2CustomSchemeRegistration,
     ICoreWebView2CustomSchemeRegistration_Vtbl,
@@ -3732,6 +3733,41 @@ impl ICoreWebView2EnvironmentOptions4_Vtbl {
     }
 }
 impl windows_core::RuntimeName for ICoreWebView2EnvironmentOptions4 {}
+windows_core::imp::define_interface!(
+    ICoreWebView2EnvironmentOptions5,
+    ICoreWebView2EnvironmentOptions5_Vtbl,
+    0x0ae35d64_c47f_4464_814e_259c345d1501
+);
+windows_core::imp::interface_hierarchy!(ICoreWebView2EnvironmentOptions5, windows_core::IUnknown);
+#[repr(C)]
+pub struct ICoreWebView2EnvironmentOptions5_Vtbl {
+    pub base__: windows_core::IUnknown_Vtbl,
+    pub EnableTrackingPrevention: unsafe extern "system" fn(*mut core::ffi::c_void, *mut windows_core::BOOL) -> windows_core::HRESULT,
+    pub SetEnableTrackingPrevention: unsafe extern "system" fn(*mut core::ffi::c_void, windows_core::BOOL) -> windows_core::HRESULT,
+}
+/// Read-only: the setter changes nothing.
+pub trait ICoreWebView2EnvironmentOptions5_Impl: windows_core::IUnknownImpl {
+    fn EnableTrackingPrevention(&self) -> windows_core::Result<windows_core::BOOL>;
+}
+impl ICoreWebView2EnvironmentOptions5_Vtbl {
+    pub const fn new<Identity: ICoreWebView2EnvironmentOptions5_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn EnableTrackingPrevention<Identity: ICoreWebView2EnvironmentOptions5_Impl, const OFFSET: isize>(this: *mut core::ffi::c_void, value: *mut windows_core::BOOL) -> windows_core::HRESULT {
+            unsafe { com_out(value, com_this::<Identity, OFFSET>(this).EnableTrackingPrevention()) }
+        }
+        unsafe extern "system" fn SetEnableTrackingPrevention(_: *mut core::ffi::c_void, _: windows_core::BOOL) -> windows_core::HRESULT {
+            windows_core::HRESULT(0)
+        }
+        Self {
+            base__: windows_core::IUnknown_Vtbl::new::<Identity, OFFSET>(),
+            EnableTrackingPrevention: EnableTrackingPrevention::<Identity, OFFSET>,
+            SetEnableTrackingPrevention,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ICoreWebView2EnvironmentOptions5 as windows_core::Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for ICoreWebView2EnvironmentOptions5 {}
 windows_core::imp::define_interface!(
     ICoreWebView2ExecuteScriptCompletedHandler,
     ICoreWebView2ExecuteScriptCompletedHandler_Vtbl,
@@ -5872,6 +5908,16 @@ impl ICoreWebView2WebResourceRequestedEventArgs {
             )
         }
     }
+    pub(crate) unsafe fn GetDeferral(&self) -> windows_core::Result<ICoreWebView2Deferral> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetDeferral)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
 }
 #[repr(C)]
 pub struct ICoreWebView2WebResourceRequestedEventArgs_Vtbl {
@@ -5885,7 +5931,10 @@ pub struct ICoreWebView2WebResourceRequestedEventArgs_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    GetDeferral: usize,
+    pub GetDeferral: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     ResourceContext: usize,
 }
 windows_core::imp::define_interface!(

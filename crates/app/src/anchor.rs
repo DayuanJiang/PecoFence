@@ -25,6 +25,9 @@ const WM_ICON_HOVERED: u32 = msg::WM_APP + 2;
 /// How long a press waits for that answer at most: the thread that asks gives up after 200 ms
 /// and says so.
 const PRESS_ANSWER_LIMIT: Duration = Duration::from_millis(500);
+/// How long a window of another program inside the desktop that did not answer is left
+/// unasked (`note_foreign_desktop_window`): each question waits a tenth of a second.
+const FOREIGN_ASK_AGAIN: Duration = Duration::from_secs(10);
 /// To the sentinel window: Explorer's answer how many of Windows' desktop icons are selected
 /// (`shell_icons::ask_desktop_selected_count`; wParam the question's number, lParam the count
 /// or -1).
@@ -53,22 +56,38 @@ const TIMER_SWITCH_FOLLOW_END: usize = 19;
 const SWITCH_FOLLOW_MS: u32 = 10_000;
 /// Explorer reordered windows while the anchor was busy (`on_shell_reorder` after all).
 const TIMER_REORDER_LATER: usize = 16;
+/// A hidden list of Explorer's reported a selection change: when no other has come for this
+/// long, the desktop's hidden icons lose their selection (`sync_reorder_hook`). A drop of many
+/// files selects them one by one.
+const TIMER_HIDDEN_SELECTION: usize = 21;
+const HIDDEN_SELECTION_MS: u32 = 100;
 /// Explorer's z-order changes are checked while the desktop is in front and this long after a
 /// foreground change: show desktop raises the desktop over the fences and lowers it again then.
 const SHELL_REORDER_WATCH_MS: u128 = 1000;
 /// How long `own_window_opened` waits for Explorer to lower the desktop: 1 to 9 ms on the test
 /// boxes (Server 2025). Past it, the z-order event and the 2 s check put the fences back.
 const PARKED_LOWER_WAIT: Duration = Duration::from_millis(250);
+/// How long after a start from a fence a window that asks for the foreground under show desktop
+/// is taken for that program's (`hand_front_over`).
+const STARTED_FRONT_FOR: Duration = Duration::from_secs(60);
 const QUICKHIDE_DELAY_MS: u32 = 300;
 /// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
 /// the keyboard, not PecoFence).
 const TIMER_MARQUEE_WATCH: usize = 20;
+/// While a window that asked for the foreground and did not get it has not shown yet
+/// (`refused_front`): it is looked for this often, for `REFUSED_FRONT_WATCH` at most.
+const TIMER_REFUSED_FRONT: usize = 22;
+const REFUSED_FRONT_LOOK_MS: u32 = 30;
+const REFUSED_FRONT_WATCH: Duration = Duration::from_secs(10);
 const MARQUEE_WATCH_MS: u32 = 16;
 /// The rectangle is reported at most this often while it is drawn: once per frame of a 144 Hz
 /// screen. Every report redraws it and looks for the fences and icons under it.
 const MARQUEE_REPORT_EVERY: Duration = Duration::from_millis(6);
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
+/// The icons' window alone above our windows (`desktop_passes_over_us`) is Windows' own short
+/// raise for this long at most (2 to 7 ms measured); one that lasts is handled as any raise.
+const DESKTOP_PASS_LIMIT: Duration = Duration::from_millis(300);
 /// How long the checks look for Explorer's wallpaper layer after the icon view left Progman
 /// (`watch_wallpaper_layer`).
 const WALLPAPER_LAYER_WATCH: Duration = Duration::from_secs(10);
@@ -78,7 +97,9 @@ const WALLPAPER_LAYER_SETTLE: Duration = Duration::from_millis(150);
 /// How long Explorer has to show the layer after it was asked, before the log says it did not.
 const WALLPAPER_LAYER_ANSWER: Duration = Duration::from_secs(3);
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
-/// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up.
+/// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up. Ticks on which
+/// Explorer has yet to answer a toggle are no retries: it was busy for over a minute with
+/// 1,400 new files, and the icons stayed beside the fences until the next start.
 const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
 /// How long startup and the retries wait for Explorer to hide or show the icons. It needs
 /// about 0.3 s for 1400 icons when idle, 20 s right after sign-in: the toggle goes on without
@@ -124,6 +145,39 @@ fn sink_behind(hwnd: HWND, under: HWND) -> Result<()> {
         desktop::insert_after(hwnd, under)?;
     }
     Ok(())
+}
+
+/// `live` (the fences from the lowest to the one on top) with each window a hover peek raised
+/// (`raised`: the window and the place it returns to) back at that place.
+fn lasting_order_of(live: &[HWND], raised: &[(HWND, usize)]) -> Vec<HWND> {
+    let mut order = live.to_vec();
+    for &(h, at) in raised.iter().rev() {
+        order.retain(|o| *o != h);
+        order.insert(at.min(order.len()), h);
+    }
+    order
+}
+
+/// The fences with their shadows from the top one down, each shadow after its fence: sent to
+/// the bottom one after the other in this order, they lie as before.
+fn from_the_top(fences: &[(HWND, Option<HWND>)]) -> Vec<HWND> {
+    (fences.iter().rev())
+        .flat_map(|(fence, shadow)| std::iter::once(*fence).chain(*shadow))
+        .collect()
+}
+
+/// Sorts `fences` as `order` names them, lowest first. A window `order` does not name stays
+/// above the named ones, in the order it has; a hover-raised one stays on top, and the place it
+/// returns to becomes its place in `order`.
+fn stack_as(fences: &mut [(HWND, Option<HWND>)], raised: &mut [(HWND, usize)], order: &[HWND]) {
+    let rank = |h: HWND| order.iter().position(|o| *o == h).unwrap_or(usize::MAX);
+    let up: Vec<HWND> = raised.iter().map(|(h, _)| *h).collect();
+    fences.sort_by_key(|(h, _)| (up.contains(h), rank(*h)));
+    let lasting = fences.iter().filter(|(h, _)| !up.contains(h));
+    let ranks: Vec<usize> = lasting.map(|(h, _)| rank(*h)).collect();
+    for (h, at) in raised.iter_mut() {
+        *at = ranks.iter().filter(|r| **r < rank(*h)).count();
+    }
 }
 
 /// The taskbar (it keeps the foreground after a Windows 10 virtual-desktop switch).
@@ -247,6 +301,12 @@ struct QuickHide {
     marquee_reported: Option<Instant>,
     /// What raw input reported while the desktop was in front (logged when it leaves).
     seen: SinkCounts,
+    /// When the right button last came up while its clicks were followed
+    /// (`on_desktop_menu_button_up`): the menu that opens right after it is that click's.
+    menu_click: Option<Instant>,
+    /// When Windows 11's desktop menu came up since: its 「显示更多选项」 opens the classic menu
+    /// for the same click (`on_menu_started`).
+    windows11_menu: Option<Instant>,
 }
 
 /// Raw input while the desktop is in front, counted for the log line written when it leaves
@@ -369,6 +429,11 @@ pub enum MarqueeEvent {
     /// the App, which owns that mode, ends it (the anchor showing the fences by itself left
     /// them over Windows' own icons, with the fences kept on quick hide still away).
     DoubleClickInWindowsDesktop,
+    /// The double-click on the bare desktop has hidden the fences (the card that says how they
+    /// come back, the first time: `App::offer_hide_tip`).
+    HiddenByDoubleClick,
+    /// Fences that were hidden show again, whoever asked.
+    FencesShown,
     /// The right button came up on the bare desktop, at this point: Windows' desktop menu opens
     /// there.
     MenuAt(POINT),
@@ -478,11 +543,15 @@ pub struct DesktopAnchor {
     host: Option<IconHost>,
     sentinel: Window,
     fences: Vec<(HWND, Option<HWND>)>,
+    /// 允许栅栏重叠 is on: where Explorer has no desktop to stand on, the fences keep their
+    /// stack (`reanchor`'s fallback).
+    pub keep_stack: bool,
     /// Fences a hover peek brought to the top (`raise_for_hover`), with the place in `fences` they
     /// go back to when the peek ends.
     hover_raised: Vec<(HWND, usize)>,
-    /// A docked fence and its shadow temporarily at the bottom of the topmost band.
-    hover_front: Option<(HWND, Option<HWND>)>,
+    /// A fence that a hover opened, and its shadow, temporarily at the bottom of the topmost
+    /// band (「悬停展开时显示在窗口前面」).
+    hover_front: Vec<(HWND, Option<HWND>)>,
     show_desktop_active: bool,
     /// When show desktop began (how long it lasted goes into the log when it ends).
     show_desktop_since: Option<Instant>,
@@ -540,6 +609,11 @@ pub struct DesktopAnchor {
     placed_above: Option<isize>,
     /// The last window found covering the fences (`note_covered`), logged once.
     covered_by: Option<isize>,
+    /// Since when the icons' window alone stands above our windows (`desktop_passes_over_us`).
+    pass_seen: Option<Instant>,
+    /// The window in front that a fence was found standing above (`note_fence_over_front`),
+    /// since when, and whether the log has said so.
+    over_front: Option<(isize, Instant, bool)>,
     /// The desktop stands above the fences without having the foreground
     /// (`check_show_desktop`): logged once until that ends.
     raised_not_front: bool,
@@ -555,6 +629,23 @@ pub struct DesktopAnchor {
     parked_over_raised: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
+    /// When an icon was last started from a fence (`note_started`).
+    started_at: Option<Instant>,
+    /// A window of another program that asked for the foreground under show desktop while a
+    /// fence had it (`hand_front_over`).
+    asked_front: Option<isize>,
+    /// A window of another program that asked for the foreground while a window of ours had
+    /// it, and when. Windows grants the request a moment later, or refuses it: someone opened
+    /// a folder or started a program from a fence and pressed on a fence once more before its
+    /// window came (a second click because nothing seemed to happen). Windows reports the
+    /// request as a foreground event either way, and shows a refused window later at the
+    /// bottom of the windows: under every fence, with no event, until the next anchor check
+    /// found it there, 0.3 to 1.2 s later in the trials and 2 s at most (GitHub #273: "a
+    /// folder opens a window that may appear behind the fences"; measured on build 26100 with
+    /// folder windows in a process of their own, which ask while the window is still hidden;
+    /// 0.5.6). Looked for every `REFUSED_FRONT_LOOK_MS` until it shows; the fences then go
+    /// under it at once.
+    refused_front: Option<(isize, Instant)>,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
     switch_looks: u8,
     /// Windows 10 (the legacy desktop): the virtual desktop the foreground poll saw last (see
@@ -572,11 +663,17 @@ pub struct DesktopAnchor {
     /// The hook on Explorer's z-order changes and the process it is for (a new one after an
     /// Explorer restart).
     reorder_hook: Option<(u32, WinEventHook)>,
+    /// The hook on the selection changes in Explorer's lists, installed with `reorder_hook`.
+    selection_hook: Option<WinEventHook>,
     /// This anchor's own cell, for the callback of a reorder hook installed later.
     cell: std::rc::Weak<RefCell<Option<DesktopAnchor>>>,
     /// The classes of other programs' windows inside Explorer's desktop window that a click on
-    /// the desktop went to (`note_foreign_desktop_window`): each is logged once.
-    foreign_desktop_hits: Vec<String>,
+    /// the desktop went to (`note_foreign_desktop_window`), each with whether its program
+    /// answered when it was last asked, and when that was: logged once, and at every change.
+    foreign_desktop_hits: Vec<(String, bool, Instant)>,
+    /// A click went to Windows' stand-in for a desktop that does not answer
+    /// (`note_desktop_stand_in`): logged once a run.
+    desktop_stand_in_told: bool,
     /// When the icon view left Progman (`watch_wallpaper_layer`): the checks look for
     /// Explorer's wallpaper layer for a while from then on.
     wallpaper_layer_watch: Option<Instant>,
@@ -633,6 +730,22 @@ fn is_shell_popup(class: &str) -> bool {
     class == "XamlExplorerHostIslandWindow"
 }
 
+/// The window of Explorer's that has the foreground while Windows 11's desktop menu is open
+/// (build 26100; it has no size).
+const DESKTOP_MENU_HOST: &str = "XamlExplorerHostIslandWindow_WASDK";
+
+/// Is `hwnd` that window?
+pub fn is_desktop_menu_host(hwnd: HWND) -> bool {
+    is_explorer_window(hwnd) && desktop::class_name(hwnd) == DESKTOP_MENU_HOST
+}
+
+/// A menu that opens this soon after a right-click that was seen is that click's menu.
+const MENU_OF_CLICK: Duration = Duration::from_millis(500);
+
+/// How long after Windows 11's desktop menu came up a classic menu on the desktop is the one
+/// behind its 「显示更多选项」.
+const MENU_STAYS: Duration = Duration::from_secs(30);
+
 /// The band of ordinary windows (`desktop::window_band`).
 const ORDINARY_BAND: u32 = 1;
 
@@ -688,17 +801,27 @@ pub fn follow_shell_flyout(fences: &[HWND]) -> usize {
 }
 
 thread_local! {
-    /// The window that came to the front last, of any program (`note_front`).
-    static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The window that came to the front last, of any program (`note_front`), and the one that
+    /// was there before it.
+    static FRONT: std::cell::Cell<[isize; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
 /// A window came to the front: another program's (the anchor's foreground hook) or one of
 /// ours (the hook of `app::fileops`, which leaves Windows' hidden progress windows out). Both
 /// hooks report on the UI thread, in the order the changes happened.
 pub fn note_front(hwnd: HWND) {
-    if FRONT.with(|f| f.replace(hwnd.0 as isize)) != hwnd.0 as isize {
+    let [last, _] = FRONT.get();
+    if last != hwnd.0 as isize {
+        FRONT.set([hwnd.0 as isize, last]);
         tracing::debug!(class = %desktop::class_name(hwnd), "the window in front is noted");
     }
+}
+
+/// Whether the window that came to the front last did so because the one before it closed:
+/// Windows then takes the next window in line.
+fn front_after_a_closed_one() -> bool {
+    let [_, before] = FRONT.get();
+    before != 0 && !desktop::is_visible(HWND(before as *mut core::ffi::c_void))
 }
 
 /// Whether a window of another program that came to the front is one the keyboard can go back
@@ -713,7 +836,7 @@ pub fn counts_as_front(class: &str, shows: bool) -> bool {
 
 /// The window that came to the front last (null: none yet).
 pub fn front_before() -> HWND {
-    HWND(FRONT.with(|f| f.get()) as *mut core::ffi::c_void)
+    HWND(FRONT.get()[0] as *mut core::ffi::c_void)
 }
 
 impl DesktopAnchor {
@@ -833,8 +956,9 @@ impl DesktopAnchor {
             host: None,
             sentinel,
             fences: Vec::new(),
+            keep_stack: false,
             hover_raised: Vec::new(),
-            hover_front: None,
+            hover_front: Vec::new(),
             show_desktop_active: false,
             show_desktop_since: None,
             show_desktop_under: None,
@@ -861,17 +985,24 @@ impl DesktopAnchor {
             band_logged: false,
             placed_above: None,
             covered_by: None,
+            pass_seen: None,
+            over_front: None,
             raised_not_front: false,
             parked_over_raised: false,
             last_foreground: 0,
             switch_looks: 0,
-            poll_desktop: pecofence_platform::wallpaper::desktop_id(),
+            poll_desktop: pecofence_platform::wallpaper::desktop_id_kept(),
             desktop_front: false,
             dialog_from: None,
+            started_at: None,
+            asked_front: None,
+            refused_front: None,
             last_foreground_at: Instant::now(),
             reorder_hook: None,
+            selection_hook: None,
             cell: Rc::downgrade(&cell),
             foreign_desktop_hits: Vec::new(),
+            desktop_stand_in_told: false,
             wallpaper_layer_watch: None,
             wallpaper_layer_seen: false,
             wallpaper_layer_asked: None,
@@ -948,6 +1079,28 @@ impl DesktopAnchor {
                 self.reorder_hook = None;
             }
         }
+        // Windows' own desktop icons can be selected while they are hidden (Explorer's desktop
+        // selects a file let go on it), and Windows 11's desktop menu then makes its new items
+        // inside the selected icon (`shell_icons::deselect_hidden_desktop_icons`). The hidden
+        // list reports the change; a folder window's list shows and is passed over.
+        self.selection_hook = WinEventHook::install_for(
+            winevent::OBJECT_SELECTION,
+            winevent::OBJECT_SELECTIONWITHIN,
+            pid,
+            Box::new(move |_event, hwnd| {
+                if desktop::class_name(hwnd) == "SysListView32" && !desktop::is_visible(hwnd) {
+                    window::set_timer(
+                        HWND(sentinel as *mut core::ffi::c_void),
+                        TIMER_HIDDEN_SELECTION,
+                        HIDDEN_SELECTION_MS,
+                    );
+                }
+            }),
+        )
+        .inspect_err(
+            |e| tracing::warn!(error = %e, pid, "hook on Explorer's selection changes failed"),
+        )
+        .ok();
     }
 
     /// Explorer changed the z-order. While the desktop is in front and right after a foreground
@@ -1015,6 +1168,24 @@ impl DesktopAnchor {
         })
     }
 
+    /// The fences from the lowest to the one on top as the user left them: `fences` with each
+    /// window a hover peek raised back at the place it returns to.
+    pub fn lasting_order(&self) -> Vec<HWND> {
+        let live: Vec<HWND> = self.fences.iter().map(|(h, _)| *h).collect();
+        lasting_order_of(&live, &self.hover_raised)
+    }
+
+    /// 允许栅栏重叠: stacks the fences as `order` names them, lowest first (after a start, a
+    /// change of monitors, an import: `App::restore_window_order`). A window `order` does not
+    /// name keeps its place above them, a hover-raised one stays on top until its peek ends,
+    /// and 像桌面一样排列 stays lowest. Returns whether the order changed; the caller anchors.
+    pub fn set_order(&mut self, order: &[HWND]) -> bool {
+        let before: Vec<HWND> = self.fences.iter().map(|(h, _)| *h).collect();
+        stack_as(&mut self.fences, &mut self.hover_raised, order);
+        self.keep_desktop_fence_lowest();
+        before.iter().ne(self.fences.iter().map(|(h, _)| h))
+    }
+
     pub fn register_fence(&mut self, hwnd: HWND, shadow: Option<HWND>) {
         if !self.fences.iter().any(|(h, _)| *h == hwnd) {
             self.fences.push((hwnd, shadow));
@@ -1044,9 +1215,10 @@ impl DesktopAnchor {
         self.fences.retain(|(h, _)| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
-        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+        if self.in_hover_front(hwnd) {
             self.clear_hover_front();
         }
+        self.hover_front.retain(|(h, _)| *h != hwnd);
     }
 
     /// Windows 10, a virtual-desktop switch seen by the foreground poll: the desktop's clicks are
@@ -1105,7 +1277,9 @@ impl DesktopAnchor {
     /// A hover peek (or a file drag resting on the title) opened rolled fence `hwnd`: it goes
     /// above the other fences while it is open, so a neighbour the push could not clear (it
     /// stops at the bottom of the screen) does not cover it (#197). `end_hover_raise` puts it back.
-    pub fn raise_for_hover(&mut self, hwnd: HWND, above_windows: bool) {
+    /// `above_windows`: above every window, together with these fences (the other strips beside
+    /// a docked one).
+    pub fn raise_for_hover(&mut self, hwnd: HWND, above_windows: Option<&[HWND]>) {
         let Some(pos) = self.fences.iter().position(|(h, _)| *h == hwnd) else {
             return;
         };
@@ -1118,18 +1292,36 @@ impl DesktopAnchor {
             "fence raised for a hover peek"
         );
         self.move_to_top(hwnd, "hover peek raise");
-        if above_windows {
-            self.raise_hover_front(hwnd);
+        if let Some(beside) = above_windows {
+            self.raise_hover_front(hwnd, beside);
         }
     }
 
-    pub fn raise_hover_front(&mut self, hwnd: HWND) {
-        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+    /// `hwnd` is the fence that a hover opened above the windows.
+    fn in_hover_front(&self, hwnd: HWND) -> bool {
+        self.hover_front.first().is_some_and(|(f, _)| *f == hwnd)
+    }
+
+    pub fn raise_hover_front(&mut self, hwnd: HWND, beside: &[HWND]) {
+        if self.in_hover_front(hwnd) {
             return;
         }
         let Some(&(_, shadow)) = self.fences.iter().find(|(f, _)| *f == hwnd) else {
             return;
         };
+        // From one strip of an edge to the next: all of them are in front already, and this
+        // fence goes over the one whose place it takes.
+        if let Some(i) = self.hover_front.iter().position(|(f, _)| *f == hwnd) {
+            let before = self.hover_front[0].0;
+            self.hover_front.swap(0, i);
+            self.with_anchoring(|_| {
+                let _ = desktop::insert_above(hwnd, before);
+                if let Some(sh) = shadow {
+                    let _ = desktop::insert_after(sh, hwnd);
+                }
+            });
+            return;
+        }
         let why_not = if self.peeking {
             Some("a Peek is open")
         } else if self.show_desktop_active {
@@ -1144,34 +1336,40 @@ impl DesktopAnchor {
             None
         };
         if let Some(why) = why_not {
-            tracing::info!(why, "docked fence not raised above the windows for a hover");
+            tracing::info!(why, "fence not raised above the windows for a hover");
             return;
         }
-        if let Some((previous, _)) = self.hover_front {
+        if let Some(&(previous, _)) = self.hover_front.first() {
             self.end_hover_front(previous);
         }
+        let group: Vec<(HWND, Option<HWND>)> = (self.fences.iter())
+            .filter(|(f, _)| beside.contains(f) && !desktop::is_topmost(*f))
+            .copied()
+            .collect();
         // HWND_TOP can succeed while leaving a normal window below another app's foreground
         // window. The bottom of the topmost band leaves already pinned windows above the fence.
         let started = Instant::now();
         let mut raised = Ok(());
         self.with_anchoring(|_| {
-            raised = desktop::raise_below_topmost_windows(hwnd).and_then(|()| {
-                // The shadow enters the band like the fence, then goes below it.
-                shadow.map_or(Ok(()), |sh| {
-                    desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, hwnd))
+            let all: Vec<_> = group.iter().copied().chain([(hwnd, shadow)]).collect();
+            let fences: Vec<HWND> = all.iter().map(|(f, _)| *f).collect();
+            raised = desktop::raise_below_topmost_windows(&fences).and_then(|()| {
+                // A shadow enters the band like its fence, then goes below it.
+                (all.iter().filter_map(|(f, sh)| Some((*f, (*sh)?)))).try_for_each(|(f, sh)| {
+                    desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, f))
                 })
             });
         });
-        self.hover_front = Some((hwnd, shadow));
+        self.hover_front = [(hwnd, shadow)].into_iter().chain(group).collect();
         if let Err(error) = raised {
-            tracing::warn!(%error, "docked fence not raised above the windows for a hover: Windows refused");
+            tracing::warn!(%error, "fence not raised above the windows for a hover: Windows refused");
             self.clear_hover_front();
             self.reanchor("hover raise failed");
         } else if !desktop::is_topmost(hwnd) || shadow.is_some_and(|sh| !desktop::is_topmost(sh)) {
             tracing::warn!(
                 fence_topmost = desktop::is_topmost(hwnd),
                 shadow_topmost = shadow.map(desktop::is_topmost),
-                "docked fence not raised above the windows for a hover: it did not enter the topmost band"
+                "fence not raised above the windows for a hover: it did not enter the topmost band"
             );
             self.clear_hover_front();
             self.reanchor("hover raise not applied");
@@ -1179,28 +1377,29 @@ impl DesktopAnchor {
             tracing::info!(
                 shadow = shadow.is_some(),
                 ms = started.elapsed().as_secs_f32() * 1000.0,
-                "docked fence raised above the windows for a hover"
+                "fence raised above the windows for a hover"
             );
         }
     }
 
     fn clear_hover_front(&mut self) {
-        if let Some((fence, shadow)) = self.hover_front.take() {
+        let front = std::mem::take(&mut self.hover_front);
+        if !front.is_empty() {
             self.with_anchoring(|_| {
-                for hwnd in std::iter::once(fence).chain(shadow) {
+                for hwnd in front.into_iter().flat_map(|(f, sh)| [Some(f), sh]).flatten() {
                     if desktop::is_topmost(hwnd)
                         && let Err(error) = desktop::set_topmost(hwnd, false)
                     {
-                        tracing::warn!(%error, "docked fence still above the windows after a hover: Windows refused");
+                        tracing::warn!(%error, "fence still above the windows after a hover: Windows refused");
                     }
                 }
             });
-            tracing::info!("docked fence back among the fences after a hover");
+            tracing::info!("fence back among the fences after a hover");
         }
     }
 
     pub fn end_hover_front(&mut self, hwnd: HWND) {
-        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+        if self.in_hover_front(hwnd) {
             self.clear_hover_front();
             self.reanchor("hover front end");
         }
@@ -1209,7 +1408,7 @@ impl DesktopAnchor {
     /// The peek that raised `hwnd` rolled it up again: back to its old place among the fences
     /// (unless a click raised it for good meanwhile).
     pub fn end_hover_raise(&mut self, hwnd: HWND) {
-        let was_in_front = self.hover_front.is_some_and(|(f, _)| f == hwnd);
+        let was_in_front = self.in_hover_front(hwnd);
         let Some(i) = self.hover_raised.iter().position(|(h, _)| *h == hwnd) else {
             self.end_hover_front(hwnd);
             return;
@@ -1295,13 +1494,12 @@ impl DesktopAnchor {
     }
 
     fn is_hover_front_window(&self, hwnd: HWND) -> bool {
-        self.hover_front
-            .is_some_and(|(f, shadow)| hwnd == f || shadow == Some(hwnd))
+        (self.hover_front.iter()).any(|&(f, shadow)| hwnd == f || shadow == Some(hwnd))
     }
 
     fn desktop_block(&self) -> Vec<HWND> {
         let mut windows = self.all_windows();
-        if self.hover_front.is_some() {
+        if !self.hover_front.is_empty() {
             windows.retain(|&w| !self.is_hover_front_window(w));
         }
         windows
@@ -1433,12 +1631,27 @@ impl DesktopAnchor {
             );
             self.host = resolved;
         }
+        let raised = Self::desktop_is_raised_over_us(self.host);
+        if !self.show_desktop_active && self.desktop_passes_over_us(self.host, raised, reason) {
+            // Placed now, the fences would go to the top of the ordinary windows: nothing
+            // stands above the desktop's window for these few ms. The retry places them.
+            self.retry_soon();
+            return;
+        }
         let started = Instant::now();
         let Some(host) = self.host else {
             self.clear_hover_front();
             tracing::warn!("no icon host found; falling back to HWND_BOTTOM");
             self.with_anchoring(|s| {
-                for w in s.all_windows() {
+                // Each window goes under the one sent before it. 允许栅栏重叠: from the top
+                // fence down, so the stack is as it was (the other way round it turns over,
+                // which shows only where fences lie on each other).
+                let mut windows = s.all_windows();
+                if s.keep_stack {
+                    windows = from_the_top(&s.fences);
+                    windows.push(s.sentinel.hwnd());
+                }
+                for w in windows {
                     let _ = desktop::send_to_bottom(w);
                 }
                 if let Some(shield) = drag_shield() {
@@ -1593,11 +1806,16 @@ impl DesktopAnchor {
     /// one at sign-in, where the click on the desktop from the window that opened then (Notepad
     /// from the Startup folder, then Windows' Copilot) came without an event and the poll found
     /// the desktop in front only after that press: the first double-click was lost.
+    /// The window of Windows 11's desktop menu counts as the desktop: it keeps the foreground
+    /// after the menu was closed with Esc, and a click where one of Windows' own icons stands
+    /// changes nothing about that, so no event came and the next right-click there went unseen
+    /// (GitHub #341).
     fn follows_desktop_clicks(&self, hwnd: HWND) -> bool {
         self.generation == Generation::Legacy
             || hwnd.0.is_null()
             || self.is_desktop_window(hwnd)
             || self.is_taskbar(hwnd)
+            || is_desktop_menu_host(hwnd)
     }
 
     /// One of our fences, popups (rename, notice) or menus: show desktop goes on while it is in
@@ -1617,6 +1835,45 @@ impl DesktopAnchor {
         desktop::is_below(h.host, SENTINEL_CLASS) || desktop::is_below(h.host, FENCE_CLASS)
     }
 
+    /// Windows 10 and Windows 11 up to 23H2, once the icon view has left Progman for a WorkerW:
+    /// when the desktop is activated (a click on it, the window in front minimized or closed)
+    /// Windows puts that WorkerW above every window and back again 2 to 7 ms later, while
+    /// Explorer's wallpaper layer stays where it is (builds 17763 and 20348, with and without
+    /// PecoFence running). Show desktop raises both at once. A check that ran in those
+    /// milliseconds took the raise for show desktop: the fences floated above the other
+    /// programs' windows until another window came to the front, also through a Peek opened
+    /// and closed meanwhile; and a placement that ran then (the end of a Peek) put the fences
+    /// at the top of the ordinary windows, since nothing stood above the desktop's window
+    /// (feedback #356). True while the icons' window alone stands above our windows: nothing
+    /// is decided or placed then and the checks look again a moment later. A raise that lasts
+    /// longer than `DESKTOP_PASS_LIMIT` is no pass and is handled as before.
+    /// `raised`: what `desktop_is_raised_over_us` says for `host`.
+    fn desktop_passes_over_us(
+        &mut self,
+        host: Option<IconHost>,
+        raised: bool,
+        reason: &'static str,
+    ) -> bool {
+        let over_us =
+            |w: HWND| desktop::is_below(w, SENTINEL_CLASS) || desktop::is_below(w, FENCE_CLASS);
+        let alone = raised
+            && host.is_some_and(|h| h.kind == desktop::HostKind::WorkerW)
+            && desktop::wallpaper_layer().is_some_and(|layer| !over_us(layer));
+        if !alone {
+            self.pass_seen = None;
+            return false;
+        }
+        let since = *self.pass_seen.get_or_insert_with(|| {
+            tracing::info!(
+                reason,
+                layers = %desktop::describe_desktop_windows(),
+                "the icons' window alone stands above the other windows, the wallpaper layer does not: Windows' own short raise when the desktop is activated, no show desktop; nothing is placed until it is back"
+            );
+            Instant::now()
+        });
+        since.elapsed() < DESKTOP_PASS_LIMIT
+    }
+
     /// Show desktop (Win+D): Explorer raises the desktop window over every other window, the
     /// fences included, and gives it the foreground; it is over once another window comes to
     /// the front. On 24H2+ Progman itself moves up, on older builds the WorkerW the icons were
@@ -1628,6 +1885,9 @@ impl DesktopAnchor {
         let foreground = desktop::foreground_window();
         if !self.show_desktop_active {
             let raised = Self::desktop_is_raised_over_us(host);
+            // Asked at every check, raised or not: "not raised" ends a pass that was seen.
+            let passing = self.desktop_passes_over_us(host, raised, reason);
+            let raised = raised && !passing;
             if !raised || self.is_desktop_window(foreground) {
                 self.raised_not_front = false;
             } else if reason == "periodic check" && !self.raised_not_front {
@@ -1750,12 +2010,53 @@ impl DesktopAnchor {
         })
     }
 
+    /// An icon was started from a fence just now.
+    pub fn note_started(&mut self) {
+        self.started_at = Some(Instant::now());
+    }
+
+    /// Show desktop goes on, a fence has the foreground, and Windows reported that a window of
+    /// another program asked for it (`asked_front`): the program started from a fence, whose
+    /// window came after one more press on a fence. Windows refuses a new program the foreground
+    /// once the user's input went elsewhere after its start, and under show desktop it leaves
+    /// that window below the raised desktop: nothing of it shows, only its taskbar button
+    /// flashes, until that button is clicked (GitHub #339; build 26100, a stand-in window and
+    /// Microsoft Edge: 7 and 13 s, as long as was looked; Windows alone does the same after a
+    /// click on the bare desktop). PecoFence has the foreground then and passes it on: the
+    /// window comes to the front and show desktop ends as with any window. While a button is
+    /// held (a press or a drag on a fence) the show desktop poll asks again.
+    fn hand_front_over(&mut self) {
+        let Some(asked) = self.asked_front else {
+            return;
+        };
+        let window = HWND(asked as *mut core::ffi::c_void);
+        let front = desktop::root_ancestor(desktop::foreground_window());
+        if !desktop::has_visible_surface(window) || desktop::class_name(front) != FENCE_CLASS {
+            // That window is gone or not shown yet, or the user went on to something else (a
+            // menu, a rename box, the desktop).
+            self.asked_front = None;
+            return;
+        }
+        if window::primary_button_down_async() {
+            return;
+        }
+        self.asked_front = None;
+        self.started_at = None;
+        let class = desktop::class_name(window);
+        window::bring_to_front(window);
+        tracing::info!(
+            %class,
+            "show desktop: the window of a program started from a fence asked for the foreground while a fence had it; handed over"
+        );
+    }
+
     /// Leaves the topmost band straight into the fences' place above the desktop: the windows
     /// Windows restores (and the one that came to the front) stay above them. Taking the topmost
     /// flag away first put the fences over every window until the next check.
     fn end_show_desktop(&mut self, reason: &'static str) {
         self.show_desktop_active = false;
         self.show_desktop_under = None;
+        self.asked_front = None;
         self.topmost_refused = false;
         self.band_logged = false;
         let front = desktop::root_ancestor(desktop::foreground_window());
@@ -1831,6 +2132,81 @@ impl DesktopAnchor {
         );
     }
 
+    /// A fence stands above the window in front, another program's, where both are on screen,
+    /// and nothing of ours floats it there (no Peek, no show desktop, not the docked fence a
+    /// hover brought to the front). GitHub #329 is a picture of that after a switch between
+    /// windows, and no line of the log could tell why: every way into it that the checks know
+    /// they also end at once. So each check looks before it moves anything, and one that finds
+    /// it a second time for the same window says what the anchor sees: that window, where the
+    /// desktop's window stands, and the lowest window of another program above the desktop,
+    /// which is the one the fences are placed under. When it is over, how long it lasted.
+    fn note_fence_over_front(&mut self, reason: &'static str) {
+        let front = desktop::root_ancestor(desktop::foreground_window());
+        let windows = desktop::top_level_windows();
+        let at = |w: HWND| windows.iter().position(|&x| x == w);
+        let own = std::process::id();
+        // A folder window is File Explorer's, in the process of the desktop, and a program's
+        // window all the same: GitHub #273 names a folder opened from a fence whose window "may
+        // appear behind the fences".
+        let program = desktop::window_pid(front) != own
+            && (!is_explorer_window(front) || pecofence_platform::dialogs::is_explorer(front));
+        let fences_above = match at(front) {
+            Some(front_at) if program && !self.show_desktop_active => {
+                let rect = window::window_rect(front);
+                let over = |f: HWND| {
+                    desktop::is_visible(f)
+                        && !self.is_hover_front_window(f)
+                        && at(f).is_some_and(|i| i < front_at)
+                        && crate::layout::clearance::overlaps(&window::window_rect(f), &rect, 0)
+                };
+                self.fences.iter().filter(|(f, _)| over(*f)).count()
+            }
+            _ => 0,
+        };
+        let key = front.0 as isize;
+        let seen = self
+            .over_front
+            .filter(|(w, ..)| *w == key && fences_above > 0);
+        if let Some((_, since, true)) = self.over_front.filter(|_| seen.is_none()) {
+            let lasted_ms = since.elapsed().as_millis() as u64;
+            tracing::info!(
+                reason,
+                lasted_ms,
+                "no fence stands above the window in front any more"
+            );
+        }
+        self.over_front = match seen {
+            _ if fences_above == 0 => None,
+            None => Some((key, Instant::now(), false)),
+            Some((_, since, true)) => Some((key, since, true)),
+            Some((_, since, false)) => {
+                let host_at = self.host.and_then(|h| at(h.host));
+                let under = (windows[..host_at.unwrap_or(0)].iter().rev().copied())
+                    .find(|&w| desktop::window_pid(w) != own && desktop::has_visible_surface(w));
+                let by = under.map(desktop::class_name).unwrap_or_default();
+                let host_kind = self.host.map(|h| h.kind);
+                tracing::info!(
+                    reason,
+                    class = %desktop::class_name(front),
+                    since_ms = since.elapsed().as_millis() as u64,
+                    fences_above,
+                    fences_always_on_top = self.fences.iter().filter(|(f, _)| desktop::is_topmost(*f)).count(),
+                    front_always_on_top = desktop::is_topmost(front),
+                    front_cloaked = desktop::is_cloaked(front),
+                    front_elevated = ?pecofence_platform::process::is_elevated(desktop::window_pid(front)),
+                    desktop_above_front = host_at < at(front) && host_at.is_some(),
+                    ?host_kind,
+                    by = %by,
+                    by_always_on_top = under.is_some_and(desktop::is_topmost),
+                    parked = self.parked_over_raised,
+                    layers = %desktop::describe_desktop_windows(),
+                    "a fence stands above the window in front"
+                );
+                Some((key, since, true))
+            }
+        };
+    }
+
     /// Are all our windows directly above the host (contiguous block ending at host)?
     fn is_anchored(&self) -> bool {
         let Some(h) = self.host else { return false };
@@ -1886,6 +2262,22 @@ impl DesktopAnchor {
         }
         let root = desktop::root_ancestor(hwnd);
         let cls = desktop::class_name(root);
+        // Windows 11's desktop menu: this window of Explorer's comes to the front with it, and
+        // with no other menu (the taskbar's and a folder window's leave their window in front).
+        // Explorer keeps it, empty, after the menu closed. It can be the next in line when
+        // another window closes (a name box, the Peek, another program's): no menu is up then.
+        if is_desktop_menu_host(root) {
+            if front_after_a_closed_one() {
+                tracing::debug!(
+                    "the empty window of the desktop's menu came to the front after a window that closed: no menu is up"
+                );
+            } else {
+                self.on_desktop_menu_up(
+                    "the window of Windows 11's desktop menu came to the front",
+                );
+                self.quick.windows11_menu = Some(Instant::now());
+            }
+        }
         // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
         // it opened inside PecoFence: no window of another program came to the front. One
         // that shows belongs to the fence it was opened from, which takes the keyboard back
@@ -1917,6 +2309,29 @@ impl DesktopAnchor {
             // Another program's window: Explorer lowers the desktop within the second after
             // this event, which is watched anyway.
             self.parked_over_raised = false;
+        }
+        // Windows reports a window's request for the foreground before it grants it, and when
+        // it refuses it, too: a window of ours is still in front. A refused window shows
+        // later, under the fences. A window that is gone by now has no process (200 windows
+        // of one program that end at once are reported one after the other).
+        let own = std::process::id();
+        let front = desktop::root_ancestor(desktop::foreground_window());
+        let asker = desktop::window_pid(root);
+        if asker != 0
+            && asker != own
+            && desktop::window_pid(front) == own
+            && !self.is_desktop_window(hwnd)
+        {
+            self.refused_front = Some((root.0 as isize, Instant::now()));
+            self.sentinel
+                .set_timer(TIMER_REFUSED_FRONT, REFUSED_FRONT_LOOK_MS);
+            tracing::info!(
+                class = %cls,
+                shows = desktop::has_visible_surface(root),
+                peeking = self.peeking,
+                show_desktop = self.show_desktop_active,
+                "a window of another program asked for the foreground while a window of ours has it (Windows grants that a moment later, or refuses it when a press on a fence came after the open and shows the window under the fences): it is looked for until it shows, and the fences are placed then"
+            );
         }
         if self.peeking {
             // Peek is a glance: the first foreign window that comes to the front ends it. Our
@@ -2032,6 +2447,17 @@ impl DesktopAnchor {
         self.ensure_anchored("foreground");
         self.retry_step = 0;
         self.sentinel.set_timer(TIMER_RETRY, RETRY_DELAYS_MS[0]);
+        if self.show_desktop_active
+            && self
+                .started_at
+                .is_some_and(|at| at.elapsed() < STARTED_FRONT_FOR)
+            && !is_desktop
+            && desktop::window_pid(root) != std::process::id()
+            && !is_explorer_window(root)
+        {
+            self.asked_front = Some(root.0 as isize);
+            self.hand_front_over();
+        }
         if let Some(fence) = back_to {
             // As Explorer's window gets the keyboard back when its Properties close.
             let claimed = window::claim_foreground(fence);
@@ -2217,6 +2643,7 @@ impl DesktopAnchor {
         if self.peeking {
             return;
         }
+        self.note_fence_over_front(reason);
         // Windows 11 can cancel a sign-out without sending us WM_ENDSESSION(0)
         // (`shutdown_cancelled`): once the session goes on, take back the icons it left hidden.
         if self.icons.left_hidden && !window::session_ending() && !window::quit_posted() {
@@ -2228,7 +2655,10 @@ impl DesktopAnchor {
         }
         // A hide that failed at startup (desktop not ready) is retried on every tick, not only
         // when the z-order is off, so the setting converges with reality without a toggle.
-        if self.icons.pending && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS {
+        if self.icons.pending
+            && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS
+            && shell_icons::toggle_out().is_none()
+        {
             self.icons.pending_attempts += 1;
             if self.hide_desktop_icons() {
                 tracing::info!(
@@ -2248,6 +2678,13 @@ impl DesktopAnchor {
             self.end_show_desktop("icon host changed");
         }
         self.check_show_desktop(resolved, reason);
+        let passing = |since: Instant| since.elapsed() < DESKTOP_PASS_LIMIT;
+        if self.pass_seen.is_some_and(passing) && !self.show_desktop_active {
+            // Windows' own short raise of the icons' window: it is back in a few ms, with our
+            // windows where they were.
+            self.retry_soon();
+            return;
+        }
         if self.show_desktop_active {
             if resolved != self.host {
                 // Windows 10: the WorkerW the icons moved into is the raised desktop.
@@ -2621,12 +3058,30 @@ impl DesktopAnchor {
             self.quick.pending_click = None;
             return;
         }
-        if !self.quick_hide_enabled {
-            tracing::debug!(?pt, "press on the bare desktop; quick hide is off");
-            return;
-        }
         let limit = pecofence_platform::sysparams::double_click_time_ms() as u128;
         let slop = rawinput::double_click_slop_px();
+        if !self.quick_hide_enabled {
+            // Not PecoFence's to use: other programs act on a double-click on the desktop and
+            // listen for it at Windows' icon view, which gets none while its icons are hidden
+            // (GitHub #323). The second click is handed on there.
+            let double = self.quick.desktop_press(at, pt, limit, slop);
+            let passed_on = double.is_some()
+                && (self.host)
+                    .is_some_and(|h| shell_icons::double_click_hidden_icon_view(h.def_view));
+            tracing::debug!(
+                ?pt,
+                double = double.is_some(),
+                passed_on,
+                "press on the bare desktop; quick hide is off"
+            );
+            if passed_on {
+                tracing::info!(
+                    ?pt,
+                    "double-click on the bare desktop, not used here: handed on to Windows' hidden icon view"
+                );
+            }
+            return;
+        }
         if let Some((interval_ms, first)) = self.quick.desktop_press(at, pt, limit, slop) {
             let asked = self.ask_icon_selected();
             tracing::info!(
@@ -2646,6 +3101,8 @@ impl DesktopAnchor {
     /// 新建 and 粘贴 make goes to that spot on a Windows desktop (#238). The App keeps the point
     /// for the next new icons of 「桌面」 when it places them freely.
     fn on_desktop_menu_button_up(&mut self) {
+        self.quick.menu_click = Some(Instant::now());
+        self.quick.windows11_menu = None;
         // With Windows' own icons shown 「桌面」 does not arrange like the desktop, and asking
         // Explorer which icon is under the pointer (up to 200 ms) would come just as it builds
         // its menu.
@@ -2666,6 +3123,63 @@ impl DesktopAnchor {
         if bare {
             self.note_foreign_desktop_window(hit, "right button up");
             self.emit_marquee(MarqueeEvent::MenuAt(pt));
+        } else {
+            self.note_desktop_stand_in(hit, "right button up");
+        }
+    }
+
+    /// Windows' desktop menu is up (`sign`: how that is known), and the right-click that opened
+    /// it was not seen (GitHub #341). On Windows 11 the desktop's clicks are followed only
+    /// while the desktop, the taskbar or no window is in front (`follows_desktop_clicks`). A
+    /// click on the bare desktop brings the desktop to the front first, so it is seen; where
+    /// one of Windows' own icons stands, also while they are hidden, Explorer takes the click
+    /// without that: the window in front loses the foreground, none gets it, no event tells,
+    /// and the menu opens (measured on build 26100: 47 ms from the press to its release, the
+    /// menu 11 ms later; the poll that finds "no window in front" comes every 250 ms). With
+    /// another program in front such a right-click left no place for what the menu's 新建
+    /// makes and no name box (#238, #314), on a desktop with many files nearly everywhere.
+    /// The menu itself is the sign then: the pointer is still where it was opened.
+    fn on_desktop_menu_up(&mut self, sign: &'static str) {
+        let seen = (self.quick.menu_click).is_some_and(|at| at.elapsed() < MENU_OF_CLICK);
+        if seen || !shell_icons::desktop_icons_hidden() {
+            return;
+        }
+        let pt = window::cursor_pos();
+        let hit = desktop::window_from_point(pt.x, pt.y);
+        let root = desktop::root_ancestor(hit);
+        // The desktop, or by now the menu over it: not one of our windows, the taskbar or a
+        // folder window (a menu opened with the keyboard while the pointer rests elsewhere).
+        let bare = !self.all_windows().contains(&root)
+            && is_explorer_window(root)
+            && !self.is_taskbar(hit)
+            && desktop::class_name(root) != "CabinetWClass";
+        tracing::info!(
+            ?pt,
+            bare,
+            sign,
+            under = %desktop::class_name(hit),
+            "Windows' desktop menu is up and its right-click was not seen (another window was in front): the place is the pointer's"
+        );
+        if bare {
+            self.emit_marquee(MarqueeEvent::MenuAt(pt));
+        }
+    }
+
+    /// A menu started in the window `owner` of another program (`dnd::watch_desktop_drops`):
+    /// in the desktop's own window it is Windows' desktop menu in its classic form (Windows
+    /// 10's, and Windows 11's where the old menu is switched back on). Behind 「显示更多选项」
+    /// of Windows 11's menu it belongs to that menu's right-click, whose place stands: the
+    /// pointer is on that row by now, some 300 px away, and what 新建 made went there.
+    pub fn on_menu_started(&mut self, owner: HWND) {
+        if self.is_desktop_window(owner) {
+            let first = self.quick.windows11_menu.take();
+            if first.is_some_and(|at| at.elapsed() < MENU_STAYS) {
+                tracing::debug!(
+                    "the classic desktop menu opened from Windows 11's: the place stays"
+                );
+                return;
+            }
+            self.on_desktop_menu_up("a menu started in the desktop's window");
         }
     }
 
@@ -2683,15 +3197,65 @@ impl DesktopAnchor {
             return;
         }
         let class = desktop::class_name(hit);
-        if self.foreign_desktop_hits.contains(&class) {
+        // A desktop organizer opens a menu of its own for the click (腾讯桌面整理, whose window
+        // classes are `TXMiniSkin` and, since its version 5, Qt's): while its program does not
+        // answer, no menu comes at all, with PecoFence running or not.
+        // Asked of the window itself, for a tenth of a second at most, and after a failure
+        // not again for ten seconds: Windows' own word (`IsHungAppWindow`) stayed "answers"
+        // for that program's window inside the desktop while its process was suspended.
+        let known = self
+            .foreign_desktop_hits
+            .iter()
+            .position(|(c, _, _)| *c == class);
+        if let Some(i) = known
+            && let (_, false, asked) = &self.foreign_desktop_hits[i]
+            && asked.elapsed() < FOREIGN_ASK_AGAIN
+        {
+            return;
+        }
+        let answers = shell_icons::desktop_view_answers(hit, 100);
+        let entry = (class.clone(), answers, Instant::now());
+        let told = match known {
+            Some(i) => std::mem::replace(&mut self.foreign_desktop_hits[i], entry).1 == answers,
+            None => {
+                self.foreign_desktop_hits.push(entry);
+                false
+            }
+        };
+        if told {
             return;
         }
         tracing::info!(
             what,
             class = %class,
-            "a click on the desktop went to a window of another program inside Explorer's desktop window: Windows opens no desktop menu over it"
+            answers,
+            "a click on the desktop went to a window of another program inside Explorer's desktop window: Windows opens no desktop menu over it (answers: whether that program takes messages; while it does not, it opens no menu of its own either)"
         );
-        self.foreign_desktop_hits.push(class);
+    }
+
+    /// A click where the desktop is went to Windows' stand-in for a window that does not
+    /// answer (class `Ghost`). Windows shows it in the place of Explorer's desktop window when
+    /// a window of another program inside the desktop stops taking messages, since the two
+    /// share their input: no desktop menu comes, and a press there is none on the desktop
+    /// for us, so no rectangle is drawn and the double-click hides nothing, until that
+    /// program answers again or ends. Feedback #270, made on a test PC with 腾讯桌面整理's
+    /// program suspended. Logged once a run, with the class of that program's window.
+    fn note_desktop_stand_in(&mut self, hit: HWND, what: &'static str) {
+        let top = desktop::root_ancestor(hit);
+        if self.desktop_stand_in_told || desktop::class_name(top) != "Ghost" {
+            return;
+        }
+        let stood_for = desktop::hung_window_of_ghost(top);
+        if !self.is_desktop_window(stood_for) {
+            return;
+        }
+        let class = desktop::foreign_class_inside(stood_for).unwrap_or_default();
+        tracing::info!(
+            what,
+            class = %class,
+            "a click where the desktop is went to Windows' stand-in for a window that does not answer: Explorer's desktop window takes no clicks while a window of another program inside it (class; empty: none found) does not answer; no desktop menu and no rectangle until it does"
+        );
+        self.desktop_stand_in_told = true;
     }
 
     /// No window is in front any more and the button is down: a press on the desktop that
@@ -2768,6 +3332,7 @@ impl DesktopAnchor {
                 explorer = desktop::window_pid(root) == desktop::window_pid(desktop::shell_window()),
                 "press not taken as one on the bare desktop"
             );
+            self.note_desktop_stand_in(hit, "left press");
             self.quick.marquee_origin = None;
             self.quick.marquee_live = false;
             return false;
@@ -3001,6 +3566,9 @@ impl DesktopAnchor {
             return;
         }
         self.toggle_fences_hidden_by("double-click on the desktop");
+        if self.quick.fences_hidden {
+            self.emit_marquee(MarqueeEvent::HiddenByDoubleClick);
+        }
     }
 
     /// `reason` (a fixed text) goes to the log.
@@ -3019,7 +3587,7 @@ impl DesktopAnchor {
             set_fence_visible(w, shadow, !hide);
         }
         if hide
-            && let Some((f, _)) = self.hover_front
+            && let Some(&(f, _)) = self.hover_front.first()
             && (every || !self.quick_hide_excluded.contains(&(f.0 as isize)))
         {
             self.end_hover_front(f);
@@ -3029,6 +3597,7 @@ impl DesktopAnchor {
             self.peek_shown.clear();
             self.reanchor("fences shown again");
             crate::commands::fences_shown_again();
+            self.emit_marquee(MarqueeEvent::FencesShown);
         }
         tracing::info!(
             hidden = hide,
@@ -3442,6 +4011,7 @@ impl DesktopAnchor {
     pub fn end_hooks(&mut self) {
         self._hook = None;
         self.reorder_hook = None;
+        self.selection_hook = None;
     }
 
     /// At exit and at the end of the session: restores the icons, or with `keep_icons_hidden`
@@ -3514,15 +4084,17 @@ impl DesktopAnchor {
                 // under the fences for about a quarter of a second, not until the 2 s check.
                 if self.show_desktop_active && self.behavior == ShowDesktopBehavior::KeepVisible {
                     self.ensure_anchored("show desktop poll");
+                    self.hand_front_over();
                 }
                 // Windows 10 reports no foreground change when Win+Ctrl+Left/Right shows another
                 // virtual desktop, and the desktop comes to the front only with the first click on
-                // it: that click went unseen and the first double-click hid nothing. The current
-                // desktop is one registry read, so the poll notices the switch itself.
-                let current = pecofence_platform::wallpaper::desktop_id();
+                // it: that click went unseen and the first double-click hid nothing. So the poll
+                // notices the switch itself, from the current desktop a thread keeps read for it
+                // (a registry read here waits whenever Windows holds the registry's lock).
+                let current = pecofence_platform::wallpaper::desktop_id_kept();
                 if current != self.poll_desktop {
                     let before = std::mem::replace(&mut self.poll_desktop, current);
-                    if let Some((fence, _)) = self.hover_front {
+                    if let Some(&(fence, _)) = self.hover_front.first() {
                         self.end_hover_front(fence);
                     }
                     if before.is_some() && current.is_some() {
@@ -3622,6 +4194,12 @@ impl DesktopAnchor {
                 self.sentinel.kill_timer(TIMER_REORDER_LATER);
                 self.on_shell_reorder();
             }
+            TIMER_HIDDEN_SELECTION => {
+                self.sentinel.kill_timer(TIMER_HIDDEN_SELECTION);
+                if let Some(host) = self.host {
+                    shell_icons::deselect_hidden_desktop_icons(host.def_view);
+                }
+            }
             TIMER_FOREGROUND_LATER => {
                 self.sentinel.kill_timer(TIMER_FOREGROUND_LATER);
                 let front = desktop::foreground_window();
@@ -3636,6 +4214,30 @@ impl DesktopAnchor {
                 if self.retry_step < RETRY_DELAYS_MS.len() {
                     self.sentinel
                         .set_timer(TIMER_RETRY, RETRY_DELAYS_MS[self.retry_step]);
+                }
+            }
+            TIMER_REFUSED_FRONT => {
+                let Some((asked, since)) = self.refused_front else {
+                    self.sentinel.kill_timer(TIMER_REFUSED_FRONT);
+                    return;
+                };
+                let window = HWND(asked as *mut core::ffi::c_void);
+                let shows = desktop::has_visible_surface(window);
+                let waited = since.elapsed();
+                if !shows && desktop::is_window(window) && waited < REFUSED_FRONT_WATCH {
+                    return;
+                }
+                self.sentinel.kill_timer(TIMER_REFUSED_FRONT);
+                self.refused_front = None;
+                tracing::info!(
+                    shows,
+                    waited_ms = waited.as_millis() as u64,
+                    in_front = desktop::root_ancestor(desktop::foreground_window()) == window,
+                    peeking = self.peeking,
+                    "the window that asked for the foreground while a window of ours had it shows, and the fences are placed now (in_front: false, Windows refused it the foreground; shows: false, it is gone or did not show in 10 s)"
+                );
+                if shows {
+                    self.ensure_anchored("a window that asked for the foreground shows");
                 }
             }
             TIMER_MARQUEE_WATCH => self.watch_marquee(),
@@ -3798,6 +4400,38 @@ fn test_slow_marker() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 允许栅栏重叠: the order that is saved leaves a hover raise out, and the saved order put
+    /// back keeps a hover-raised window on top with its place to return to; a window the
+    /// order does not name (a new one) lies above the named ones.
+    #[test]
+    fn the_lasting_order_of_the_fences_and_putting_it_back() {
+        let h = |n: usize| HWND((0x100 + n) as *mut _);
+        // 1, 2, 3 from the lowest; a hover raised 1, which goes back under 2.
+        let live = [h(2), h(3), h(1)];
+        assert_eq!(lasting_order_of(&live, &[(h(1), 0)]), [h(1), h(2), h(3)]);
+        assert_eq!(lasting_order_of(&live, &[]), live);
+        // After a start the windows stand in the order they were made: 3 was pressed last
+        // before 2, and 4 is new.
+        let mut fences = vec![(h(1), None), (h(2), None), (h(3), None), (h(4), None)];
+        stack_as(&mut fences, &mut [], &[h(1), h(3), h(2)]);
+        let order = |f: &[(HWND, Option<HWND>)]| f.iter().map(|(w, _)| *w).collect::<Vec<_>>();
+        assert_eq!(order(&fences), [h(1), h(3), h(2), h(4)]);
+        // With 3 hover-raised: it stays on top and returns between 1 and 2.
+        let mut fences = vec![(h(1), None), (h(2), None), (h(4), None), (h(3), None)];
+        let mut raised = [(h(3), 2)];
+        stack_as(&mut fences, &mut raised, &[h(1), h(3), h(2)]);
+        assert_eq!(order(&fences), [h(1), h(2), h(4), h(3)]);
+        assert_eq!(raised, [(h(3), 1)]);
+        assert_eq!(
+            lasting_order_of(&order(&fences), &raised),
+            [h(1), h(3), h(2), h(4)]
+        );
+        // Without a desktop to stand on each window is sent under the one before it: from
+        // the top fence down, its shadow right after it.
+        let stack = [(h(1), Some(h(11))), (h(2), None), (h(3), Some(h(13)))];
+        assert_eq!(from_the_top(&stack), [h(3), h(13), h(2), h(1), h(11)]);
+    }
 
     /// What the anchor's foreground hook notes as "the window in front" (review of a flaky
     /// stress-dndin run): Explorer's hidden progress window for the undo Ctrl+Z hands to it was

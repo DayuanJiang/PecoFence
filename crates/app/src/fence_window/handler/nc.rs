@@ -120,9 +120,14 @@ pub(super) fn on_nchittest(
 pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: bool) -> isize {
     let scale = v.scale();
     let border = (RESIZE_BORDER_DIP * scale).round() as i32;
-    // Beside a left tab column there is no title row: the column is the title bar. A fence
-    // with 「不显示」 has none while it is open (`row_gone`).
-    let title_h = if v.tabs_on_rail() { 0 } else { v.row_h_px() };
+    // Beside a left tab column there is no title row: the column is the title bar. The row that
+    // 筛选 takes above the content there is one (`filter_head_px`). A fence with 「不显示」 has
+    // none while it is open (`row_gone`).
+    let title_h = if v.tabs_on_rail() {
+        v.content_y
+    } else {
+        v.row_h_px()
+    };
     let left = x - rect.left;
     let top = y - rect.top;
     let right = rect.right - x;
@@ -132,31 +137,50 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     if left < 0 || top < 0 || left >= w || top >= h {
         return msg::HTNOWHERE;
     }
+    // The title row is the window's first `title_h` px, or its last ones (`title_below`).
+    let below = v.title_below();
+    let in_row = row_holds(below, top, bottom, title_h);
     // 像桌面一样排列: no title row or resize edges; the icons take every click.
     if v.bare() {
         return msg::HTCLIENT;
     }
     let rolled = v.rolled_up;
+    // The strip of a docked fence: a press opens the fence (`on_nclbuttondown`).
+    if v.strip_shows() {
+        return msg::HTCAPTION;
+    }
     // Tab headers and the title bar's buttons take clicks (switch / drag out,
     // up, roll); the rest of the title row moves the window, and so does the
     // free part of a left tab column. A fence collapsed to its column has no
     // resize edges.
     let in_rail = left < v.content_x;
+    let radius = ((v.theme.corner_radius * scale).round() as i32).min(w.min(h) / 2);
+    let top_radius = if v.square_top_px() > 0 { 0 } else { radius };
+    // A big corner reaches into the row: along its arc it resizes, also beside the last button.
+    let on_row_corner = |x: i32| {
+        let (y, radius) = if below {
+            (bottom, radius)
+        } else {
+            (top, top_radius)
+        };
+        !rolled && on_arc(x, y, radius, border)
+    };
     let on_control = v.tab_at(left, top).is_some()
         || v.up_button_at(left, top)
         || v.chevron_at(left, top)
+        || v.view_button_at(left, top)
         || v.filter_tag_clear_at(left, top);
     let clear_of_edges = if in_rail {
         rolled || (left >= border && bottom > border)
     } else {
-        top < title_h && left >= border && right > border
+        in_row && left >= border && right > border && !on_row_corner(left) && !on_row_corner(right)
     };
     if on_control && clear_of_edges {
         return msg::HTCLIENT;
     }
     if locked {
         // Locked: no resize edges; the title still takes clicks/menus.
-        return if top < title_h || in_rail {
+        return if in_row || in_rail {
             msg::HTCAPTION
         } else {
             msg::HTCLIENT
@@ -182,10 +206,12 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     // content scrolls, the bar takes the pointer in the content area and the border keeps only
     // the outermost few DIPs there. (`scroll_max` lays the content out: asked only near the
     // right edge.)
+    // (The content lies between the row and the opposite edge's border.)
+    let (from_top, from_bottom) = content_margins(below, title_h, border);
     let right_border = if right <= border
-        && top >= title_h.max(border)
+        && top >= from_top
         && !in_rail
-        && bottom > border
+        && bottom > from_bottom
         && v.scroll_max() > 0.0
     {
         (SCROLLBAR_RESIZE_BORDER_DIP * scale).round() as i32
@@ -193,19 +219,26 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         border
     };
     let corner = (RESIZE_CORNER_DIP * scale).round() as i32;
+    // A docked fence is not resized at the side of its strip.
+    let (from_left, from_right) = match v.dock {
+        Some(HorizontalAnchor::Left) => (w, right),
+        Some(HorizontalAnchor::Right) => (left, w),
+        None => (left, right),
+    };
     match resize_edge_at(
-        (left, top, right, bottom),
+        (from_left, top, from_right, bottom),
         (w, h),
         border,
         right_border,
         corner,
+        (top_radius, radius),
     ) {
         // Without a title row the top edge is what moves the fence (GitHub #283: the place
         // of the row did, and that place is the icons' now); the other edges and all four
         // corners size it as before.
         Some(msg::HTTOP) if v.row_gone() => msg::HTCAPTION,
         Some(code) => code,
-        None if top < title_h || in_rail => msg::HTCAPTION,
+        None if in_row || in_rail => msg::HTCAPTION,
         None => msg::HTCLIENT,
     }
 }
@@ -247,10 +280,11 @@ pub(super) fn on_ncmousemove(
         // A title press on a locked fence that turns into a drag: the lock glyph pulses.
         v.note_lock_drag((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         v.forget_arrow_click((msg::lo_i16(lparam), msg::hi_i16(lparam)));
+        v.forget_view_rest((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
-            && (v.tabs_on_rail() || msg::hi_i16(lparam) - top < v.row_h_px());
+            && (v.tabs_on_rail() || v.row_holds_y(msg::hi_i16(lparam) - top));
         let (item, title) = v.set_hover(None, is_title);
         if title {
             let _ = v.redraw_chrome_only();
@@ -309,7 +343,7 @@ pub(super) fn on_ncmousemove(
             && !in_size_move.get()
             && !menu_open.get()
         {
-            arm_peek_open(h, hwnd);
+            arm_peek_open(h, hwnd, v.dock.is_some());
         }
         behavior.note_rolled_title_pointer(v.rolled_up || v.peeking);
         if v.peeking {
@@ -356,7 +390,7 @@ pub(super) fn on_ncmouseleave(
         }
         if !inside {
             v.set_mouse_inside(false);
-            v.lift_peek_block("the pointer left the title row");
+            v.pointer_off("the pointer left the title row");
         }
         // Off the Task View glyph's or the filter tag's caption spot: its infotip goes
         // (WM_MOUSEMOVE decides over the client area).
@@ -426,6 +460,14 @@ pub(super) fn on_nclbuttondown(
         let custom = {
             let mut guard = view.borrow_mut();
             if let Some(v) = guard.as_mut() {
+                // The strip of a docked fence is no title to drag by: the press opens the
+                // fence and keeps it open, as a click on the arrow of a rolled title row does.
+                if v.strip_shows() {
+                    v.strip_pressed = Some(Instant::now());
+                    tracing::info!(fence = %h.fence_id, "docked strip pressed: the fence opens");
+                    queue.push(Command::ToggleRollUp(h.fence_id));
+                    return Some(0);
+                }
                 if v.locked {
                     // No drag, but with 「单击标题时展开」 a click on the title still expands it,
                     // or rolls it up again (the drag handed over on a move is refused by
@@ -586,15 +628,16 @@ pub(super) fn on_nclbuttonup(
 
 pub(super) fn on_nclbuttondblclk(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     wparam: usize,
-    _lparam: isize,
+    lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx { view, queue, .. } = h;
     let fence_id = h.fence_id;
     // A zoomed fence stays where the zoom put it: no title drag, no edge resize, so the
     // rect it goes back to is still the one it came from (`fence_window/zoom.rs`).
-    if view.borrow().as_ref().is_some_and(|v| v.zoom_busy()) {
+    // (Nor does the second click on a strip do anything while the first one opens the fence.)
+    if (view.borrow().as_ref()).is_some_and(|v| v.zoom_busy() || v.strip_shows()) {
         return Some(0);
     }
     // The bottom edge, as Windows' edges stretch a window: the height that shows every icon
@@ -604,6 +647,18 @@ pub(super) fn on_nclbuttondblclk(
         return Some(0);
     }
     if wparam as isize == msg::HTCAPTION {
+        // The second press of a double-click on the view button, whose place the first
+        // click's view change gave to the title: nothing, as on the button itself.
+        let pt = window::screen_to_client(
+            hwnd,
+            pecofence_platform::POINT {
+                x: msg::lo_i16(lparam),
+                y: msg::hi_i16(lparam),
+            },
+        );
+        if (view.borrow().as_ref()).is_some_and(|v| v.view_click_again(pt.x, pt.y)) {
+            return Some(0);
+        }
         let suppressed = view
             .borrow_mut()
             .as_mut()
@@ -634,12 +689,16 @@ pub(super) fn on_nclbuttondblclk(
 // DefWindowProc still sees it.
 pub(super) fn on_ncrbuttondown(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
     h.ncrbutton_press.set(true);
     h.behavior.roll_quick.set(false);
+    // 允许栅栏重叠: as a right press inside the fence (`mouse::on_rbuttondown`).
+    if h.behavior.allow_overlap.get() {
+        h.queue.push(Command::RaiseFence(hwnd));
+    }
     None
 }
 
@@ -724,7 +783,11 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
         let drawn = if v.height_animating() && v.behavior.step_height(hwnd).is_some() {
             // The animation's one resize: the frame draws its steps (`height_step_draw`).
             Ok(())
-        } else if v.height_animating() {
+        } else if v.sizes_change() && v.holds_step() {
+            // A step without a picture (tests, `held_steps`).
+            FenceViewState::trace_height_step(v.fence_id, w, h);
+            Ok(())
+        } else if v.sizes_change() {
             FenceViewState::trace_height_step(v.fence_id, w, h);
             // Frame-clock resize: the content surface is frozen at its
             // expanded size; only the chrome (backdrop, rim) follows.
@@ -798,15 +861,13 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
     Some(0)
 }
 
-pub(super) fn on_move(
-    h: &HandlerCtx,
-    _hwnd: HWND,
-    _wparam: usize,
-    _lparam: isize,
-) -> Option<isize> {
+pub(super) fn on_move(h: &HandlerCtx, hwnd: HWND, _wparam: usize, _lparam: isize) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let mut guard = view.borrow_mut();
+    let mut docked = false;
     if let Some(v) = guard.as_mut() {
+        docked = v.dock.is_some() && v.dragged();
+        v.moved_at = Some(Instant::now());
         if h.behavior.defer_backdrop.get() {
             // Moved by a title drag on a mouse move: the next frame redraws the backdrop.
             v.backdrop_stale = true;
@@ -816,6 +877,10 @@ pub(super) fn on_move(
         }
         v.sync_edge_top();
         v.update_shadow();
+    }
+    drop(guard);
+    if docked {
+        dock::sync_stand_in(view, hwnd);
     }
     Some(0)
 }
@@ -973,7 +1038,7 @@ pub(super) fn on_exitsizemove(
         "move loop ended"
     );
     let group = std::mem::take(&mut *h.group.borrow_mut());
-    let merge_into = if moved && !cancelled && group.is_empty() && !shows_tool(view) {
+    let merge_into = if moved && !cancelled && group.is_empty() {
         merge_target_under_cursor(hwnd)
     } else {
         None
@@ -1193,6 +1258,7 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
         gap: snap_gap_px(behavior.snap_gap_dip.get(), scale),
         dist: (SNAP_DIST_DIP as f32 * scale) as i32,
         align: !snap_paused(),
+        stop: !behavior.allow_overlap.get(),
     });
     let edges = SizingEdges::from_wmsz(wparam);
     let guides = size_among(
@@ -1202,6 +1268,13 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
         &rules,
         near.as_ref(),
     );
+    // An edge that does not snap (snapping off, or Alt held) still gets the line of the edge
+    // the hand put it level with.
+    let guides = if near.as_ref().is_some_and(|n| n.align) {
+        guides
+    } else {
+        edge_guides(rect, &other_fence_rects(hwnd), edges)
+    };
     // A dragged edge stops at the work area (under the taskbar the fence could not be reached,
     // and a restart, which keeps saved rects inside the work area, would move it): the saved
     // rect stays where the window is.
@@ -1256,8 +1329,13 @@ pub(super) fn on_moving(
     }
     let group = h.group.borrow().clone();
     let grab_dpi = h.grab_dpi.get();
+    // The roll the drag began in keeps the fence's bottom edge (向上展开, opened upward).
+    let keeps_bottom = h.roll_in_move.get()
+        && view
+            .try_borrow()
+            .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
     // Drag-to-merge: light up the title of the fence under the cursor.
-    let merge = if group.is_empty() && !shows_tool(view) {
+    let merge = if group.is_empty() {
         merge_target_under_cursor(hwnd)
     } else {
         None
@@ -1276,6 +1354,15 @@ pub(super) fn on_moving(
     let (gx, gy) = grab_offset_for_dpi(grab_offset.get(), grab_dpi, monitors::dpi_for_window(hwnd));
     rect.left = pt.x - gx;
     rect.top = pt.y - gy;
+    if keeps_bottom {
+        // Such a roll changes the height above the title row the pointer holds: the pointer
+        // keeps its distance to the bottom edge, where the row is. From the top edge the row
+        // went down under the pointer by as much as the fence had opened since the press.
+        let at = rect_at_enter.get();
+        let from_bottom = (0, at.bottom - at.top - grab_offset.get().1);
+        let (_, gb) = grab_offset_for_dpi(from_bottom, grab_dpi, monitors::dpi_for_window(hwnd));
+        rect.top = pt.y + gb - h;
+    }
     rect.right = rect.left + w;
     rect.bottom = rect.top + h;
     if !group.is_empty() {
@@ -1312,6 +1399,8 @@ pub(super) fn on_moving(
             snap_gap_px(behavior.snap_gap_dip.get(), scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
         );
+    } else if target == 0 {
+        guides = guides_where_it_stands(rect, hwnd);
     }
     let (radius, hang) = view
         .try_borrow()
@@ -1496,11 +1585,4 @@ pub(super) fn on_dpichanged(
         "fence WM_DPICHANGED"
     );
     Some(0)
-}
-
-/// The window shows a tool (小工具): it joins no tab strip.
-fn shows_tool(view: &ViewCell) -> bool {
-    view.try_borrow()
-        .ok()
-        .is_some_and(|g| g.as_ref().is_some_and(|v| v.shows_tool()))
 }

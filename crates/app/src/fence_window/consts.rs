@@ -3,6 +3,10 @@
 use super::*;
 
 pub(super) const RESIZE_BORDER_DIP: f32 = 6.0;
+/// What a fence answers to `WM_APP_TAB_RAIL` when its title row is along its bottom edge
+/// (`title_below`); -1 is a fence that takes no merge, 0 a row at the top, more the width of
+/// a left tab column.
+pub(super) const TAB_RAIL_ROW_BELOW: i32 = -2;
 /// On a PC that draws without a graphics card: the most icons that glide or fade at once in
 /// a fence's view (`prune_content_motion`); more take their places without the motion. A
 /// screen of 1920 x 1080 shows about 250 cells, so this is most of a screenful there.
@@ -39,6 +43,9 @@ pub(super) const TIP_RETRY_MS: u32 = 100;
 /// Infotip auto-pop (SPI_GETMESSAGEDURATION, default 5 s), comctl32's TTDT_AUTOPOP equivalent;
 /// TTF_TRACK tips do not pop on their own.
 pub(super) const TIMER_TIP_HIDE: usize = 38;
+/// While a row of a plugin's view is dragged among its siblings: Esc is looked for (the fence
+/// need not have the keyboard) and the rows scroll while the pointer rests near an edge.
+pub(super) const TIMER_REORDER: usize = 65;
 /// Overlay scrollbar expand / contract begin delays (WinUI ScrollBarExpandBeginTime 0.4 s and
 /// ScrollBarContractBeginTime 0.5 s): the thumb widens only after the pointer has rested on
 /// it and stays wide for a moment after it leaves.
@@ -162,6 +169,9 @@ pub(super) const TAB_GAP: f32 = 4.0;
 pub(super) const TAB_LEFT: f32 = 8.0;
 /// Right-hand title space reserved for the chevron / rolled item count.
 pub(super) const TAB_RIGHT_RESERVE: f32 = 44.0;
+/// The part of a title row filled by its tabs that stays free before the chevron's room (DIPs):
+/// a handle to move the fence by, as the left tab column keeps one (feedback #286 point 7).
+pub(super) const TAB_HANDLE_W: f32 = 24.0;
 /// Room a scrolled tab strip keeps beside the active tab where more tabs lie behind the strip's
 /// end: 16 DIP of the next tab, then the fade.
 pub(super) const TAB_SCROLL_MARGIN: f32 = 16.0 + pecofence_render::fence_chrome::STRIP_FADE_W;

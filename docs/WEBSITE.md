@@ -13,7 +13,7 @@ The product page at <https://pecofence.jiang.jp> is a static site generated from
 | `site/partials/header.html`, `footer.html` | The header (manual and GitHub links, language picker, download button) and footer, shared by the home page and the manual |
 | `site/assets/base.css` | Tokens, header and footer styles, shared by the home page and the manual |
 | `site/assets/site.css`, `site.js`, `mark.svg` | The home page's styles; the hero trailer's play control, accessible feature tabs and their animations, AI prompt and install command copy buttons, language picker (`site.js` runs on the manual too) and favicon |
-| `site/assets/*.mp4`, `*.jpg`, `panel-*.png`, `wallpaper.jpg` | The 30-second trailer (`promo.mp4`, v3; `--promo-only` re-exports just it and its poster), thirteen feature clips, posters, the three hero fences and the wallpaper, exported by `scripts/make-site-media.py` from the local promo project; the clips and posters of search, dialog jump, smart fences, virtual desktops, loose icons, Ctrl+Z and the tools block come from caption-free renders of their manual lessons (`--lessons-only` re-exports just those, `--lessons-only smart tools` only the ones named) |
+| `site/assets/*.mp4`, `*.jpg`, `panel-*.png`, `wallpaper.jpg` | The 30-second trailer (`promo.mp4`, v3; `--promo-only` re-exports just it and its poster), thirteen feature clips, posters, the three hero fences and the wallpaper, exported by `scripts/make-site-media.py` from the local promo project; the clips of making a fence, tabs, folders and sorting rules and the clips and posters of hiding, search, dialog jump, smart fences, virtual desktops, loose icons, Ctrl+Z and the tools block come from caption-free renders of their manual lessons (`--lessons-only` re-exports just those, `--lessons-only smart tools` only the ones named); `peek.mp4` and `peek.jpg` were recorded with 0.5.7 on a test box, and the script leaves them alone |
 | `site/assets/showcase-wallpaper.jpg` | The hero's backdrop: the original wallpaper from the revision-2 Store scene |
 | `site/i18n/<language>.json` | Copy for each language; `en.json` is the source and every other file must have the same keys |
 | `site/site.json` | Domain, repository URL and the language list |
@@ -58,15 +58,15 @@ in three rows of four; narrower screens scroll them sideways. Each one plays the
 language (an iframe of `manual/?only=<lesson>&embed`, `FEATURE_LESSONS` in
 `build-site.py`), loaded the first time its tab opens; it plays while in view, has
 its own play / pause button and links to the lesson's steps. With JavaScript disabled
-all twelve recordings appear with native video controls instead. Five of their covers
-come from the revision-2 desktop, Peek, tabs, automatic sorting and folder scenes; the
-hide/show cover remains a frame from its existing recording, and the covers of search, dialog
-jump and the four newest cards are frames of their manual lessons.
+all twelve recordings appear with native video controls instead. Four of their covers
+come from the revision-2 desktop, tabs, automatic sorting and folder scenes; the Peek cover is
+a screenshot of 0.5.7, and the covers of hide/show, search, dialog jump and the four newest
+cards are frames of their manual lessons.
 
 Below the gallery, the tools block (`#tools`) shows the manual's tools lesson the way a gallery card
 does (`manual/?only=tools&embed`: Settings › Tools with the plugin store, a To-do and a Weather plugin
 installed; `assets/tools.jpg`, a frame of that lesson, without JavaScript) and lists three tools
-(notes and to-dos, the clock and script fences) side by side. Dialog jump, a switch on
+(notes and to-dos, the clock and plugins of your own) side by side. Dialog jump, a switch on
 Settings › 速览与搜索, has its own card in the gallery (`feature.dialog.*`).
 Its items are drawn like the small details further down, from
 `TOOLS` in `build-site.py` and the `tool.*` keys, with the switch names from `locales/`
@@ -76,8 +76,7 @@ Everything are options of Peek (Settings › 速览与搜索); the search card's
 the user picks it as the shortcut.
 
 Installation requirements expand without JavaScript; the last one names what the
-optional extras need (Everything 1.5 for the whole-computer search, Python or Node.js for
-those scripts). Clipboard
+whole-computer search needs (Everything 1.5). Clipboard
 copying is available on HTTPS and localhost. No external fonts, UI libraries or
 additional build dependencies are required.
 
@@ -95,7 +94,9 @@ The build also writes `update.json`, the app's second source for its update chec
 GitHub's API for the latest release and, without an answer within 8 seconds, this file
 (`parse_site_update` in `crates/core/src/updates.rs`). It holds the version of the latest
 published release, whether that release has a setup, the site's download page, and per language
-the first point of the Store notes of that tag (the line of the app's update card). This is the
+the first point of the Store notes of that tag (the line of the app's update card): for the
+website's languages and for every other language with a file in `docs/store/v2-i18n` (Turkish
+is a display language of the program without pages here; `scripts/test-site-update.py`). This is the
 one step that needs the network: the release comes from GitHub's API (with `GITHUB_TOKEN` or
 `GH_TOKEN` when set, which lifts the limit of 60 requests an hour) and the notes from the tag's
 `docs/store/v2-i18n` files. It never takes the version from the checkout, so the file names a
@@ -140,9 +141,11 @@ any other branch name creates a preview URL.
 
 `.github/workflows/website.yml` runs the same two steps on every push to `main` that
 touches the site, when the release workflow starts it after publishing a release (so
-`update.json` names the new version), and when the plugin repository's index workflow starts it
-after publishing a new plugin list (so `plugins/` follows; that repository's secret
-`SITE_DEPLOY_TOKEN`, a fine-grained token for this repository with **Actions: read and write**).
+`update.json` names the new version), and every hour when the plugin store has published a
+new plugin list since the site's copy was made (so `plugins/` follows within the hour: the job
+`store` compares the signature of `index-3.json` on the store's branch `index` with the site's
+copy and the deployment is skipped when they are the same). The plugin repository starts
+nothing here, so no token of this repository is kept there.
 It needs two repository secrets: `CLOUDFLARE_API_TOKEN`, a token with
 **Account → Cloudflare Pages → Edit**, and `CLOUDFLARE_ACCOUNT_ID`. After deploying it runs
 `scripts/indexnow.py`, which submits every sitemap URL to IndexNow so Bing and Yandex recrawl
@@ -232,8 +235,10 @@ app: check behaviour and UI strings against the code (`crates/app/src/app/menus.
 
 ## Refreshing media
 
-`uv run --with pillow python scripts/make-site-media.py` regenerates the clips, posters, panels and
-wallpaper from `extras/pecofence-promo/public/`, which is a local, ignored directory.
+`uv run --with pillow python scripts/make-site-media.py` regenerates the trailer, panels and
+wallpaper from `extras/pecofence-promo/`, and the feature clips and most of their posters from the
+lesson renders under `.cache/store-trailers/out/en/`; both are local, ignored directories. A file whose
+source is not on the computer stays as it is, and the script prints a line that names both.
 Revision-2 scene captures and original wallpaper under `.cache/store-v2/` supply the
 current hero backdrop and feature covers. Add `--stills-only` to update only these images
 without re-encoding the unchanged videos.

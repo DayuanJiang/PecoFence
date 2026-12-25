@@ -47,9 +47,36 @@ pub(crate) unsafe fn remove_requested_filter(webview: &ICoreWebView2, uri: impl 
 
 /// A resource request intercepted by [`WebView::on_web_resource_requested`],
 /// exposing the requested URI, HTTP method, and headers.
-pub struct WebResourceRequest(pub(crate) ICoreWebView2WebResourceRequest);
+pub struct WebResourceRequest(
+    pub(crate) ICoreWebView2WebResourceRequest,
+    ICoreWebView2WebResourceRequestedEventArgs,
+    ICoreWebView2Environment,
+);
+
+/// A request kept waiting after its handler returned ([`WebResourceRequest::later`]).
+pub struct LaterResponse(
+    ICoreWebView2WebResourceRequestedEventArgs,
+    ICoreWebView2Environment,
+    Deferral,
+);
+
+impl LaterResponse {
+    /// Answers the request, on the WebView's thread.
+    pub fn respond(self, response: WebResourceResponse) -> Result<()> {
+        let response = unsafe { response.into_response(&self.1)? };
+        unsafe { self.0.SetResponse(&response).ok()? };
+        self.2.complete()
+    }
+}
 
 impl WebResourceRequest {
+    /// Keeps the request waiting when the handler returns `None` (WebView2's deferral): it is
+    /// answered by [`LaterResponse::respond`], for a body that is read on another thread.
+    pub fn later(&self) -> Result<LaterResponse> {
+        let deferral = Deferral::new(unsafe { self.1.GetDeferral()? });
+        Ok(LaterResponse(self.1.clone(), self.2.clone(), deferral))
+    }
+
     /// Returns the absolute URI of the requested resource.
     pub fn uri(&self) -> String {
         unsafe { string::take_result(self.0.Uri()) }
@@ -207,7 +234,8 @@ impl ICoreWebView2WebResourceRequestedEventHandler_Impl for WebResourceRequested
         args: Ref<ICoreWebView2WebResourceRequestedEventArgs>,
     ) -> Result<()> {
         let args = args.ok()?;
-        let request = WebResourceRequest(unsafe { args.Request()? });
+        let request =
+            WebResourceRequest(unsafe { args.Request()? }, args.clone(), self.environment.clone());
 
         if let Some(response) = (*self.handler.borrow_mut())(request) {
             let response = unsafe { response.into_response(&self.environment)? };

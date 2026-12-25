@@ -105,8 +105,11 @@ function PartW() {
   $r = PsFence 60
   $cx = $r.x + 140; $cy = $r.y + 180
   [G]::MoveTo($cx, $cy)
-  $wait = 17000 - ((PsNow) - $t0); if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
-  Log "fence $($r.x),$($r.y),$($r.w),$($r.h); dumps run from about 15 s to 90 s after the start; now $([int]((PsNow) - $t0)) ms"
+  # The dumps begin 14 s after the app's own start. A first start that Windows holds for seconds (an
+  # antivirus's look at a new file) moves them that much later: the notches wait for the first dump.
+  for ($k = 0; $k -lt 150 -and (PsSamples $PsTitle $t0).Count -eq 0; $k++) { Start-Sleep -Milliseconds 200 }
+  Start-Sleep -Milliseconds 1500
+  Log "fence $($r.x),$($r.y),$($r.w),$($r.h); the dumps run for 75 s from their first one, $((PsSamples $PsTitle $t0).Count) so far; now $([int]((PsNow) - $t0)) ms after the start was asked for"
 
   Case 'W1 one notch from rest'
   $from = PsTop

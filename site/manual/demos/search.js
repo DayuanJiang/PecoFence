@@ -19,10 +19,10 @@
     const FENCES = [
         { x: 16, y: 24, w: 168, h: 124, title: '程序', items: [['url', '项目主页'], ['exe', '截图工具']] },
         { x: 16, y: 160, w: 168, h: 204, title: '文件夹', items: [['folder', '工作资料'], ['folder', '照片'], ['folder', '合同']] },
-        { x: 616, y: 24, w: 168, h: 284, title: '文件与文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
+        { x: 616, y: 24, w: 168, h: 284, title: '文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
             ['docx', NAME], ['xlsx', '预算.xlsx'], ['pdf', '发票.pdf'], ['txt', '待办.txt']] },
     ];
-    const HIT = [2, 2];                                       // fence 文件与文档, item 会议记录.docx
+    const HIT = [2, 2];                                       // fence 文档, item 会议记录.docx
     // Everything's rows: name, folder (the row's second line), icon
     const FOUND = [['xlsx', '会议记录 2025.xlsx', 'D:\\项目\\2025'], ['docx', '会议记录模板.docx', 'D:\\模板']];
     // Everything finds these two and the fence's own file: 「共 3 个」 counts all three, and the
@@ -110,13 +110,8 @@
     });
 
     // The type tabs give up padding before the keys at their right run out of room
-    // (peek_search.rs); the bottom bar keeps its keys clear of the count; a row's second line
-    // shows whole, as it does in the app.
-    function fit(r) {
-        r.rows.forEach(o => {
-            show(o.n, true);
-            shrink(o.detail, () => o.detail.scrollWidth <= o.detail.clientWidth);
-        });
+    // (peek_search.rs).
+    function fitTabs(r) {
         shrink(r.tabbar, () => {
             r.tabs.style.setProperty('--pad', '0px');
             const spare = BOX.w - 24 - 6 - r.tabKeys.offsetWidth - r.tabs.offsetWidth;
@@ -124,7 +119,33 @@
             r.tabs.style.setProperty('--pad', Math.min(8, Math.max(2, pad)).toFixed(2) + 'px');
             return pad >= 2;
         });
+    }
+
+    // The bottom bar keeps its keys clear of the count; a row's second line shows whole, as it
+    // does in the app.
+    function fit(r) {
+        r.rows.forEach(o => {
+            show(o.n, true);
+            shrink(o.detail, () => o.detail.scrollWidth <= o.detail.clientWidth);
+        });
+        fitTabs(r);
         shrink(r.bar, () => r.barKeys.offsetWidth + r.count.offsetWidth + 10 <= BOX.w - 24);
+    }
+
+    // The box with nothing typed (`says`: what can be searched), also in the 速览 lesson (peek.js).
+    function emptyBox(parent, says) {
+        const r = { box: el('div', 'sr-box', parent) };
+        size(r.box, BOX.w, BOX.h + TABS_H);
+        el('div', 'sr-glyph', r.box).innerHTML = MAG;
+        r.typed = el('div', 'sr-q', r.box);
+        r.hint = el('div', 'sr-q sr-hint', r.box, says);
+        r.caret = el('div', 'sr-caret', r.box);
+        el('div', 'sr-line', r.box);
+        r.tabbar = el('div', 'sr-tabbar', r.box);
+        r.tabs = el('div', 'sr-tabs', r.tabbar);
+        TABS.forEach((label, i) => el('span', i ? null : 'on', r.tabs, label.split('\x04').pop()));
+        r.tabKeys = el('div', 'sr-tabkeys', r.tabbar, 'Ctrl+Tab');
+        return r;
     }
 
     function sheet(parent) {
@@ -163,18 +184,8 @@
 
         r.q = query();
         const pinyin = r.q === 'hyjl';
-        r.box = el('div', 'sr-box', S);
-        size(r.box, BOX.w, BOX.h + TABS_H);
-        el('div', 'sr-glyph', r.box).innerHTML = MAG;
-        r.typed = el('div', 'sr-q', r.box);
-        // the empty box says what can be typed (whole-computer search on, Everything running)
-        r.hint = el('div', 'sr-q sr-hint', r.box, '搜索栅栏和整台电脑，可以用拼音');
-        r.caret = el('div', 'sr-caret', r.box);
-        el('div', 'sr-line', r.box);
-        r.tabbar = el('div', 'sr-tabbar', r.box);
-        r.tabs = el('div', 'sr-tabs', r.tabbar);
-        TABS.forEach((label, i) => el('span', i ? null : 'on', r.tabs, label.split('\x04').pop()));
-        r.tabKeys = el('div', 'sr-tabkeys', r.tabbar, 'Ctrl+Tab');
+        // whole-computer search on, Everything running
+        Object.assign(r, emptyBox(S, '搜索栅栏和整台电脑，可以用拼音'));
         r.rows = [
             row(r.box, { kind: 'docx', name: NAME, detail: FENCES[2].title, head: '栅栏里', key: 1 }),
             ...FOUND.map(([kind, name, detail], i) => row(r.box, { kind, name, detail, key: i + 2,
@@ -285,5 +296,6 @@
         drawPointer(r.ptr, t, { x: 700, y: 384 }, {});
     }
 
+    PM.searchBox = { emptyBox, fitTabs, BOX };
     PM.register('search', { duration: D, poster: 3.0, build, render });
 })();

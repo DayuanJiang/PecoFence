@@ -514,6 +514,11 @@ mod ipc {
                 patch_settings_path(&Settings::default(), "idleOpacity", json!(opacity)).unwrap();
             assert_eq!(patched.idle_opacity, opacity as f32);
         }
+        // A roll speed nobody knows is refused instead of being read as the default.
+        let err = patch_settings_path(&Settings::default(), "rollUp.rollSpeed", json!("quick"))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
+        assert!(err.message.contains("instant"), "{}", err.message);
         // A size stored outside the range blocks only a change of the size itself; any other
         // change rounds it into the range, as loading the file does.
         let stored = Settings {
@@ -542,10 +547,57 @@ mod ipc {
         }
         let patched = patch_settings_path(&Settings::default(), "snapping.gapPx", json!(64));
         assert_eq!(patched.unwrap().snapping.gap_px, 64);
+        // null as 恢复默认 on the page: 默认图标大小 is what it was before 用于新栅栏.
+        let mut kept = Settings::default();
+        let geometry = pecofence_core::NormGeometry {
+            monitor: "m".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+            work_w: 1920.0,
+            work_h: 1040.0,
+            anchor: pecofence_core::Anchor::LeftTop,
+        };
+        let mut tuned =
+            pecofence_core::Fence::new("Tuned", pecofence_core::FenceKind::Virtual, geometry);
+        tuned.view.icon_size = 96;
+        kept.take_new_fences(&tuned, &tuned);
+        assert_eq!(kept.icon_size, 96);
+        let back = patch_settings_path(&kept, "newFences", json!(null)).unwrap();
+        assert_eq!(back, Settings::default());
+        // 0.5 is one screen pixel: a switch beside a gap of 1, which any other gap ends.
+        let patch = |from: &Settings, path: &str, value| patch_settings_path(from, path, value);
+        let half = patch(&Settings::default(), "snapping.gapPx", json!(0.5)).unwrap();
+        assert_eq!(
+            (half.snapping.gap_px, half.snapping.one_pixel_gap),
+            (1, true)
+        );
+        let on = patch(&Settings::default(), "snapping.onePixelGap", json!(true)).unwrap();
+        assert_eq!(on, half);
+        let one = patch(&half, "snapping.gapPx", json!(1)).unwrap();
+        assert_eq!(
+            (one.snapping.gap_px, one.snapping.one_pixel_gap),
+            (1, false)
+        );
+        assert!(patch(&half, "snapping.gapPx", json!(1.5)).is_err());
         // One already stored outside them does not block other paths.
         let mut stored = Settings::default();
         stored.snapping.gap_px = 1000;
         assert!(patch_settings_path(&stored, "peek.dim", json!(false)).is_ok());
+
+        // 栅栏圆角 takes its two words or a radius.
+        let own = patch(&Settings::default(), "fenceCorners", json!(12)).unwrap();
+        assert_eq!(own.fence_corners, pecofence_core::FenceCorners::Px(12));
+        for bad in [json!(29), json!(-1), json!(1.5), json!("round")] {
+            let err = patch(&Settings::default(), "fenceCorners", bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::ValidationFailed);
+            assert!(
+                err.message.contains("followTheme, square or"),
+                "{}",
+                err.message
+            );
+        }
 
         // Enum paths: the serde error names the variants.
         let err = patch_settings_path(&Settings::default(), "theme", json!("neon")).unwrap_err();
@@ -661,8 +713,10 @@ mod ipc {
             "labelLines",
             "titleOnHover",
             "transparentOnHover",
+            "blendIcons",
             "expandUpward",
             "raiseOnHover",
+            "dock",
             "portalTitleIcon",
         ] {
             assert!(allowed.as_array().unwrap().contains(&json!(p)), "{allowed}");
@@ -791,6 +845,21 @@ mod ipc {
         assert_eq!(
             parse_fence_prop("raiseOnHover", &json!(true)).unwrap(),
             FenceProp::RaiseOnHover(true)
+        );
+        for (value, side) in [
+            ("left", Some(pecofence_core::HorizontalAnchor::Left)),
+            ("right", Some(pecofence_core::HorizontalAnchor::Right)),
+            ("none", None),
+        ] {
+            assert_eq!(
+                parse_fence_prop("dock", &json!(value)).unwrap(),
+                FenceProp::Dock(side)
+            );
+        }
+        let err = parse_fence_prop("dock", &json!("top")).unwrap_err();
+        assert_eq!(
+            err.details.unwrap()["allowed"],
+            json!(["left", "right", "none"])
         );
         assert_eq!(
             parse_fence_prop("expandUpward", &json!("up"))

@@ -41,6 +41,11 @@ pub fn back_color(dark: bool) -> u32 {
     if dark { 0x0032_3232 } else { 0x00FB_FBFB }
 }
 
+/// Its text colour (COLORREF).
+pub fn text_color(dark: bool) -> u32 {
+    if dark { 0x00FF_FFFF } else { 0x001B_1B1B }
+}
+
 /// The code a key handler gets for the menu key or Shift+F10 (a `WM_CONTEXTMENU` from the
 /// keyboard). Outside the virtual-key range; returning true keeps the control's own text menu
 /// away. A right-click always gives the text menu.
@@ -222,7 +227,7 @@ impl EditControl {
     ) -> Result<Self> {
         let class = to_wide("EDIT");
         let text_w = to_wide(text);
-        let text_color = if dark { 0x00FF_FFFF } else { 0x001B_1B1B };
+        let text_color = text_color(dark);
         let back_color = back_color(dark);
         // SAFETY: standard control creation; all buffers outlive the calls.
         unsafe {
@@ -264,12 +269,12 @@ impl EditControl {
         }
     }
 
-    /// The control's window.
+    /// Whether the control has the keyboard.
+    /// The control's window (a picker over it takes its font).
     pub fn window(&self) -> HWND {
         self.hwnd
     }
 
-    /// Whether the control has the keyboard.
     pub fn has_focus(&self) -> bool {
         // SAFETY: plain FFI call.
         unsafe { GetFocus() == self.hwnd }
@@ -323,6 +328,52 @@ impl EditControl {
             );
             let _ = DeleteObject(HGDIOBJ(self.font.0));
             self.font = font;
+        }
+    }
+
+    /// [`Self::set_font_weight`] with grey-scale smoothing: a box over text that the fence
+    /// draws in grey-scale (a plugin's box), so that opening it does not turn the text's
+    /// edges to ClearType's colours.
+    pub fn set_font_grey(&mut self, face: &str, font_dip: f32, dpi: u32, weight: i32) {
+        // (Measured 2026-12-17 on the same line at rest and open, as solid stroke pixels:
+        // grey-scale keeps 52 % of a Latin line and 85 % of a Chinese one over a light field,
+        // 106 % and 94 % over a dark one, without colour; ClearType, ClearType natural and
+        // proof quality are one and the same there: 99 % and 98 % light, 83 % and 78 % dark,
+        // with red and blue up to 153 levels apart at the strokes' edges.)
+        const ANTIALIASED_QUALITY: u32 = 4;
+        // SAFETY: plain GDI and message calls; the old font goes once the control has the new.
+        unsafe {
+            let font = make_font_smoothed(face, font_dip, dpi, weight, ANTIALIASED_QUALITY);
+            if font.0.is_null() {
+                return;
+            }
+            SendMessageW(
+                self.hwnd,
+                WM_SETFONT as u32,
+                WPARAM(font.0 as usize),
+                LPARAM(1),
+            );
+            let _ = DeleteObject(HGDIOBJ(self.font.0));
+            self.font = font;
+        }
+    }
+
+    /// Where the control lays its text out: its formatting rectangle (px, in the control) and
+    /// its left and right margins. For the log.
+    pub fn format_rect(&self) -> (RECT, (u32, u32)) {
+        const EM_GETRECT: u32 = 0x00B2;
+        const EM_GETMARGINS: u32 = 0x00D4;
+        let mut r = RECT::default();
+        // SAFETY: plain messages to our control; `r` outlives the call.
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                EM_GETRECT,
+                WPARAM(0),
+                LPARAM(&mut r as *mut RECT as isize),
+            );
+            let m = SendMessageW(self.hwnd, EM_GETMARGINS, WPARAM(0), LPARAM(0)).0 as u32;
+            (r, (m & 0xFFFF, m >> 16))
         }
     }
 
@@ -501,10 +552,27 @@ impl EditControl {
         self.back_color
     }
 
+    /// Gives the box another ground (COLORREF) than `dark` chose: a plugin's box takes its
+    /// field's. Call it before the control is shown.
+    pub fn set_back_color(&mut self, color: u32) {
+        // SAFETY: the old brush is ours and no DC holds it before the control is shown.
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(self.brush.0));
+            self.brush = CreateSolidBrush(COLORREF(color));
+        }
+        self.back_color = color;
+    }
+
     /// Gives the text another colour (COLORREF) than `dark` chose: a box over text that is
     /// drawn in a colour of its own (an item's name). Call it before the control is shown.
     pub fn set_text_color(&mut self, color: u32) {
         self.text_color = color;
+    }
+
+    /// Whether the input method is composing in the box now, or a word it has committed is
+    /// still arriving (its text is not final).
+    pub fn composing(&self) -> bool {
+        composing(self.hwnd)
     }
 
     pub fn text(&self) -> String {
@@ -524,6 +592,18 @@ impl EditControl {
         // SAFETY: plain FFI call on our control; the subclass goes with it in `drop`.
         unsafe {
             let _ = SetWindowSubclass(self.hwnd, Some(notify_proc), 2, message as usize);
+        }
+    }
+
+    /// The control and the window around it stay on the screen, and the mouse goes through both:
+    /// the window at the point is the one under them. (Switched off with `EnableWindow` they
+    /// would still be found there, and a click would be lost.)
+    pub fn let_through(&self) {
+        // SAFETY: plain FFI calls on our control and its parent; the subclass goes with them.
+        unsafe {
+            for hwnd in [self.hwnd, GetParent(self.hwnd)] {
+                let _ = SetWindowSubclass(hwnd, Some(through_proc), 0, 0);
+            }
         }
     }
 
@@ -665,6 +745,22 @@ pub fn caret_blink_ms() -> Option<u32> {
 /// # Safety
 /// A plain GDI call; the caller owns the font and deletes it.
 unsafe fn make_font(face: &str, font_dip: f32, dpi: u32, weight: i32) -> HFONT {
+    // SAFETY: as for the call below.
+    unsafe { make_font_smoothed(face, font_dip, dpi, weight, CLEARTYPE_QUALITY as u32) }
+}
+
+/// [`make_font`] with the smoothing given (ClearType, or grey-scale as Direct2D draws a
+/// fence's text).
+///
+/// # Safety
+/// A plain GDI call; the caller owns the font and deletes it.
+unsafe fn make_font_smoothed(
+    face: &str,
+    font_dip: f32,
+    dpi: u32,
+    weight: i32,
+    quality: u32,
+) -> HFONT {
     let face = to_wide(face);
     // SAFETY: the face buffer outlives the call.
     unsafe {
@@ -680,7 +776,7 @@ unsafe fn make_font(face: &str, font_dip: f32, dpi: u32, weight: i32) -> HFONT {
             DEFAULT_CHARSET as u32,
             OUT_DEFAULT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
+            quality,
             (DEFAULT_PITCH | FF_DONTCARE) as u32,
             PCWSTR(face.as_ptr()),
         )
@@ -705,6 +801,48 @@ impl Drop for EditControl {
             let _ = DeleteObject(HGDIOBJ(self.brush.0));
         }
     }
+}
+
+/// [`EditControl::composing`] for the control `hwnd`.
+fn composing(hwnd: HWND) -> bool {
+    crate::ime::composing(hwnd) || WORD_ARRIVING.get().0 == hwnd.0 as isize
+}
+
+/// Counts the characters of a committed word on their way into the control (`WORD_ARRIVING`),
+/// before the control handles `msg`.
+fn count_word_arriving(hwnd: HWND, msg: u32, wparam: WPARAM) {
+    let (control, left) = WORD_ARRIVING.get();
+    let own = control == hwnd.0 as isize;
+    if msg == WM_IME_CHAR {
+        WORD_ARRIVING.set((hwnd.0 as isize, if own { left + 1 } else { 1 }));
+    } else if msg == WM_CHAR as u32 && own {
+        WORD_ARRIVING.set(if left > 1 {
+            (control, left - 1)
+        } else {
+            (0, 0)
+        });
+    } else if msg == WM_KEYDOWN as u32 && own && wparam.0 as u32 != crate::ime::VK_PROCESSKEY {
+        // A key is read after the characters that were posted before it: none is on its way.
+        // Not so the key that chose the word: the input method can be done with it before the
+        // control hears of it, and then it comes between the word and its characters.
+        WORD_ARRIVING.set((0, 0));
+    }
+}
+
+/// [`EditControl::let_through`].
+unsafe extern "system" fn through_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _refdata: usize,
+) -> LRESULT {
+    if msg == crate::msg::WM_NCHITTEST {
+        return LRESULT(crate::msg::HTTRANSPARENT);
+    }
+    // SAFETY: the next handler in the subclass chain gets the message unchanged.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 /// [`EditControl::notify_changes`]: after a message that can change what the control holds
@@ -768,6 +906,13 @@ thread_local! {
     /// character, which comes next: it must not break the line as well (a note's control
     /// takes line breaks) or undo a second time (the control undoes on Ctrl+Z's character).
     static KEY_HANDLED: std::cell::Cell<(isize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// A word an input method has committed is on its way into a control: the control and
+    /// how many of its characters are still to come. Windows hands the control a committed
+    /// word as one `WM_IME_CHAR` a character, all at once, and turns each into a posted
+    /// `WM_CHAR`; the control puts in one character a `WM_CHAR` and tells its parent
+    /// `EN_CHANGE` after each. Until the last one is in, the text is half a word that the
+    /// user never chose (你 of 你好): [`EditControl::composing`] says so.
+    static WORD_ARRIVING: std::cell::Cell<(isize, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
@@ -897,6 +1042,7 @@ unsafe extern "system" fn subclass_proc(
         // SAFETY: plain calls on the control's own window.
         unsafe { hint_before_composition(hwnd) };
     }
+    count_word_arriving(hwnd, msg, wparam);
     // SAFETY: as `handle`'s.
     let result = unsafe { handle(hwnd, msg, wparam, lparam, refdata) };
     // SAFETY: plain calls on the control's own window.
@@ -1069,6 +1215,67 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: 
 #[cfg(test)]
 mod tests {
     use super::word_start_before;
+    use super::*;
+    use crate::window::{ClassOptions, WindowBuilder, WindowClass, style};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A word of two characters committed by an input method, as Windows hands it to the
+    /// control (one `WM_IME_CHAR` a character, then their posted `WM_CHAR`s): the parent hears
+    /// `EN_CHANGE` twice, and the control says that the text is not final at the first (你 of
+    /// 你好) and that it is at the second. A light plugin's `input` event goes by that.
+    #[test]
+    fn a_committed_word_is_final_only_when_its_last_character_is_in() -> Result<()> {
+        let class = WindowClass::register("PecoFence.Test.EditWord", ClassOptions::default())?;
+        let heard: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+        let seen = heard.clone();
+        let parent = WindowBuilder::new(&class)
+            .style(style::POPUP)
+            .ex_style(style::EX_TOOLWINDOW)
+            .bounds(100, 100, 300, 40)
+            .create(Box::new(move |_, message, wparam, lparam| {
+                if message == WM_COMMAND as u32 && crate::msg::hi_u16(wparam) == EN_CHANGE {
+                    let control = HWND(lparam as *mut core::ffi::c_void);
+                    seen.borrow_mut()
+                        .push((window_text(control), composing(control)));
+                }
+                None
+            }))?;
+        fn no_key(_: u32) -> bool {
+            false
+        }
+        let control = EditControl::create(parent.hwnd(), 300, 40, 96, 14.0, "", false, no_key)?;
+        // SAFETY: plain message calls on the control of this thread; `msg` is a local.
+        unsafe {
+            for unit in "你好".encode_utf16() {
+                SendMessageW(control.hwnd, WM_IME_CHAR, WPARAM(unit as usize), LPARAM(1));
+            }
+            // The Space that chose the word can reach the control only now.
+            let space = WPARAM(crate::ime::VK_PROCESSKEY as usize);
+            SendMessageW(control.hwnd, WM_KEYDOWN as u32, space, LPARAM(1));
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE as u32).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        assert_eq!(
+            *heard.borrow(),
+            [("你".to_string(), true), ("你好".to_string(), false)]
+        );
+        // A character typed after it is final at once.
+        // SAFETY: as above.
+        unsafe {
+            SendMessageW(
+                control.hwnd,
+                WM_CHAR as u32,
+                WPARAM('a' as usize),
+                LPARAM(1),
+            )
+        };
+        assert_eq!(heard.borrow().last(), Some(&("你好a".to_string(), false)));
+        Ok(())
+    }
 
     fn start(text: &str, caret: usize) -> usize {
         let units: Vec<u16> = text.encode_utf16().collect();

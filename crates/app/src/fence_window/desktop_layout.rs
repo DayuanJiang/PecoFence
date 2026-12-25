@@ -489,18 +489,18 @@ impl FenceViewState {
             .map(|(w, win)| w.or(*win))
             .collect();
         // A place on another monitor only says where to look: it never takes the cell of an
-        // icon that stands there on this one.
+        // icon that stands there on this one. So does a place where another icon has its saved
+        // cell (icons that came back from a fence, feedback #357).
+        let saved: HashSet<(i32, i32)> = wanted.iter().flatten().copied().collect();
         let near: Vec<bool> = self
             .items
             .iter()
-            .zip(&wanted)
-            .map(|(it, w)| {
+            .zip(wanted.iter().zip(&from_windows))
+            .map(|(it, (w, win))| {
+                let at = area.windows.as_ref().and_then(|win| win.places.get(&it.id));
                 w.is_none()
-                    && area
-                        .windows
-                        .as_ref()
-                        .and_then(|win| win.places.get(&it.id))
-                        .is_some_and(|at| !grid.on_work(*at))
+                    && (at.is_some_and(|at| !grid.on_work(*at))
+                        || win.is_some_and(|cell| saved.contains(&cell)))
             })
             .collect();
         // A right-click on the desktop a moment ago (#238): the new icons go to the free cell
@@ -563,6 +563,9 @@ impl FenceViewState {
                 rows = grid.rows,
                 covered = area.covered.len(),
                 first = ?changes.first().map(|c| c.1),
+                // Whether the added icons had their places on the Windows desktop to go by;
+                // without them (and without a right-click) they take the first free cells.
+                windows_places = area.windows.is_some(),
                 "free placement: cells placed"
             );
             self.queue.push(Command::DesktopCellsPlaced {
@@ -667,6 +670,20 @@ impl FenceViewState {
                 Some((it.id, (cx - px, cy - py)))
             })
             .collect()
+    }
+
+    /// Whether the fence shows rows (a list), and how far below the centre of a cell the middle of
+    /// its icon's picture is (px; above it in the icons view, where the name is under it).
+    pub(super) fn dragged_picture(&self) -> (bool, i32) {
+        let scale = self.scale();
+        match self.layout(self.content_size_px().0 as f32 / scale) {
+            ItemLayout::Grid(grid) => {
+                let m = &grid.metrics;
+                let down = m.icon_top + (m.icon - m.cell_h) / 2.0;
+                (false, (down * scale).round() as i32)
+            }
+            ItemLayout::Rows { .. } => (true, 0),
+        }
     }
 
     /// 像桌面一样排列: how many more icons find a whole cell on the screen, one that no other
@@ -971,6 +988,7 @@ mod tests {
             spacing,
             icon_align: pecofence_core::IconAlign::Left,
             layout: ViewLayout::Icons,
+            blend_icons: true,
         };
         let work = rect(0, 0, 1000, 404);
         let rows = |g: GridSpec| {
@@ -1007,6 +1025,7 @@ mod tests {
             spacing: 0,
             icon_align: pecofence_core::IconAlign::Left,
             layout: ViewLayout::Icons,
+            blend_icons: true,
         }
         .metrics(16.0);
         let cell = CellRect {
@@ -1249,25 +1268,6 @@ mod tests {
         );
         // Without the mark it was the other way round: the first in the list took 0,0.
         assert_eq!(g.place(&[from_left, bin], &[])[0], (0, 0));
-    }
-
-    /// After a scale change Explorer reports its spacing in the scale it started at (measured on
-    /// the test box): 76 x 104 at 150 % with icons 114 x 156 apart, 114 x 153 back at 100 %.
-    #[test]
-    fn windows_spacing_follows_the_monitor_scale() {
-        let at = |spacing, explorer_dpi| WindowsIconPlaces {
-            spacing,
-            explorer_dpi,
-            places: BTreeMap::new(),
-        };
-        assert_eq!(at((76, 104), Some(96)).spacing_at(1.5), (114, 156));
-        assert_eq!(at((114, 153), Some(144)).spacing_at(1.0), (76, 102));
-        assert_eq!(at((114, 156), Some(144)).spacing_at(1.5), (114, 156));
-        assert_eq!(
-            at((76, 102), None).spacing_at(1.5),
-            (76, 102),
-            "not known: as reported"
-        );
     }
 
     #[test]

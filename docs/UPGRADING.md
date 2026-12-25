@@ -32,7 +32,8 @@ reached, the fences stay as they were and keep working. The fences keep their pl
 and name; the text of a note stays where it always was (`notes` in `config.json`). Before the first
 fence moves, PecoFence saves the snapshot 「升级为插件之前」 (Settings › 布局与备份): restoring it
 brings the tools back as they were, until the configuration comes in again at the next start.
-Script fences of your own, and examples you edited, stay script fences (「用自己的脚本」).
+Script fences of your own, and examples you edited, stay script fences (「用自己的脚本」). They are
+deprecated since 0.5.7: they keep running as they are, and you have nothing to do.
 
 Plugins and their data live in the configuration folder: `plugins\<id>\<version>\` and
 `plugins-data\<id>\`. The ZIP edition keeps them in its `config` folder beside the executable.
@@ -321,6 +322,38 @@ fences and saves there: Windows hands a packaged program the real folder when it
 none of the same name (measured with the published 0.5.5 from the Microsoft Store). The folder
 `PecoFence.before-shared` in the package folder stays as it is; no version reads it.
 
+## Going back to 0.5.6
+
+A light plugin loaded from a local folder (Settings › 小工具 › 加载本地插件…) comes with 0.5.7;
+0.5.6 loads web plugins that way and no light ones. Back in 0.5.6 such a plugin does not run:
+its fences stay and say 这个插件还没有安装, and Settings asks for its folder again, which 0.5.6
+then refuses. Its registration, its approval, its fences and what it saved stay where they
+are for the later version. (Read from the code of 0.5.6; this trip was not run.)
+
+Tool and plugin fences that are tabs of a group come with 0.5.7 (0.5.6 and earlier merge only
+fences of icons). 0.5.6 opens such a configuration and keeps the groups: a note, a clock and a
+script fence show in their tabs, and back in 0.5.7 the groups are as they were. A light plugin
+whose tab is not the one shown when 0.5.6 starts shows its first view there and stands still
+(0.5.6 does not tell it that its tab shows). (Run on a test PC with the released 0.5.6: the
+steps file tool-tabs.ps1, Run=D. Web plugins as tabs were not tried in 0.5.6.)
+
+The rule condition 「从网上下载的文件」 comes with 0.5.7. 0.5.6 opens a configuration with such a rule
+and shows it as a rule for no extension, which takes no file: downloads go by the other rules. Its
+first save writes the rule that way, so back in 0.5.7 the condition has to be picked again (or the
+copy in the `backups` folder restored, see below). (Run on a test PC with a build that has no such
+condition: the steps file web-downloads.ps1, Part=O.)
+
+新栅栏也用这些设置 (Settings › 栅栏) and a 栅栏间距 of 0.5 px come with 0.5.7. 0.5.6 reads the file: every fence
+keeps the look it has, new fences are plain ones again (with 默认图标大小 as the button set it), and
+the gap is 1 px. The first save of 0.5.6 drops both, so they are to be set again in the later
+version. (Run on a test PC with the released 0.5.6: fb286-new-fences.ps1 and
+gh269-one-pixel-gap.ps1, Part=O.)
+
+A fence docked at the left or right edge of the screen comes with 0.5.7. In 0.5.6 it is a
+rolled-up title row at that edge, which opens downward; once 0.5.6 has saved the
+configuration, the fence is no longer docked in 0.5.7 either. (Run on a test PC with the released
+0.5.6.)
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in
@@ -348,7 +381,9 @@ The Microsoft Store edition has no entry of its own: Windows starts it by the pa
 startup task, and 「随 Windows 启动」 follows the switch Windows keeps for it. From its 0.5.6
 package on, the Store edition also registers a task in Windows' Task Scheduler while that
 switch is on, `PecoFence start at sign-in (<user name>)`, which starts it sooner after the
-sign-in; switching 「随 Windows 启动」 off deletes the task. After the Store app was
+sign-in; switching 「随 Windows 启动」 off deletes the task. The same package has a second
+entry in the Start menu, 「PecoFence 设置」 (PecoFence Settings): it opens the settings window
+of the running PecoFence, and starts PecoFence when it does not run. After the Store app was
 uninstalled, or replaced by a package of 0.5.5 or earlier, the task is still in the Task
 Scheduler's library and starts nothing: the program it names went with the package. Windows
 deletes it 30 days after PecoFence's last start, and it can be deleted there by hand before.

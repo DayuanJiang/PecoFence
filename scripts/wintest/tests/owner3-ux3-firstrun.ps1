@@ -638,7 +638,7 @@ function FrChecks() {
   $now = Fg
   [G]::Press(0x27); Start-Sleep -Milliseconds 500
   $w = DumpOf 'Kb' 4
-  Check 'C5 opened from a fence: after Esc that fence has the keyboard and Right moves on' ($was -match "PecoFence.Fence 'Kb'" -and $during -match 'PeekDimmer' -and $now -eq $was -and (FkFocus $w) -ne $name -and (DumpVal $w 'selected') -eq '1') "before=$was during=$during after=$now focused=[$(FkFocus $w)] (was [$name])"
+  Check 'C5 opened from a fence: after Esc that fence has the keyboard and Right moves on' ($was -match "PecoFence.Fence 'Kb'" -and $during -match 'Peek(Dimmer|Search)' -and $now -eq $was -and (FkFocus $w) -ne $name -and (DumpVal $w 'selected') -eq '1') "before=$was during=$during after=$now focused=[$(FkFocus $w)] (was [$name])"
 
   # C4: 退出 in the tray menu. File Explorer shows its icons about a third of a second after it
   # is asked; the fences used to be gone after 167 ms, and the desktop was empty in between.

@@ -22,8 +22,8 @@ const CMD_PEEK: u32 = 10;
 const CMD_WINDOWS_DESKTOP: u32 = 15;
 /// 新建便签 (tray menu; only while 小工具 is on).
 const CMD_NEW_NOTE: u32 = 16;
-/// The tray's 新建小工具 submenu: 20 and the `TOOL_MENU_ENTRIES` - 1 ids after it (see
-/// `App::new_tool_submenu`).
+/// The tray's 新建小工具: 20 and the `TOOL_MENU_ENTRIES` - 1 ids after it (see
+/// `App::add_new_tool`).
 const CMD_NEW_TOOL: u32 = 20;
 /// Tray 「在桌面显示文件夹」 entries: 11..=14 (see `App::show_folder_submenu`).
 const CMD_SHOW_FOLDER: u32 = 11;
@@ -37,6 +37,11 @@ const CMD_ITEM_OPEN: u32 = 100;
 const CMD_ITEM_LOCATION: u32 = 101;
 /// Canonical verb of Windows' 打开文件所在的位置 on a shortcut (its target's folder).
 const SHELL_VERB_TARGET_LOCATION: &str = "opencontaining";
+/// Windows' 共享, a button of the command row in Windows 11's look.
+const SHELL_VERB_SHARE: &str = "Windows.ModernShare";
+/// Windows' entries of a shortcut's menu that look up its program: 打开文件所在的位置 and
+/// 添加到收藏夹 (measured for GitHub #244; `run_hidden_in_explorer`).
+const VERBS_THAT_NEED_THE_TARGET: [&str; 2] = [SHELL_VERB_TARGET_LOCATION, "pintohomefile"];
 const CMD_ITEM_PROPERTIES: u32 = 102;
 const CMD_ITEM_TO_INBOX: u32 = 103;
 const CMD_ITEM_PORTAL: u32 = 104;
@@ -59,6 +64,12 @@ const CMD_ITEM_FREE_PLACEMENT: u32 = 118;
 /// 以后把 .pdf 文件都放到这里: an extension rule to this fence.
 const CMD_ITEM_EXT_RULE: u32 = 110;
 const CMD_FENCE_OPEN_FOLDER: u32 = 332;
+/// 排序方式 in the menu of an icon of a 「桌面」 arranged like the desktop: the rows of the fence
+/// menu's submenu in the same order (`CMD_FENCE_SORT_MANUAL` + n is this + n). Below
+/// `CMD_ITEM_MOVE_BASE`, whose rows go on for a thousand fences.
+const CMD_ITEM_SORT_FIRST: u32 = 130;
+const CMD_ITEM_SORT_LAST: u32 =
+    CMD_ITEM_SORT_FIRST + (CMD_FENCE_SORT_DESCENDING - CMD_FENCE_SORT_MANUAL);
 const CMD_ITEM_MOVE_BASE: u32 = 200;
 
 /// Windows' part of an icon menu or of Peek's, built by the shell helper: its name there, the
@@ -79,6 +90,11 @@ impl ShellPart {
         own: Vec<(&'static str, u32)>,
     ) -> Self {
         menu.set_rows(0, &shell_rows(entries, &own));
+        // What Windows' part has, without its texts: a report of a missing row starts here.
+        tracing::debug!(
+            verbs = ?entries.iter().filter(|e| !e.separator).map(|e| (&e.verb, e.sub.is_some())).collect::<Vec<_>>(),
+            "item menu: Windows' part, by verb and whether it opens a submenu"
+        );
         let verbs = entries.iter().map(|e| (e.id, e.verb.clone())).collect();
         Self { id, own, verbs }
     }
@@ -90,13 +106,26 @@ impl ShellPart {
     }
 }
 
+/// Whether the Windows entry that returned was 固定到“开始” or its opposite and Windows refused
+/// it (`denied`: 0x80070005), which it does to every program but Explorer.
+pub(super) fn start_pin_refused(verb: Option<&str>, denied: bool) -> bool {
+    denied
+        && verb.is_some_and(|v| {
+            v.eq_ignore_ascii_case("PinToStartScreen")
+                || v.eq_ignore_ascii_case("UnpinFromStartScreen")
+        })
+}
+
 /// Windows' rows as a menu takes them. A row with a verb of `own` chooses that command of
 /// ours in Windows' place, with Windows' text and icon, or stays out (command 0). A row its
 /// extension draws itself shows its text and icon, and stays out when it has no text.
 /// Separators at the ends and doubled ones go: the part lies between separators of our own.
 fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
     let mut rows: Vec<MenuRow> = Vec::new();
-    for e in entries {
+    // Windows' own rows without a picture get one from the icon font where the menu has
+    // Windows 11's look, whose rows have one each.
+    let w11 = pecofence_platform::tray::windows_11_menus();
+    for (i, e) in entries.iter().enumerate() {
         let ours = own
             .iter()
             .find(|(verb, _)| e.verb.eq_ignore_ascii_case(verb));
@@ -106,6 +135,22 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
         {
             continue;
         }
+        // 创建快捷方式 stood with 删除 and 重命名, which are buttons there: it joins the rows above.
+        if w11 && e.verb.eq_ignore_ascii_case("link") && rows.last().is_some_and(|r| r.separator) {
+            rows.pop();
+        }
+        // 发送到 has no verb; it is the submenu before 剪切.
+        let next = || entries[i + 1..].iter().find(|e| !e.separator);
+        let send_to = |e: &Entry| {
+            e.verb.is_empty() && e.sub.is_some() && next().is_some_and(|n| n.verb == "cut")
+        };
+        let glyph = match w11 {
+            true if send_to(e) => Some(glyph::SEND),
+            true => glyph::of_verb(&e.verb),
+            false => None,
+        };
+        // Windows' own picture of such a row (共享) is the one of its classic menu.
+        let icon = e.icon.as_ref().filter(|_| glyph.is_none());
         rows.push(MenuRow {
             id: ours.map_or(e.id, |(_, cmd)| *cmd),
             text: e.text.clone(),
@@ -114,7 +159,8 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
             checked: e.checked,
             radio: e.radio,
             default: e.default,
-            icon: e.icon.as_ref().and_then(|p| Some((p.w, p.h, p.pixels()?))),
+            icon: icon.and_then(|p| Some((p.w, p.h, p.pixels()?))),
+            glyph,
             mark: e.mark,
             sub: e.sub.as_ref().map(|s| (s.id, shell_rows(&s.entries, &[]))),
         });
@@ -197,6 +243,16 @@ pub(super) fn live_menu_changes() {
     });
 }
 
+/// `items` with `lead` first and the others in their order: Windows builds its part of a menu for
+/// the first file it is given.
+fn lead_first(items: &[ItemId], lead: Option<ItemId>) -> Vec<ItemId> {
+    let mut ordered = items.to_vec();
+    if let Some(at) = lead.and_then(|l| ordered.iter().position(|id| *id == l)) {
+        ordered[..=at].rotate_right(1);
+    }
+    ordered
+}
+
 /// Says how long an icon's menu took from its command to the screen (`built`: the part
 /// until it was built). Times only: 0.5.4 also named the modules the wait was in, from a
 /// thread that looked at this thread's call stack every 4 ms. Those looks read the function
@@ -234,11 +290,11 @@ const CMD_FENCE_EDIT_NOTE: u32 = 308;
 const CMD_FENCE_ADD_TODO: u32 = 309;
 /// 显示秒 in a clock's fence menu.
 const CMD_FENCE_CLOCK_SECONDS: u32 = 515;
-/// The fence menu's 新建小工具 submenu: 520 and the `TOOL_MENU_ENTRIES` - 1 ids after it.
+/// The fence menu's 新建小工具: 520 and the `TOOL_MENU_ENTRIES` - 1 ids after it.
 const CMD_FENCE_NEW_TOOL: u32 = 520;
 /// The fence menu's 新建智能栅栏… (the editor for a new fence) and a smart fence's 编辑条件….
 const CMD_FENCE_NEW_SMART: u32 = 530;
-// Each 新建小工具 submenu (a script example more is an id more) stays clear of the next command.
+// Each 新建小工具 stays clear of the next command.
 const _: () = assert!(
     CMD_NEW_TOOL + TOOL_MENU_ENTRIES <= CMD_NEW_SMART
         && CMD_FENCE_NEW_TOOL + TOOL_MENU_ENTRIES <= CMD_FENCE_NEW_SMART
@@ -262,6 +318,8 @@ const CMD_FENCE_SCRIPT_FOLDER: u32 = 502;
 const CMD_FENCE_SCRIPT_INTERVAL_BASE: u32 = 1900;
 /// A plugin fence's 插件设置: the settings page at this fence's settings.
 const CMD_FENCE_PLUGIN_SETTINGS: u32 = 1930;
+/// A local plugin's fence: 打开插件日志, the file its author reads (`light_host::dev_log`).
+const CMD_FENCE_PLUGIN_LOG: u32 = 1931;
 /// The inbox's 为空时自动隐藏 (in place of 删除栅栏).
 const CMD_FENCE_HIDE_EMPTY: u32 = 305;
 const CMD_FENCE_DESKTOP_LAYOUT: u32 = 306;
@@ -275,10 +333,12 @@ const CMD_FENCE_SORT_NAME: u32 = 321;
 const CMD_FENCE_SORT_TYPE: u32 = 322;
 const CMD_FENCE_SORT_DATE: u32 = 323;
 const CMD_FENCE_SORT_SIZE: u32 = 324;
-const CMD_FENCE_SORT_REVERSE: u32 = 325;
+const CMD_FENCE_SORT_ASCENDING: u32 = 325;
 const CMD_FENCE_SORT_OPENED: u32 = 326;
 const CMD_FENCE_SORT_GROUP: u32 = 327;
 const CMD_FENCE_SORT_FOLDERS_FIRST: u32 = 328;
+/// The last of the rows of 排序方式 (`CMD_ITEM_SORT_LAST` counts on it).
+const CMD_FENCE_SORT_DESCENDING: u32 = 329;
 const CMD_FENCE_LOCK: u32 = 333;
 /// 适应内容大小: the height that shows every icon, as a double-click on the bottom edge does.
 const CMD_FENCE_FIT: u32 = 334;
@@ -320,6 +380,11 @@ const CMD_TAB_ATTACH_BASE: u32 = 2000;
 // captured the title-colour / spacing items and merged the fence into a random host).
 const _: () = assert!(
     CMD_TAB_ATTACH_BASE > CMD_COL_RESET_WIDTHS && CMD_TAB_ATTACH_BASE + 1000 <= CMD_SHELL_FIRST
+);
+// A plugin's own entries stand between the tabs' range and the shell's.
+const _: () = assert!(
+    super::launch::CMD_PLUGIN_MENU >= CMD_TAB_ATTACH_BASE + 1000
+        && super::launch::CMD_PLUGIN_MENU_END <= CMD_SHELL_FIRST
 );
 const _: () = assert!(
     CMD_FENCE_SCRIPT_INTERVAL_BASE + 10 < CMD_FENCE_VD_ALL
@@ -376,8 +441,77 @@ pub(super) mod glyph {
     pub const CLEAR: char = '\u{E894}';
     pub const MOVE_TO: char = '\u{E8B5}';
     pub const REMOVE: char = '\u{E738}';
-    /// Copy: 复制路径 in the menu of a Peek search result.
     pub const COPY: char = '\u{E8C8}';
+    /// CommandPrompt, a box with a path's signs: 复制路径 in the menu of a Peek search result.
+    pub const COPY_PATH: char = '\u{E756}';
+    pub const CUT: char = '\u{E8C6}';
+    pub const SHARE: char = '\u{E72D}';
+    pub const SEND: char = '\u{E724}';
+    /// Windows' own rows in Windows 11's look, by their verbs: People (授予访问权限), OpenWith,
+    /// Print, Link, History, Pin, FavoriteStar and those above. All in Segoe MDL2 Assets too.
+    const OF_VERBS: [(&str, char); 23] = [
+        ("cut", CUT),
+        ("copy", COPY),
+        ("paste", PASTE),
+        ("delete", DELETE),
+        ("rename", RENAME),
+        ("properties", REPAIR),
+        ("Windows.Share", '\u{E716}'),
+        ("Windows.ModernShare", SHARE),
+        ("runas", SHIELD),
+        ("unpinfromstartscreen", '\u{E77A}'),
+        ("setdesktopwallpaper", '\u{E91B}'),
+        ("rotate90", '\u{E7AD}'),
+        ("rotate270", '\u{E89E}'),
+        ("openas", '\u{E7AC}'),
+        ("opencontaining", FOLDER_OPEN),
+        ("edit", EDIT),
+        ("print", '\u{E749}'),
+        ("copyaspath", COPY_PATH),
+        ("link", '\u{E71B}'),
+        ("PreviousVersions", '\u{E81C}'),
+        ("pintostartscreen", '\u{E718}'),
+        ("pintohome", '\u{E718}'),
+        ("pintohomefile", '\u{E734}'),
+    ];
+    /// The files of File Explorer's own menu that stand for these glyphs in Windows 11's look
+    /// (`windows_icons`). A glyph that is not here has no such file: 移动到栅栏, 打印, 发送到.
+    pub const FILES: pecofence_platform::windows_icons::Files = &[
+        (OPEN, "windows.openinnewwindow"),
+        (FOLDER_OPEN, "windows.openfolder"),
+        (SHIELD, "RunAsAdmin"),
+        (CLEAR, "windows.recyclebin.empty"),
+        (CUT, "windows.cut"),
+        (COPY, "windows.copy"),
+        (COPY_PATH, "windows.copyaspath"),
+        (PASTE, "windows.paste"),
+        (RENAME, "windows.rename"),
+        (SHARE, "Windows.ModernShare"),
+        (DELETE, "windows.ribbondelete"),
+        (REPAIR, "windows.properties"),
+        (BROOM, "windows.cleanup"),
+        (SETTING, "windows.folderoptions"),
+        (SORT, "SortBy"),
+        (VIEW_ALL, "View"),
+        (ADD, "windows.newitem"),
+        (ADD_TO, "windows.expandall"),
+        (UNDO, "windows.undo"),
+        (REFRESH, "windows.refresh"),
+        (FILTER, "SearchFilter"),
+        (HOME, "addressbar.home"),
+        (MONITOR, "addressbar.desktop"),
+        ('\u{E7AC}', "windows.openwith"),
+        ('\u{E718}', "windows.pintohome"),
+        ('\u{E77A}', "windows.unpinfromstartscreen"),
+        ('\u{E734}', "windows.quickaccess"),
+        ('\u{E91B}', "windows.setdesktopwallpaper"),
+        ('\u{E7AD}', "windows.rotate90"),
+        ('\u{E89E}', "windows.rotate270"),
+    ];
+    pub fn of_verb(verb: &str) -> Option<char> {
+        let found = OF_VERBS.iter().find(|(v, _)| verb.eq_ignore_ascii_case(v));
+        found.map(|(_, glyph)| *glyph)
+    }
     /// Shield: 以管理员身份运行 (Windows' UAC prompt).
     pub const SHIELD: char = '\u{E7EF}';
     pub const VIEW: char = '\u{E890}';
@@ -440,6 +574,10 @@ pub(super) mod glyph {
             MOVE_TO,
             REMOVE,
             COPY,
+            COPY_PATH,
+            CUT,
+            SHARE,
+            SEND,
             VIEW,
             SHIELD,
             hide(),
@@ -450,6 +588,25 @@ pub(super) mod glyph {
             MESSAGE,
             exit(),
         ]
+        .into_iter()
+        .chain(OF_VERBS.map(|(_, glyph)| glyph))
+        .collect()
+    }
+}
+
+/// Our `text` for an entry with the access letter that `windows`, Windows' text for it, has:
+/// 剪切 and `剪切(&T)` give `剪切(&T)\tCtrl+X`, Couper and `Co&uper` give `Co&uper`. A letter the
+/// text does not have goes behind it in brackets, as Windows writes it in Chinese.
+fn lettered(text: &str, windows: &str) -> String {
+    let letter = (windows.split('&').nth(1)).and_then(|rest| rest.chars().next());
+    let Some(letter) = letter.filter(|c| c.is_alphanumeric()) else {
+        return text.to_string();
+    };
+    let (label, shortcut) = text.split_at(text.find('\t').unwrap_or(text.len()));
+    let same = |c: char| c.to_lowercase().eq(letter.to_lowercase());
+    match label.char_indices().find(|(_, c)| same(*c)) {
+        Some((at, _)) => format!("{}&{}{shortcut}", &label[..at], &label[at..]),
+        None => format!("{label}(&{letter}){shortcut}"),
     }
 }
 
@@ -485,6 +642,7 @@ impl App {
             .borrow()
             .as_ref()
             .is_some_and(|a| a.fences_hidden());
+        pecofence_platform::tray::menu_opens_at(x, y);
         let menu = PopupMenu::new();
         // A newer version stays offered at the top until it is installed.
         if let Some(version) = self.update_offered() {
@@ -546,12 +704,8 @@ impl App {
                 false,
                 false,
             )
-            .icon(glyph::NOTE)
-            .submenu(
-                pecofence_core::i18n::text("新建小工具"),
-                self.new_tool_submenu(CMD_NEW_TOOL),
-            )
-            .icon(glyph::CODE);
+            .icon(glyph::NOTE);
+            self.add_new_tool(&menu, CMD_NEW_TOOL);
         }
         menu.submenu(
             pecofence_core::i18n::text("在桌面显示文件夹"),
@@ -677,6 +831,16 @@ impl App {
         }
     }
 
+    /// The right button went down on `items` (`lead`: the one under the pointer) at the screen
+    /// point `at`: the helper builds Windows' part of their menu while the button is held.
+    pub(super) fn item_menu_pressed(&self, items: &[ItemId], lead: ItemId, at: (i32, i32)) {
+        let paths = self.shell_paths_of(&lead_first(items, Some(lead)));
+        let extended = window::key_down(msg::VK_SHIFT);
+        let range = (CMD_SHELL_FIRST, CMD_SHELL_LAST);
+        let mut host = self.shell_host.borrow_mut();
+        host.ask_early(&paths, extended, range, at);
+    }
+
     pub(super) fn show_item_menu(
         &mut self,
         fence: FenceId,
@@ -709,6 +873,12 @@ impl App {
         self.state.save_if_dirty();
         let cmd = self.track_shell_menu("item", menu, part.as_ref(), owner, x, y);
         log_item_menu_wait(started, built);
+        // The desktop test of the buttons, column by column, wants the command and not its work.
+        #[cfg(debug_assertions)]
+        let cmd = match std::env::var_os("PECOFENCE_TEST_MENU_DRY") {
+            Some(_) => 0,
+            None => cmd,
+        };
         if let Some(part) = part.as_ref()
             && (CMD_SHELL_FIRST..=CMD_SHELL_LAST).contains(&cmd)
         {
@@ -729,12 +899,25 @@ impl App {
             let shift = window::key_down(msg::VK_SHIFT);
             let location = verb.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION);
             let before = location.then(pecofence_platform::dialogs::explorer_windows);
+            // GitHub #244: the entries that look up a shortcut's program end in Windows' box
+            // "Problem with Shortcut" when the helper, which is in the package too, cannot see
+            // the program. Explorer's own process runs them for such a shortcut.
+            if let [p] = &paths[..]
+                && VERBS_THAT_NEED_THE_TARGET
+                    .iter()
+                    .any(|v| verb.eq_ignore_ascii_case(v))
+                && self.run_hidden_in_explorer(p, verb)
+            {
+                self.shell_host.borrow_mut().menu_closed(part.id);
+                return;
+            }
             // The entry runs in the helper that built the menu, or not at all. A window it
             // opens there gives the fence the keyboard back when it closes (`fence_of`).
             let mut host = self.shell_host.borrow_mut();
             let handed = host.invoke(part.id, cmd, (x, y), shift, directory, Some(owner));
             host.menu_closed(part.id);
             drop(host);
+            self.shell_verb_run = handed.then(|| verb.to_string());
             if !handed {
                 self.toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string());
             } else if let Some(before) = before
@@ -793,9 +976,8 @@ impl App {
                 }
             }
             CMD_ITEM_RENAME => {
-                if let [item] = items[..] {
-                    self.begin_item_rename(fence, item);
-                }
+                // The box opens on the icon under the pointer.
+                self.rename_items(fence, lead.unwrap_or(items[0]), items);
             }
             CMD_ITEM_DELETE => self.delete_items(fence, &items, window::key_down(msg::VK_SHIFT)),
             CMD_ITEM_EMPTY_BIN => self.start_empty_recycle_bin(owner),
@@ -814,6 +996,11 @@ impl App {
                 if let Some(ext) = self.ext_rule_offer(fence, &items) {
                     self.add_ext_rule(fence, &ext, owner);
                 }
+            }
+            c if (CMD_ITEM_SORT_FIRST..=CMD_ITEM_SORT_LAST).contains(&c) => {
+                let row = c - CMD_ITEM_SORT_FIRST + CMD_FENCE_SORT_MANUAL;
+                self.fence_sort_command(fence, row, "icon menu");
+                self.push_settings_state();
             }
             c if c >= CMD_ITEM_MOVE_BASE
                 && c < CMD_ITEM_MOVE_BASE + 1000
@@ -883,7 +1070,30 @@ impl App {
         let events = self.shell_host.borrow_mut().events();
         for event in events {
             match event {
-                Event::Done { in_front, fence } => {
+                Event::Done {
+                    in_front,
+                    fence,
+                    denied,
+                } => {
+                    // 固定到“开始” and 从“开始”屏幕取消固定 (GitHub #322): Windows runs them for
+                    // Explorer alone and answers every other program "access is denied", also
+                    // one that asks Explorer's own automation object (measured on build 26100:
+                    // the helper, a script, the desktop view's Shell.Application, its verb on the
+                    // selection). The entry did nothing and said nothing. The notice says where
+                    // it works: Windows' own desktop, which the tray menu shows.
+                    let verb = self.shell_verb_run.take().unwrap_or_default();
+                    if start_pin_refused(Some(&verb), denied) {
+                        tracing::info!(
+                            %verb,
+                            "a Windows entry was refused: Windows pins to Start for Explorer alone; the notice says where it works"
+                        );
+                        self.toast(
+                            pecofence_core::i18n::text(
+                                "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。",
+                            )
+                            .to_string(),
+                        );
+                    }
                     // The entry opened no window: the fence it was chosen in has the keyboard
                     // again. One that did is watched by the foreground hook (`fence_of`).
                     let fence = HWND(fence as *mut core::ffi::c_void);
@@ -949,6 +1159,9 @@ impl App {
         asked: Asked,
     ) -> Option<(PopupMenu, Option<ShellPart>, Vec<PathBuf>)> {
         let started = Instant::now();
+        if let Some((x, y)) = at {
+            pecofence_platform::tray::menu_opens_at(x, y);
+        }
         let menu = PopupMenu::new();
         // Namespace items (Recycle Bin, ...) have no file: rename and "open location" are off.
         let single_namespace = matches!(
@@ -972,14 +1185,11 @@ impl App {
         // menu first: Windows and the menu extensions work out where their entries go from
         // the top of the menu, and filled in below ours some landed in another group (编辑
         // under 发送到, 还原以前的版本 first). Ours go in above it afterwards.
-        let mut ordered = items.to_vec();
-        if let Some(at) = lead.and_then(|l| ordered.iter().position(|id| *id == l))
-            && at > 0
-        {
-            ordered[..=at].rotate_right(1);
+        let ordered = lead_first(items, lead);
+        if ordered[..] != *items {
             tracing::info!(
                 items = items.len(),
-                was_at = at,
+                was_at = items.iter().position(|id| *id == ordered[0]),
                 "item menu: Windows' part is built for the item under the pointer"
             );
         }
@@ -1014,14 +1224,86 @@ impl App {
         // duplicate ours, and so does its 以管理员身份运行 when ours is there. Its 剪切, 复制
         // and 属性 stay where they are and choose our commands: no clipboard data and no
         // property sheet in a process that may be replaced, or in this one.
+        // In Windows 11's look (菜单样式) the menu is arranged as File Explorer's own: 剪切,
+        // 复制, 重命名, 共享 and 删除 are buttons side by side and 属性 is the last row, so
+        // Windows' rows for them stay out.
+        let w11 = pecofence_platform::tray::windows_11_menus();
+        let command = |cmd: u32| if w11 { 0 } else { cmd };
         let mut own = vec![("open", 0), ("delete", 0), ("rename", 0), ("empty", 0)];
-        own.extend([("cut", CMD_ITEM_CUT), ("copy", CMD_ITEM_COPY)]);
-        own.push(("properties", CMD_ITEM_PROPERTIES));
+        own.extend([
+            ("cut", command(CMD_ITEM_CUT)),
+            ("copy", command(CMD_ITEM_COPY)),
+        ]);
+        own.push(("properties", command(CMD_ITEM_PROPERTIES)));
         own.extend(admin.then_some(("runas", 0)));
+        let share = entries
+            .iter()
+            .find(|e| w11 && e.verb.eq_ignore_ascii_case(SHELL_VERB_SHARE));
+        own.extend(share.map(|_| (SHELL_VERB_SHARE, 0)));
         let part = id.map(|id| ShellPart::add(&menu, id, &entries, own));
-        let shell_items = entries.len();
+        // For the log: what Windows sent (`shell_ids`), and what of it is in the menu
+        // (`shell_rows`: without the rows our own stand for, the rows with nothing to show
+        // and doubled separators).
+        let (shell_items, shell_rows) = (entries.len(), menu.len());
         let verbs_done = started.elapsed();
         menu.insert_from(0);
+        // 剪切, 复制 and 属性 are not for the Recycle Bin and the other special icons, which
+        // cannot be cut or copied; 重命名 and 删除 not for a special icon alone.
+        let no_files = paths.iter().all(|p| shell::is_namespace_path(p));
+        let some_file = |id: &ItemId| self.state.item(*id).is_some_and(|it| !it.is_namespace());
+        let can_rename = items.iter().any(some_file);
+        // The letters of Explorer's 打开(O), 重命名(M) and 删除(D): they do not show, and
+        // work as there (right-click, then M).
+        let rename = || {
+            menu.item(
+                CMD_ITEM_RENAME,
+                pecofence_core::i18n::text("重命名\tF2"),
+                false,
+                false,
+            )
+            .icon(glyph::RENAME)
+            .key('M');
+        };
+        let delete = || {
+            menu.item(
+                CMD_ITEM_DELETE,
+                pecofence_core::i18n::text("删除\tDelete"),
+                false,
+                false,
+            )
+            .icon(glyph::DELETE)
+            .key('D');
+        };
+        // Windows' text of a row that ours stands for.
+        let windows = |verb: &str| {
+            let row = (entries.iter()).find(|e| e.verb.eq_ignore_ascii_case(verb));
+            row.map_or("", |e| e.text.as_str())
+        };
+        let buttons = || {
+            let before = menu.len();
+            if !no_files {
+                let cut = lettered(pecofence_core::i18n::text("剪切\tCtrl+X"), windows("cut"));
+                let copy = lettered(pecofence_core::i18n::text("复制\tCtrl+C"), windows("copy"));
+                menu.item(CMD_ITEM_CUT, &cut, false, false)
+                    .icon(glyph::CUT)
+                    .key('T')
+                    .item(CMD_ITEM_COPY, &copy, false, false)
+                    .icon(glyph::COPY)
+                    .key('C');
+            }
+            if can_rename {
+                rename();
+            }
+            if let Some(share) = share {
+                let text = lettered(pecofence_core::i18n::text("共享"), &share.text);
+                menu.item(share.id, &text, false, share.grey)
+                    .icon(glyph::SHARE);
+            }
+            if can_rename {
+                delete();
+            }
+            menu.len() - before
+        };
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
             CMD_ITEM_OPEN,
@@ -1030,8 +1312,6 @@ impl App {
             false,
         )
         .icon(glyph::OPEN)
-        // The letters of Explorer's 打开(O), 重命名(M) and 删除(D): they do not show, and
-        // work as there (right-click, then M).
         .key('O')
         .default_item(CMD_ITEM_OPEN);
         if admin {
@@ -1058,8 +1338,8 @@ impl App {
         // target selected, as on Explorer's desktop. Ours, under the same name, would select
         // the shortcut itself, so Windows' entry stays alone.
         // What can never apply to this selection stays out, as in Explorer's menus, rather than
-        // stand there greyed: 打开文件所在位置 and 重命名 for several icons or a special icon
-        // (回收站, 此电脑), 删除 for a special icon.
+        // stand there greyed: 打开文件所在位置 for several icons or a special icon (回收站,
+        // 此电脑), 重命名 and 删除 for a special icon.
         let one_file = items.len() == 1 && !single_namespace;
         if !target_location && one_file {
             menu.item(
@@ -1070,25 +1350,11 @@ impl App {
             )
             .icon(glyph::FOLDER_OPEN);
         }
-        if one_file {
-            menu.item(
-                CMD_ITEM_RENAME,
-                pecofence_core::i18n::text("重命名\tF2"),
-                false,
-                false,
-            )
-            .icon(glyph::RENAME)
-            .key('M');
-        }
-        if !single_namespace {
-            menu.item(
-                CMD_ITEM_DELETE,
-                pecofence_core::i18n::text("删除\tDelete"),
-                false,
-                false,
-            )
-            .icon(glyph::DELETE)
-            .key('D');
+        // Where 剪切, 复制, 重命名, 共享 and 删除 go in Windows 11's look when they are no buttons.
+        let after_open = menu.len() - shell_rows;
+        if can_rename && !w11 {
+            rename();
+            delete();
         }
         menu.separator();
         if self.single_folder_of(items).is_some() {
@@ -1177,23 +1443,30 @@ impl App {
                     pecofence_core::i18n::text("自由摆放"),
                     self.state.fence(fence).is_some_and(|f| f.free_placement),
                     false,
+                );
+            // 排序方式 here too (GitHub #331): the menu of 「桌面」 itself opens only from the
+            // empty corner of an icon's cell, and the bare desktop between the icons is Windows'.
+            if let Some(f) = self.state.fence(fence) {
+                menu.submenu(
+                    pecofence_core::i18n::text("排序方式"),
+                    self.sort_submenu(f, CMD_ITEM_SORT_FIRST),
                 )
-                .item(
-                    CMD_ITEM_FENCE_OPTIONS,
-                    pecofence_core::i18n::text("栅栏选项…"),
-                    false,
-                    false,
-                )
-                .icon(glyph::SETTING);
+                .icon(glyph::SORT);
+            }
+            menu.item(
+                CMD_ITEM_FENCE_OPTIONS,
+                pecofence_core::i18n::text("栅栏选项…"),
+                false,
+                false,
+            )
+            .icon(glyph::SETTING);
         }
         menu.separator();
         menu.append_again();
         // 剪切, 复制 and 属性 are always ours. Windows' part has rows for them, which choose
         // our commands; without them the rows are ours too, in Explorer's place and by the
-        // code of Ctrl+X, Ctrl+C and Alt+Enter. Not for the Recycle Bin and the other special
-        // icons, which cannot be cut or copied.
-        let no_files = paths.iter().all(|p| shell::is_namespace_path(p));
-        if !has("cut") && !(part.is_some() && no_files) {
+        // code of Ctrl+X, Ctrl+C and Alt+Enter.
+        if !w11 && !has("cut") && !(part.is_some() && no_files) {
             menu.item(
                 CMD_ITEM_CUT,
                 pecofence_core::i18n::text("剪切\tCtrl+X"),
@@ -1210,16 +1483,37 @@ impl App {
             .key('C')
             .separator();
         }
-        if !has("properties") {
-            menu.item(
-                CMD_ITEM_PROPERTIES,
-                pecofence_core::i18n::text("属性\tAlt+Enter"),
-                false,
-                false,
-            )
-            .key('R');
+        if w11 || !has("properties") {
+            let text = pecofence_core::i18n::text("属性\tAlt+Enter");
+            let text = lettered(text, windows("properties"));
+            menu.item(CMD_ITEM_PROPERTIES, &text, false, false).key('R');
+            if w11 {
+                menu.icon(glyph::REPAIR);
+            }
         }
         menu.tidy_separators();
+        if w11 {
+            // Beside the pointer, as in File Explorer's menu: below the rows when the menu comes
+            // up over the icon.
+            match at.map_or(Some(false), |at| menu.command_row_place(at)) {
+                Some(true) => {
+                    menu.separator();
+                    menu.command_row(buttons());
+                }
+                Some(false) => {
+                    menu.insert_from(0);
+                    menu.command_row(buttons());
+                    menu.separator();
+                }
+                None => {
+                    menu.insert_from(after_open);
+                    buttons();
+                }
+            }
+            menu.append_again();
+            menu.tidy_separators();
+        }
+        menu.windows_11_look();
         {
             // Where the build's time went: finding the files, binding Windows' menu object,
             // Windows' and the menu extensions' entries (QueryContextMenu), reading the
@@ -1237,6 +1531,8 @@ impl App {
                 tracing::info!(
                     items = items.len(),
                     shell_ids = shell_items,
+                    shell_rows,
+                    rows = menu.len(),
                     own_location = false,
                     ms = total.as_millis() as u64,
                     paths_ms,
@@ -1250,6 +1546,8 @@ impl App {
                 tracing::info!(
                     items = items.len(),
                     shell_ids = shell_items,
+                    shell_rows,
+                    rows = menu.len(),
                     own_location = true,
                     ms = total.as_millis() as u64,
                     paths_ms,
@@ -1265,6 +1563,164 @@ impl App {
         Some((menu, part, paths))
     }
 
+    /// The rows of 排序方式 for fence `f`, their commands counted from `first` in the order of
+    /// `CMD_FENCE_SORT_MANUAL` and the ones after it: the fence menu's own, or
+    /// `CMD_ITEM_SORT_FIRST` in the menu of a loose icon.
+    fn sort_submenu(&self, f: &pecofence_core::Fence, first: u32) -> PopupMenu {
+        let id = |cmd: u32| first + (cmd - CMD_FENCE_SORT_MANUAL);
+        // The tick follows the displayed order. Smart search results cannot be reordered.
+        let sort = self.state.shown_sort(f);
+        let descending = sort.descending(f.view.reverse);
+        let sort_menu = PopupMenu::new();
+        sort_menu
+            .item(
+                id(CMD_FENCE_SORT_MANUAL),
+                pecofence_core::i18n::text("手动"),
+                sort == SortMode::Manual,
+                !self.state.keeps_manual_order(f),
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_NAME),
+                pecofence_core::i18n::text("按名称"),
+                sort == SortMode::Name,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_TYPE),
+                pecofence_core::i18n::text("按类型"),
+                sort == SortMode::Type,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_DATE),
+                pecofence_core::i18n::text("按修改日期"),
+                sort == SortMode::Date,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_SIZE),
+                pecofence_core::i18n::text("按大小"),
+                sort == SortMode::Size,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_OPENED),
+                pecofence_core::i18n::text("按打开次数"),
+                sort == SortMode::OpenCount,
+                false,
+            )
+            .radio()
+            .separator()
+            .item(
+                id(CMD_FENCE_SORT_ASCENDING),
+                pecofence_core::i18n::text("升序"),
+                !descending,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_DESCENDING),
+                pecofence_core::i18n::text("降序"),
+                descending,
+                false,
+            )
+            .radio()
+            .separator()
+            .item(
+                id(CMD_FENCE_SORT_FOLDERS_FIRST),
+                pecofence_core::i18n::text("文件夹优先"),
+                f.view.folders_first,
+                false,
+            )
+            .separator()
+            .item(
+                id(CMD_FENCE_SORT_GROUP),
+                pecofence_core::i18n::text("按时间分组"),
+                f.view.group_by_date,
+                false,
+            );
+        sort_menu
+    }
+
+    /// A row of 排序方式 chosen for `fence`, in its own menu or in the menu of a loose icon.
+    /// On a 「桌面」 that places its icons freely every row lines the icons up from the top left,
+    /// also the order that is ticked already (GitHub #331: the way to tidy the icons again
+    /// without leaving 自由摆放), and the cells they stood in are one step of Ctrl+Z.
+    fn fence_sort_command(&mut self, fence: FenceId, cmd: u32, why: &str) {
+        let Some(f) = self.state.fence(fence).cloned() else {
+            return;
+        };
+        let cells: Vec<(ItemId, [u16; 2])> = if f.free_placement {
+            (f.desktop_cells.iter()).map(|(i, c)| (*i, *c)).collect()
+        } else {
+            Vec::new()
+        };
+        match cmd {
+            CMD_FENCE_SORT_ASCENDING | CMD_FENCE_SORT_DESCENDING => {
+                self.set_sort_direction(fence, cmd == CMD_FENCE_SORT_DESCENDING);
+                self.state.line_up_free_cells(fence);
+            }
+            CMD_FENCE_SORT_FOLDERS_FIRST => {
+                self.state.set_folders_first(fence, !f.view.folders_first)
+            }
+            // Also switches to date order; `refresh_fence` pushes the flag, the re-sorted
+            // items, the header indicator and the auto height.
+            CMD_FENCE_SORT_GROUP => {
+                if !f.view.group_by_date {
+                    self.start_sort_direction(fence, SortMode::Date);
+                }
+                self.state.set_group_by_date(fence, !f.view.group_by_date)
+            }
+            _ => {
+                let sort = match cmd {
+                    CMD_FENCE_SORT_NAME => SortMode::Name,
+                    CMD_FENCE_SORT_TYPE => SortMode::Type,
+                    CMD_FENCE_SORT_DATE => SortMode::Date,
+                    CMD_FENCE_SORT_SIZE => SortMode::Size,
+                    CMD_FENCE_SORT_OPENED => SortMode::OpenCount,
+                    _ => SortMode::Manual,
+                };
+                self.start_sort_direction(fence, sort);
+                self.state.set_sort(fence, sort);
+                // The ticked order chosen again changes nothing above: the icons line up all
+                // the same.
+                self.state.line_up_free_cells(fence);
+            }
+        }
+        let lined_up = !cells.is_empty()
+            && (self.state.fence(fence)).is_some_and(|f| f.desktop_cells.is_empty());
+        tracing::info!(%fence, cmd, why, lined_up, cells = cells.len(), "sort order chosen in a menu");
+        if lined_up {
+            self.note_order_for_undo(fence, Vec::new(), cells);
+        }
+        self.refresh_fence(fence);
+        self.schedule_save();
+    }
+
+    /// 升序 or 降序 of the order the fence shows.
+    pub(super) fn set_sort_direction(&mut self, fence: FenceId, descending: bool) {
+        if let Some(f) = self.state.fence(fence) {
+            let reverse = self.state.shown_sort(f).descending(false) != descending;
+            self.state.set_reverse(fence, reverse);
+        }
+    }
+
+    /// Before the user's choice of another order: it starts in its own first direction, as in
+    /// File Explorer (按修改日期 with the newest on top, whatever 按名称 was in). 手动 starts from
+    /// the icons as they stand and keeps the direction.
+    pub(super) fn start_sort_direction(&mut self, fence: FenceId, sort: SortMode) {
+        if sort != SortMode::Manual
+            && (self.state.fence(fence)).is_some_and(|f| self.state.shown_sort(f) != sort)
+        {
+            self.state.set_reverse(fence, false);
+        }
+    }
+
     /// Fence background / title menu. Frequent actions only; per-fence properties (appearance,
     /// spacing, auto height, quick-hide exclusion, dock, portal flags) live on the settings
     /// page's 「栅栏」 tab, reached through 栅栏选项….
@@ -1276,6 +1732,7 @@ impl App {
         };
         let host = self.state.host_of(fence);
         let h = self.state.fence(host).cloned().unwrap_or_else(|| f.clone());
+        pecofence_platform::tray::menu_opens_at(x, y);
         let menu = PopupMenu::new();
         // What 新建 offers beside 文件夹 and 文本文档, where the fence takes new files.
         let new_kinds = if f.tool.is_none() && f.smart.is_none() {
@@ -1421,7 +1878,8 @@ impl App {
         menu.separator();
         let tabs = self.state.tabs_of(host);
         let tab_idx = tabs.iter().position(|t| *t == fence).unwrap_or(0);
-        // A tool fence (小工具) has no items to view, sort, create, paste or merge into tabs.
+        // A tool fence (小工具) has no items to view, sort, create or paste: its own rows
+        // stand in their place.
         if f.tool == Some(pecofence_core::FenceTool::Note) {
             menu.item(
                 CMD_FENCE_EDIT_NOTE,
@@ -1488,6 +1946,11 @@ impl App {
                     false,
                 )
                 .icon(glyph::REFRESH);
+                if self.state.config.plugins.local.contains_key(id) {
+                    let label = pecofence_core::i18n::text("打开插件日志");
+                    menu.item(CMD_FENCE_PLUGIN_LOG, label, false, false)
+                        .icon(glyph::DOCUMENT);
+                }
                 self.add_plugin_menu(&menu, fence, id, (x, y));
             } else {
                 let interval = spec.map_or(0, |s| s.interval_minutes);
@@ -1600,72 +2063,7 @@ impl App {
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
                 .icon(glyph::VIEW_ALL)
                 .key('V');
-            // The tick follows the displayed order. Smart search results cannot be reordered.
-            let sort = self.state.shown_sort(&f);
-            let sort_menu = PopupMenu::new();
-            sort_menu
-                .item(
-                    CMD_FENCE_SORT_MANUAL,
-                    pecofence_core::i18n::text("手动"),
-                    sort == SortMode::Manual,
-                    !self.state.keeps_manual_order(&f),
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_NAME,
-                    pecofence_core::i18n::text("按名称"),
-                    sort == SortMode::Name,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_TYPE,
-                    pecofence_core::i18n::text("按类型"),
-                    sort == SortMode::Type,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_DATE,
-                    pecofence_core::i18n::text("按修改日期"),
-                    sort == SortMode::Date,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_SIZE,
-                    pecofence_core::i18n::text("按大小"),
-                    sort == SortMode::Size,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_OPENED,
-                    pecofence_core::i18n::text("按打开次数"),
-                    sort == SortMode::OpenCount,
-                    false,
-                )
-                .radio()
-                .separator()
-                .item(
-                    CMD_FENCE_SORT_REVERSE,
-                    pecofence_core::i18n::text("倒序"),
-                    f.view.reverse,
-                    false,
-                )
-                .item(
-                    CMD_FENCE_SORT_FOLDERS_FIRST,
-                    pecofence_core::i18n::text("文件夹优先"),
-                    f.view.folders_first,
-                    false,
-                )
-                .separator()
-                .item(
-                    CMD_FENCE_SORT_GROUP,
-                    pecofence_core::i18n::text("按时间分组"),
-                    f.view.group_by_date,
-                    false,
-                );
+            let sort_menu = self.sort_submenu(&f, CMD_FENCE_SORT_MANUAL);
             menu.submenu(pecofence_core::i18n::text("排序方式"), sort_menu)
                 .icon(glyph::SORT)
                 .key('O');
@@ -1715,84 +2113,87 @@ impl App {
                     .icon(glyph::PASTE)
                     .key('P');
             }
-            // What Ctrl+Z would undo now (a delete, a move, a rename, …): Explorer has the
-            // entry in this place, for whoever looks for it with the mouse.
-            if !self.undo.is_empty() {
-                menu.item(
-                    CMD_FENCE_UNDO,
-                    &format!("{}\tCtrl+Z", pecofence_core::i18n::text("撤销")),
-                    false,
-                    false,
-                )
-                .icon(glyph::UNDO)
-                .key('U');
+        }
+        // What Ctrl+Z would undo now (a delete, a move, a rename, a merge, …): Explorer has
+        // the entry in this place, for whoever looks for it with the mouse. Every kind of
+        // fence has it, and the 标签页 submenu below.
+        if !self.undo.is_empty() {
+            menu.item(
+                CMD_FENCE_UNDO,
+                &format!("{}\tCtrl+Z", pecofence_core::i18n::text("撤销")),
+                false,
+                false,
+            )
+            .icon(glyph::UNDO)
+            .key('U');
+        }
+        // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
+        // fence into another window. Hidden when none of that applies. A tool (小工具) that is
+        // switched off has no window to merge into.
+        let other_hosts: Vec<(u32, String)> = self
+            .state
+            .host_fences()
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.id != host)
+            .filter(|(_, o)| o.tool.is_none() || self.fences.contains_key(&o.id))
+            // A window of another virtual desktop is not on screen to merge into.
+            .filter(|(_, o)| self.on_current_desktop(o.id))
+            .filter(|(_, o)| {
+                !self
+                    .fences
+                    .get(&o.id)
+                    .is_some_and(|w| w.is_desktop_arranged())
+            })
+            .map(|(i, o)| (CMD_TAB_ATTACH_BASE + i as u32, o.title.clone()))
+            .collect();
+        let other_hosts = if self
+            .fences
+            .get(&host)
+            .is_some_and(|w| w.is_desktop_arranged())
+        {
+            Vec::new()
+        } else {
+            other_hosts
+        };
+        if tabs.len() >= 2 || !other_hosts.is_empty() {
+            let tab_menu = PopupMenu::new();
+            if tabs.len() >= 2 {
+                // A left tab column moves its tabs up and down.
+                let (earlier, later) =
+                    if self.ctx.behavior.tab_bar.get() == pecofence_core::TabBar::Left {
+                        (
+                            pecofence_core::i18n::text("上移"),
+                            pecofence_core::i18n::text("下移"),
+                        )
+                    } else {
+                        (
+                            pecofence_core::i18n::text("左移"),
+                            pecofence_core::i18n::text("右移"),
+                        )
+                    };
+                tab_menu
+                    .item(CMD_TAB_MOVE_LEFT, earlier, false, tab_idx == 0)
+                    .item(CMD_TAB_MOVE_RIGHT, later, false, tab_idx + 1 >= tabs.len())
+                    .item(
+                        CMD_TAB_DETACH,
+                        pecofence_core::i18n::text("拆出为独立栅栏"),
+                        false,
+                        false,
+                    );
             }
-            // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
-            // fence into another window. Hidden when none of that applies.
-            let other_hosts: Vec<(u32, String)> = self
-                .state
-                .host_fences()
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| o.id != host && o.tool.is_none())
-                // A window of another virtual desktop is not on screen to merge into.
-                .filter(|(_, o)| self.on_current_desktop(o.id))
-                .filter(|(_, o)| {
-                    !self
-                        .fences
-                        .get(&o.id)
-                        .is_some_and(|w| w.is_desktop_arranged())
-                })
-                .map(|(i, o)| (CMD_TAB_ATTACH_BASE + i as u32, o.title.clone()))
-                .collect();
-            let other_hosts = if self
-                .fences
-                .get(&host)
-                .is_some_and(|w| w.is_desktop_arranged())
-            {
-                Vec::new()
-            } else {
-                other_hosts
-            };
-            if tabs.len() >= 2 || !other_hosts.is_empty() {
-                let tab_menu = PopupMenu::new();
+            if !other_hosts.is_empty() {
                 if tabs.len() >= 2 {
-                    // A left tab column moves its tabs up and down.
-                    let (earlier, later) =
-                        if self.ctx.behavior.tab_bar.get() == pecofence_core::TabBar::Left {
-                            (
-                                pecofence_core::i18n::text("上移"),
-                                pecofence_core::i18n::text("下移"),
-                            )
-                        } else {
-                            (
-                                pecofence_core::i18n::text("左移"),
-                                pecofence_core::i18n::text("右移"),
-                            )
-                        };
-                    tab_menu
-                        .item(CMD_TAB_MOVE_LEFT, earlier, false, tab_idx == 0)
-                        .item(CMD_TAB_MOVE_RIGHT, later, false, tab_idx + 1 >= tabs.len())
-                        .item(
-                            CMD_TAB_DETACH,
-                            pecofence_core::i18n::text("拆出为独立栅栏"),
-                            false,
-                            false,
-                        );
+                    tab_menu.separator();
                 }
-                if !other_hosts.is_empty() {
-                    if tabs.len() >= 2 {
-                        tab_menu.separator();
-                    }
-                    let attach_menu = PopupMenu::new();
-                    for (id, title) in &other_hosts {
-                        attach_menu.item(*id, &menu_label(title), false, false);
-                    }
-                    tab_menu.submenu(pecofence_core::i18n::text("合并到…"), attach_menu);
+                let attach_menu = PopupMenu::new();
+                for (id, title) in &other_hosts {
+                    attach_menu.item(*id, &menu_label(title), false, false);
                 }
-                menu.submenu(pecofence_core::i18n::text("标签页"), tab_menu)
-                    .icon(glyph::TAB);
+                tab_menu.submenu(pecofence_core::i18n::text("合并到…"), attach_menu);
             }
+            menu.submenu(pecofence_core::i18n::text("标签页"), tab_menu)
+                .icon(glyph::TAB);
         }
         // This fence's own settings, then (last) 添加到桌面 with what makes something new on
         // the desktop, as Explorer keeps 新建 in a submenu below the object's own commands.
@@ -1909,12 +2310,8 @@ impl App {
                     false,
                     false,
                 )
-                .icon(glyph::NOTE)
-                .submenu(
-                    pecofence_core::i18n::text("新建小工具"),
-                    self.new_tool_submenu(CMD_FENCE_NEW_TOOL),
-                )
-                .icon(glyph::CODE);
+                .icon(glyph::NOTE);
+            self.add_new_tool(&add_menu, CMD_FENCE_NEW_TOOL);
         }
         add_menu
             .submenu(
@@ -2089,40 +2486,8 @@ impl App {
                 self.apply_auto_height(fence);
                 self.schedule_save();
             }
-            CMD_FENCE_SORT_MANUAL
-            | CMD_FENCE_SORT_NAME
-            | CMD_FENCE_SORT_TYPE
-            | CMD_FENCE_SORT_DATE
-            | CMD_FENCE_SORT_SIZE
-            | CMD_FENCE_SORT_OPENED => {
-                let sort = match cmd {
-                    CMD_FENCE_SORT_NAME => SortMode::Name,
-                    CMD_FENCE_SORT_TYPE => SortMode::Type,
-                    CMD_FENCE_SORT_DATE => SortMode::Date,
-                    CMD_FENCE_SORT_SIZE => SortMode::Size,
-                    CMD_FENCE_SORT_OPENED => SortMode::OpenCount,
-                    _ => SortMode::Manual,
-                };
-                self.state.set_sort(fence, sort);
-                self.refresh_fence(fence);
-                self.schedule_save();
-            }
-            CMD_FENCE_SORT_REVERSE => {
-                self.state.set_reverse(fence, !f.view.reverse);
-                self.refresh_fence(fence);
-                self.schedule_save();
-            }
-            CMD_FENCE_SORT_FOLDERS_FIRST => {
-                self.state.set_folders_first(fence, !f.view.folders_first);
-                self.refresh_fence(fence);
-                self.schedule_save();
-            }
-            CMD_FENCE_SORT_GROUP => {
-                // Also switches to date order; `refresh_fence` pushes the flag, the re-sorted
-                // items, the header indicator and the auto height.
-                self.state.set_group_by_date(fence, !f.view.group_by_date);
-                self.refresh_fence(fence);
-                self.schedule_save();
+            CMD_FENCE_SORT_MANUAL..=CMD_FENCE_SORT_DESCENDING => {
+                self.fence_sort_command(fence, cmd, "fence menu")
             }
             CMD_FENCE_LOCK => self.set_fence_locked(host, !h.locked),
             CMD_FENCE_VD_ALL => {
@@ -2172,6 +2537,14 @@ impl App {
                 let id = spec.and_then(|s| super::plugins::plugin_id(&s.path));
                 if let Some(id) = id.map(str::to_string) {
                     self.show_plugin(&id, Some(fence));
+                }
+            }
+            CMD_FENCE_PLUGIN_LOG => {
+                let spec = self.state.config.scripts.get(&fence);
+                if let Some(id) = spec.and_then(|s| super::plugins::plugin_id(&s.path)) {
+                    let log = self.plugins.local_log(id);
+                    let started = std::process::Command::new("notepad.exe").arg(log).spawn();
+                    tracing::info!(%fence, ok = started.is_ok(), "plugin fence: its log opened in Notepad");
                 }
             }
             c if (CMD_FENCE_SCRIPT_INTERVAL_BASE
@@ -2271,6 +2644,31 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    /// GitHub #322: the notice is for the two verbs of Start alone, and only when Windows
+    /// refused them.
+    #[test]
+    fn a_refused_pin_to_start_is_told_and_nothing_else() {
+        assert!(super::start_pin_refused(Some("PinToStartScreen"), true));
+        assert!(super::start_pin_refused(Some("unpinfromstartscreen"), true));
+        assert!(!super::start_pin_refused(Some("PinToStartScreen"), false));
+        assert!(!super::start_pin_refused(Some("properties"), true));
+        assert!(!super::start_pin_refused(None, true));
+    }
+
+    /// A row of ours in Windows' place keeps Windows' access letter, in every language.
+    #[test]
+    fn a_row_in_windows_place_has_its_letter() {
+        let same = |text: &str, windows: &str, want: &str| {
+            assert_eq!(super::lettered(text, windows), want);
+        };
+        same("剪切\tCtrl+X", "剪切(&T)", "剪切(&T)\tCtrl+X");
+        same("Cut\tCtrl+X", "Cu&t", "Cu&t\tCtrl+X");
+        same("Couper\tCtrl+X", "Co&uper", "Co&uper\tCtrl+X");
+        same("Share", "共享(&S)", "&Share");
+        same("复制\tCtrl+C", "", "复制\tCtrl+C");
+        same("共享", "A && B", "共享");
+    }
+
     /// A glyph the icon font of this Windows lacks is drawn as an empty box beside the menu
     /// item (退出 PecoFence on Windows 10 1809, #219).
     #[test]

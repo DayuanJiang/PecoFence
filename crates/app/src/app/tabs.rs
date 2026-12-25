@@ -6,10 +6,13 @@ impl App {
     /// Tab strip of a host window: the host first, then its hosted fences.
     pub(super) fn tab_views(&self, host: FenceId) -> Vec<TabView> {
         // Every tab of a window bound to virtual desktops carries the Task View glyph.
-        let bound = self
-            .state
-            .fence(self.state.host_of(host))
-            .is_some_and(|h| !h.virtual_desktops.is_empty());
+        let window = self.state.fence(self.state.host_of(host));
+        let bound = window.is_some_and(|h| !h.virtual_desktops.is_empty());
+        // 标签页颜色 on 「跟随色调」 is the tint the settings show for the tab: its window's
+        // (feedback #385). A tab that was a tinted fence brings that colour with it.
+        let window_tint = window
+            .and_then(|h| h.appearance.as_ref())
+            .and_then(|a| a.tint_rgb);
         self.state
             .tabs_of(host)
             .into_iter()
@@ -18,8 +21,10 @@ impl App {
                 id: f.id,
                 folder: self.state.portal_path(f.id),
                 // A navigated portal's tab names the subfolder actually shown / dropped into.
-                title: self.state.display_title(f),
-                color: f.appearance.as_ref().and_then(|a| a.tab_rgb.or(a.tint_rgb)),
+                title: self.filter_title(f.id, self.state.display_title(f)),
+                color: (f.appearance.as_ref())
+                    .and_then(|a| a.tab_rgb.or(a.tint_rgb))
+                    .or(window_tint),
                 title_size: fence_style_for(f).title_size,
                 title_color: fence_style_for(f).title_color,
                 // A regular fence showing a folder opened in it gets the folder icon too, so its
@@ -29,6 +34,7 @@ impl App {
                 up_button: self.state.can_go_up(f.id),
                 desktop_icon: bound,
                 takes_drops: f.holds_items() || self.state.portal_path(f.id).is_some(),
+                tool: f.tool.is_some(),
             })
             .collect()
     }
@@ -138,6 +144,10 @@ impl App {
         self.apply_fence_view(host);
         self.apply_fence_view(tab);
         if let Some(w) = self.fences.get(&tab) {
+            // The torn-off fence starts with its title row at the top, under the pointer
+            // that holds it (the window of a departing host, or a new one made from a state
+            // that kept the group's bottom edge, could have it at the bottom): saved so below.
+            w.set_row_at_bottom(false);
             // A departing host already owns this HWND; it must move too, even when
             // the mouse was released before the queued detach command ran.
             w.restore_geometry(rect, false, h);
@@ -243,28 +253,66 @@ impl App {
         true
     }
 
-    /// Shows `tab`'s items in its host window.
+    /// The window of `host` is about to be told that it shows `next`: when that is another
+    /// fence than it shows now, what is typed into the outgoing one ends first, with its text:
+    /// a note's editor (the text is saved by the note's own id), a plugin's text box, a
+    /// plugin's name popup, the filter box. A press on another tab ends them by itself; a switch
+    /// without a press (the hover switch, a Peek search, the command line, a merge that shows the
+    /// fence that joined, a delete) left them open over the content of the next tab.
+    pub(super) fn end_inputs_before_switch(&self, host: FenceId, next: FenceId) {
+        let Some(w) = self.fences.get(&host) else {
+            return;
+        };
+        let outgoing = w.active_fence();
+        if outgoing == next {
+            return;
+        }
+        let note = crate::note_edit::open_for() == Some(outgoing);
+        if note {
+            crate::note_edit::end_active(true);
+        }
+        let boxed = w.box_fence() == Some(outgoing);
+        if boxed {
+            w.box_close("another tab is shown");
+        }
+        let line = matches!(
+            crate::rename::active_target(),
+            Some(crate::rename::RenameTarget::PluginLine(f, _)) if f == outgoing
+        );
+        if line {
+            crate::rename::end_active(true);
+        }
+        // The filter box stands over the title row; a filter typed without Ctrl+F goes with the
+        // fence that goes out of sight.
+        let filter = crate::filter_box::active_fence() == Some(outgoing);
+        if filter {
+            crate::filter_box::close();
+        }
+        if self.typed_filter == Some(outgoing) {
+            self.queue.push(Command::ClearFenceFilter(outgoing));
+        }
+        if note || boxed || line || filter {
+            tracing::info!(%host, fence = %outgoing, %next, note, boxed, line, filter, "tab switch: what is typed into the outgoing fence closes first, with its text (note: its note editor; boxed: a plugin's text box; line: a plugin's name popup; filter: its filter box)");
+        }
+    }
+
+    /// Shows `tab` in its host window: its items, or its tool.
     pub(super) fn switch_tab(&mut self, host: FenceId, tab: FenceId) {
         let host = self.state.host_of(host);
         if !self.state.tabs_of(host).contains(&tab) {
             return;
         }
-        // The filter box stands over the title row: it closes before another fence shows there.
-        // A filter typed without Ctrl+F goes with the fence that goes out of sight.
-        let shown = self.fences.get(&host).map(|w| w.active_fence());
-        if let Some(outgoing) = shown.filter(|f| *f != tab) {
-            if crate::filter_box::active_fence() == Some(outgoing) {
-                crate::filter_box::close();
-            }
-            if self.typed_filter == Some(outgoing) {
-                self.queue.push(Command::ClearFenceFilter(outgoing));
-            }
-        }
+        self.end_inputs_before_switch(host, tab);
         self.state.set_active_tab(host, tab);
         self.refresh_fence(tab);
         // The host's frame belongs to all tabs. Snapping it to each tab's different row
         // height made repeated Icons/Details switches grow the window and lose scroll.
         self.apply_fence_view(host);
+        // Rows that waited for their pictures in the tab that went are shown (the window has
+        // one wait, for the fence it shows), and the plugins of both tabs hear `hide` and
+        // `show`.
+        self.show_rows_without_window();
+        self.sync_light();
         if let Some(w) = self.fences.get(&host) {
             w.focus_after_tab_keys();
         }

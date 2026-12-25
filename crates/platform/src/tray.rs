@@ -74,8 +74,25 @@ pub fn set_dark_menus(dark: bool) {
     /// `PreferredAppMode::ForceDark` / `ForceLight`.
     const FORCE_DARK: i32 = 2;
     const FORCE_LIGHT: i32 = 3;
+    if set_app_mode(if dark { FORCE_DARK } else { FORCE_LIGHT }) {
+        DARK_MENUS.store(dark, Ordering::Relaxed);
+        crate::windows_icons::prepare();
+    }
+}
+
+/// Windows' own boxes in this process (delete, replace, the progress of a copy, their menus)
+/// are dark when Windows' mode for apps is, as File Explorer's are. A process that says
+/// nothing gets them half dark: a dark title over a light box (GitHub #359).
+pub fn follow_apps_mode() {
+    /// `PreferredAppMode::AllowDark`, which File Explorer takes.
+    const ALLOW_DARK: i32 = 1;
+    set_app_mode(ALLOW_DARK);
+}
+
+/// False: this Windows has no such mode.
+fn set_app_mode(mode: i32) -> bool {
     if crate::desktop::os_build() < 18362 {
-        return;
+        return false;
     }
     let name = to_wide("uxtheme.dll");
     // SAFETY: loading a system DLL from System32 and looking up two exports by ordinal; the
@@ -87,13 +104,13 @@ pub fn set_dark_menus(dark: bool) {
             LOAD_LIBRARY_SEARCH_SYSTEM32 as u32,
         );
         if dll.0.is_null() {
-            return;
+            return false;
         }
         let (Some(set_mode), Some(flush)) = (
             GetProcAddress(dll, PCSTR(135 as *const u8)),
             GetProcAddress(dll, PCSTR(136 as *const u8)),
         ) else {
-            return;
+            return false;
         };
         let set_mode = std::mem::transmute::<
             unsafe extern "system" fn() -> isize,
@@ -103,10 +120,10 @@ pub fn set_dark_menus(dark: bool) {
             unsafe extern "system" fn() -> isize,
             unsafe extern "system" fn(),
         >(flush);
-        set_mode(if dark { FORCE_DARK } else { FORCE_LIGHT });
+        set_mode(mode);
         flush();
     }
-    DARK_MENUS.store(dark, Ordering::Relaxed);
+    true
 }
 
 /// Creates a 32-bit icon from premultiplied BGRA pixels.
@@ -593,16 +610,58 @@ fn picture_bitmap((w, h, bgra): &(u32, u32, Vec<u8>)) -> Option<HBITMAP> {
     }
 }
 
-/// The small-icon size of the monitor under the pointer, where context menus open.
+/// The menu built next opens at this point: its icons get the size of that monitor. Without it,
+/// and after a menu has closed, they get the size of the pointer's monitor, which for a menu
+/// asked for with the keyboard may be another one.
+pub fn menu_opens_at(x: i32, y: i32) {
+    MENU_AT.with(|at| at.set(Some((x, y))));
+}
+
+/// The small-icon size of the monitor the menu opens on.
 fn menu_icon_px() -> i32 {
     let mut cursor = POINT::default();
     // SAFETY: the out-pointer references a local; the other call is plain FFI.
     unsafe {
         let _ = GetCursorPos(&mut cursor);
-        let dpi = crate::monitors::query(crate::monitors::monitor_from_point(cursor.x, cursor.y))
+        let (x, y) = MENU_AT.with(|at| at.get()).unwrap_or((cursor.x, cursor.y));
+        let dpi = crate::monitors::query(crate::monitors::monitor_from_point(x, y))
             .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
         GetSystemMetricsForDpi(SM_CXSMICON, dpi)
     }
+}
+
+/// The icon `glyph` for a menu that opens at the pointer. In Windows 11's look it is the picture
+/// File Explorer's own menu has for it, where there is one, else the glyph in the grey of those
+/// pictures' lines; in Windows' classic menus it has the menu's text colour.
+fn menu_glyph(glyph: char, disabled: bool) -> Option<HBITMAP> {
+    let (px, dark) = (menu_icon_px(), DARK_MENUS.load(Ordering::Relaxed));
+    let w11 = windows_11_menus();
+    if w11 && let Some(mut picture) = crate::windows_icons::picture(glyph, px) {
+        if disabled {
+            picture.2.iter_mut().for_each(|v| *v = *v / 5 * 2);
+        }
+        return picture_bitmap(&picture);
+    }
+    // A dark menu's text is white, its disabled text grey; the system colours stay the light
+    // menu's.
+    // SAFETY: plain FFI calls.
+    let color = unsafe {
+        match (dark, disabled) {
+            (true, false) if w11 => 0xDF_DFE0,
+            (false, false) if w11 => 0x55_5555,
+            (true, false) => 0xFF_FFFF,
+            (true, true) => 0x6D_6D6D,
+            (false, true) => GetSysColor(COLOR_GRAYTEXT),
+            (false, false) => GetSysColor(COLOR_MENUTEXT),
+        }
+    };
+    glyph_bitmap(glyph, px, color)
+}
+
+/// Whether a menu with [`PopupMenu::windows_11_look`] opens in that look now: the setting
+/// 菜单样式, and nothing in the way of it.
+pub fn windows_11_menus() -> bool {
+    crate::menu_w11::classic_reason().is_none()
 }
 
 /// Whether this process's menus are dark ([`set_dark_menus`]).
@@ -625,6 +684,8 @@ pub struct MenuRow {
     pub default: bool,
     /// Width, height and that many top-down BGRA pixels, colour premultiplied by alpha.
     pub icon: Option<(u32, u32, Vec<u8>)>,
+    /// A glyph of the icon font for a row without a picture, in the menu's text colour.
+    pub glyph: Option<char>,
     /// The icon stands where the check mark would (one set the old way,
     /// `SetMenuItemBitmaps`: Windows measures and places such a row by it).
     pub mark: bool,
@@ -638,7 +699,10 @@ fn row_key(row: &MenuRow) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let flags = (row.separator, row.grey, row.checked, row.radio, row.default);
     let sub = row.sub.as_ref().map(|s| s.0);
-    (row.id, &row.text, flags, &row.icon, row.mark, sub).hash(&mut hasher);
+    (
+        row.id, &row.text, flags, &row.icon, row.glyph, row.mark, sub,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -663,6 +727,13 @@ pub struct PopupMenu {
     keys: RefCell<Vec<(char, MenuKey)>>,
     /// Set by `windows_11_look` until the menu is shown.
     windows_11_look: Cell<bool>,
+    /// The rows that are the menu's command row (`command_row`): the command of the first and
+    /// their count.
+    command_row: Cell<(u32, u32)>,
+    /// The least width in pixels of the menu (`at_least_wide`); 0: none.
+    least_width: Cell<i32>,
+    /// The menu is a drop-down's list (`drop_down`): the size of its field's text in pixels.
+    drop_down: Cell<Option<i32>>,
     /// Where the next item goes (`insert_from`); None appends.
     at: Cell<Option<u32>>,
     /// The position of the item added last, for `icon`, `tip` and `radio`.
@@ -674,10 +745,31 @@ pub struct PopupMenu {
 struct MenuTips {
     tips: Vec<(u32, String)>,
     tooltip: crate::tooltip::Tooltip,
+    /// The tip of a button of the command row, for the moment the pointer has rested on it:
+    /// its text, place and the timer.
+    waits: Option<(String, (i32, i32, i32), usize)>,
+}
+
+/// The pointer has rested on a button of the command row: its tip shows.
+unsafe extern "system" fn button_tip_due(_: HWND, _: u32, timer: usize, _: u32) {
+    // SAFETY: plain FFI call on the timer that is running this.
+    unsafe {
+        let _ = KillTimer(None, timer);
+    }
+    MENU_TIPS.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut()
+            && let Some(t) = t.as_mut()
+            && let Some((text, (x, y, above), _)) = t.waits.take()
+        {
+            t.tooltip.show(&text, x, y, above);
+        }
+    });
 }
 
 thread_local! {
     static MENU_TIPS: RefCell<Option<MenuTips>> = const { RefCell::new(None) };
+    /// Where the menu being built opens ([`menu_opens_at`]).
+    static MENU_AT: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// The access keys of the menu shown now (`PopupMenu::key`), for [`menu_char`].
     static MENU_KEYS: RefCell<Vec<(char, MenuKey)>> = const { RefCell::new(Vec::new()) };
     /// The submenus the rows of the menu shown now brought, and who hears that one opens.
@@ -717,9 +809,13 @@ enum MenuKey {
 /// None for any other letter and for a greyed entry.
 pub fn menu_char(wparam: usize, lparam: isize) -> Option<isize> {
     const MNC_EXECUTE: isize = 2;
-    let pressed = char::from_u32((wparam & 0xFFFF) as u32)?
-        .to_uppercase()
-        .next()?;
+    const MNC_SELECT: isize = 3;
+    // The command row's arrow keys name the item to highlight.
+    let ch = (wparam & 0xFFFF) as u32;
+    if let Some(pos) = crate::menu_w11::item_named(ch, lparam as *mut core::ffi::c_void) {
+        return Some((MNC_SELECT << 16) | pos as isize);
+    }
+    let pressed = char::from_u32(ch)?.to_uppercase().next()?;
     let hmenu = HMENU(lparam as *mut core::ffi::c_void);
     let keys = MENU_KEYS.with(|k| k.try_borrow().map(|k| k.clone()).unwrap_or_default());
     // SAFETY: plain FFI calls on the menu Windows names in the message.
@@ -772,6 +868,12 @@ unsafe extern "system" fn menu_tip_hook(code: i32, wparam: WPARAM, lparam: LPARA
 
 impl MenuTips {
     fn select(&mut self, id: u32, flags: u32, hmenu: HMENU) {
+        if let Some((.., timer)) = self.waits.take() {
+            // SAFETY: plain FFI call on our own timer.
+            unsafe {
+                let _ = KillTimer(None, timer);
+            }
+        }
         let tip = (flags & MF_POPUP as u32 == 0 && !hmenu.0.is_null())
             .then(|| self.tips.iter().find(|(i, _)| *i == id))
             .flatten();
@@ -785,7 +887,24 @@ impl MenuTips {
             for pos in 0..count {
                 if GetMenuItemID(hmenu, pos) == id {
                     let mut r = RECT::default();
-                    if GetMenuItemRect(None, hmenu, pos as u32, &mut r).as_bool() {
+                    if let Some((x, top, bottom, first)) =
+                        crate::menu_w11::button_place(hmenu.0, pos)
+                    {
+                        // Clear of the menu's rows: over the row of buttons when it is the
+                        // menu's first, else under it.
+                        let monitor = crate::monitors::monitor_from_point(x, top);
+                        let area = crate::monitors::query(monitor).map(|m| m.work_area);
+                        let below = match area {
+                            Some(area) if first && top - (bottom - top) > area.top => {
+                                area.bottom - 1
+                            }
+                            _ => bottom + 4,
+                        };
+                        self.tooltip.hide();
+                        let delay = crate::tooltip::Tooltip::hover_delay_ms();
+                        let timer = SetTimer(None, 0, delay, Some(button_tip_due));
+                        self.waits = Some((text.clone(), (x, below, top - 4), timer));
+                    } else if GetMenuItemRect(None, hmenu, pos as u32, &mut r).as_bool() {
                         let text = text.clone();
                         // Beside the row; with no room below, its bottom edge at the row's.
                         self.tooltip.show(&text, r.right + 4, r.top, r.bottom);
@@ -816,6 +935,9 @@ impl PopupMenu {
             tips: RefCell::default(),
             keys: RefCell::default(),
             windows_11_look: Cell::new(false),
+            command_row: Cell::new((0, 0)),
+            least_width: Cell::new(0),
+            drop_down: Cell::new(None),
             at: Cell::new(None),
             last: Cell::new(None),
         }
@@ -875,6 +997,11 @@ impl PopupMenu {
             (_, Some(h)) => (h, 0),
             (_, None) => return false,
         };
+        let separators = rows.iter().filter(|r| r.separator).count() as i32;
+        let icons = rows
+            .iter()
+            .any(|r| r.icon.is_some() || r.glyph.is_some() || r.checked);
+        crate::menu_w11::expect_rows(hmenu.0, rows.len() as i32 - separators, separators, icons);
         let now: Vec<(u32, u64)> = rows.iter().map(|r| (r.id, row_key(r))).collect();
         let mut shown = self.shown.borrow_mut();
         let slot = shown
@@ -922,6 +1049,8 @@ impl PopupMenu {
     fn put_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, in_place: bool) {
         const MIIM_SUBMENU: u32 = 4;
         const MIIM_CHECKMARKS: u32 = 8;
+        const MIIM_DATA: u32 = 0x20;
+        const MFT_OWNERDRAW: u32 = 0x100;
         const MFS_GRAYED: u32 = 3;
         let mut text = to_wide(&row.text);
         let mut info = MENUITEMINFOW {
@@ -941,7 +1070,8 @@ impl PopupMenu {
             ..Default::default()
         };
         // An icon set the old way keeps the check mark's place.
-        let bitmap = row.icon.as_ref().and_then(picture_bitmap);
+        let bitmap = (row.icon.as_ref().and_then(picture_bitmap))
+            .or_else(|| row.glyph.and_then(|glyph| menu_glyph(glyph, row.grey)));
         if let Some(bitmap) = bitmap {
             match row.mark {
                 true => (info.hbmpChecked, info.hbmpUnchecked) = (bitmap, bitmap),
@@ -964,6 +1094,15 @@ impl PopupMenu {
             }
             info.fMask |= MIIM_SUBMENU;
             info.hSubMenu = sub;
+        }
+        // A menu in Windows 11's look that is open already: the row is drawn as its others.
+        let kind = (row.separator, row.radio, row.sub.is_some());
+        let icon = bitmap.map_or(core::ptr::null_mut(), |b| b.0);
+        if let Some(data) = crate::menu_w11::late_row(hmenu.0, &row.text, icon, kind) {
+            info.fMask |= MIIM_DATA;
+            info.fType |= MFT_OWNERDRAW;
+            info.dwItemData = data;
+            (info.hbmpItem, info.hbmpChecked, info.hbmpUnchecked) = Default::default();
         }
         // SAFETY: plain FFI calls on a menu we own; `text` outlives them.
         unsafe {
@@ -1026,12 +1165,78 @@ impl PopupMenu {
         self
     }
 
-    /// This menu holds only PecoFence's own entries: where Windows 11 draws its own menus in
-    /// its new look, the rows of this menu and of its submenus are drawn in that look too
-    /// (`menu_w11`); with 菜单样式 set to 紧凑, on Windows 10, under a high-contrast theme and
+    /// Where Windows 11 draws its own menus in its new look, the rows of this menu and of its
+    /// submenus are drawn in that look too (`menu_w11`); with 菜单样式 set to 紧凑, on Windows 10, under a high-contrast theme and
     /// with `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
     pub fn windows_11_look(&self) -> &Self {
         self.windows_11_look.set(true);
+        self
+    }
+
+    /// The `n` rows added last are the menu's command row in Windows 11's look: buttons side by
+    /// side, each an icon over its label, as in File Explorer's menu for a file.
+    pub fn command_row(&self, n: u32) -> &Self {
+        let first = (self.last.get().map_or(0, |last| last + 1)).saturating_sub(n);
+        // SAFETY: plain FFI call on a menu we own.
+        let id = unsafe { GetMenuItemID(self.hmenu, first as i32) };
+        self.command_row.set((id, n));
+        // The shortcuts, which the buttons do not show: 重命名 (F2), as File Explorer has them.
+        let labels = self.labels();
+        for pos in first..first + n {
+            let (text, shortcut) = crate::menu_w11::plain_label(&labels[pos as usize]);
+            if !shortcut.is_empty() {
+                // SAFETY: as above.
+                let id = unsafe { GetMenuItemID(self.hmenu, pos as i32) };
+                let tip = format!("{text} ({shortcut})");
+                self.tips.borrow_mut().push((id, tip));
+            }
+        }
+        self
+    }
+
+    /// Where the menu, which has all its rows but those of its command row, gets that row when it
+    /// opens at `(x, y)`: `Some(true)` at its bottom, for it has no room under that point and
+    /// comes up over it, `Some(false)` at its top. None: no buttons, the commands are rows like
+    /// all others. A menu that scrolls would scroll the buttons away in parts, and a screen
+    /// reader and what works with it (touch, the braille display) go by the items' places, which
+    /// for buttons are not where they are drawn.
+    pub fn command_row_place(&self, (x, y): (i32, i32)) -> Option<bool> {
+        let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y))?;
+        let room = monitor.work_area.bottom - monitor.work_area.top;
+        let (height, least) =
+            crate::menu_w11::heights_with_band(self.hmenu.0, monitor.scale(), room);
+        let fits = least <= room;
+        let screen_reader = crate::sysparams::screen_reader();
+        // Without room below it the menu comes up over the point, and without room there either
+        // it stands at the bottom of the screen: its end that is nearer to the point.
+        let area = monitor.work_area;
+        let upwards =
+            y + height > area.bottom && (y - area.top >= height || y > area.bottom - height / 2);
+        tracing::info!(
+            fits,
+            screen_reader,
+            upwards,
+            "popup menu: its row of buttons"
+        );
+        (fits && !screen_reader).then_some(upwards)
+    }
+
+    /// The menu is at least `px` pixels wide when it opens: a drop-down's list under its
+    /// field (`menu_w11::pad_to_width`). For a menu Windows draws itself, not with
+    /// [`Self::windows_11_look`].
+    pub fn at_least_wide(&self, px: i32) -> &Self {
+        self.least_width.set(px);
+        self
+    }
+
+    /// The menu is a drop-down's list under its field, at least `px` pixels wide. Where
+    /// PecoFence draws its menus in Windows 11's look the rows are drawn as WinUI's ComboBox
+    /// draws its choices (`menu_w11::Look::list`); else Windows draws the menu, padded to the
+    /// width.
+    pub fn drop_down(&self, px: i32, text_px: i32) -> &Self {
+        self.windows_11_look.set(true);
+        self.drop_down.set(Some(text_px));
+        self.least_width.set(px);
         self
     }
 
@@ -1040,9 +1245,13 @@ impl PopupMenu {
         if !self.windows_11_look.replace(false) {
             return;
         }
-        if let Some(reason) = crate::menu_w11::classic_reason() {
+        // 菜单样式 is about menus: a drop-down's list is a control's flyout and stays one, except
+        // where the look cannot be drawn at all.
+        let forced = crate::menu_w11::forced_classic().is_some();
+        let classic =
+            crate::menu_w11::classic_reason().filter(|_| forced || self.drop_down.get().is_none());
+        if let Some(reason) = classic {
             // `forced`: the menus are classic whatever 菜单样式 says.
-            let forced = crate::menu_w11::forced_classic().is_some();
             tracing::info!(look = "classic", reason, forced, "popup menu look");
             return;
         }
@@ -1052,6 +1261,8 @@ impl PopupMenu {
             .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
         let dark = DARK_MENUS.load(Ordering::Relaxed);
         let colors = crate::menu_w11::colors(dark);
+        // A drop-down's list has its width from its rows here: no padding of its text later.
+        let list = (self.drop_down.get()).map(|text_px| (self.least_width.replace(0), text_px));
         let scaled = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
         let small = scaled(crate::menu_w11::SMALL_GLYPH);
         let marks = [
@@ -1060,6 +1271,12 @@ impl PopupMenu {
             glyph_bitmap('\u{E76C}', small, colors.second),
         ];
         let handle = |b: &Option<HBITMAP>| b.map_or(core::ptr::null_mut(), |b| b.0);
+        let (first, n) = self.command_row.get();
+        // SAFETY: plain FFI call on a menu we own.
+        let at = (0..self.len()).find(|p| unsafe { GetMenuItemID(self.hmenu, *p as i32) } == first);
+        let band = at
+            .filter(|_| n > 0)
+            .map_or((0, 0), |at| (at as i32, n as i32));
         let objects = crate::menu_w11::begin(
             self.hmenu.0,
             &crate::menu_w11::Look {
@@ -1070,6 +1287,8 @@ impl PopupMenu {
                 dot: handle(&marks[1]),
                 arrow: handle(&marks[2]),
                 max_height: monitor.map_or(i32::MAX, |m| m.work_area.bottom - m.work_area.top),
+                band,
+                list,
             },
         );
         let mut bitmaps = self.bitmaps.borrow_mut();
@@ -1127,20 +1346,11 @@ impl PopupMenu {
         let Some(pos) = self.last.get() else {
             return self;
         };
-        let px = menu_icon_px();
         // SAFETY: plain FFI calls on a menu we own; the bitmap outlives the menu (`Drop`).
         unsafe {
             let disabled =
                 GetMenuState(self.hmenu, pos, MF_BYPOSITION as u32) & MF_GRAYED as u32 != 0;
-            // A dark menu's text is white, its disabled text grey; the system colours stay
-            // the light menu's.
-            let color = match (DARK_MENUS.load(Ordering::Relaxed), disabled) {
-                (true, false) => 0xFF_FFFF,
-                (true, true) => 0x6D_6D6D,
-                (false, true) => GetSysColor(COLOR_GRAYTEXT),
-                (false, false) => GetSysColor(COLOR_MENUTEXT),
-            };
-            let Some(bitmap) = glyph_bitmap(glyph, px, color) else {
+            let Some(bitmap) = menu_glyph(glyph, disabled) else {
                 return self;
             };
             let info = MENUITEMINFOW {
@@ -1254,6 +1464,10 @@ impl PopupMenu {
                 let _ = RemoveMenu(self.hmenu, 0, MF_BYPOSITION as u32);
             }
             removed += 1;
+            // The rows of `set_rows` are one higher.
+            if let Some((start, n)) = self.part.get().filter(|(start, _)| *start > 0) {
+                self.part.set(Some((start - 1, n)));
+            }
         }
         tracing::debug!(
             items,
@@ -1285,18 +1499,26 @@ impl PopupMenu {
         let keep_clear = KEEP_CLEAR
             .with(|k| k.take())
             .filter(|(_, at)| at.elapsed() < KEEP_CLEAR_FOR)
-            .map(|(rect, _)| TPMPARAMS {
-                cbSize: size_of::<TPMPARAMS>() as u32,
-                rcExclude: rect,
-            });
-        if let Some(p) = &keep_clear {
+            .map(|(rect, _)| rect);
+        if let Some(r) = keep_clear {
             flags |= TPM_VERTICAL;
-            let r = p.rcExclude;
             tracing::debug!(
                 rect = ?(r.left, r.top, r.right, r.bottom),
                 "popup menu keeps clear of a rectangle"
             );
         }
+        // A menu with a command row opens beside the pointer, at its left where it has no room at
+        // the right. Windows slides a menu under the pointer there, onto a button (删除).
+        let pointer = (self.command_row.get().1 > 0).then_some(RECT {
+            left: x - 1,
+            top: y - 1,
+            right: x + 1,
+            bottom: y + 1,
+        });
+        let keep_clear = keep_clear.or(pointer).map(|rect| TPMPARAMS {
+            cbSize: size_of::<TPMPARAMS>() as u32,
+            rcExclude: rect,
+        });
         // A word being composed in a window of this thread (Peek's search box, an icon's name
         // box) is dropped first. Its window loses the keyboard to the menu, the input method
         // then puts the word's letters in, and the menu took them as the letters of its rows:
@@ -1357,13 +1579,25 @@ impl PopupMenu {
         let opens = self.opens.borrow().clone();
         ROW_SUBMENUS.with(|s| *s.borrow_mut() = opens.map(|tell| (self.subs.clone(), tell)));
         self.apply_look(x, y);
+        let least = self.least_width.replace(0);
+        if least > 0 {
+            let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
+            let dpi = monitor.map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+            crate::menu_w11::pad_to_width(self.hmenu.0, least, dpi);
+        }
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
             None
         } else {
             match crate::tooltip::Tooltip::create(owner, DARK_MENUS.load(Ordering::Relaxed)) {
                 Ok(tooltip) => {
-                    MENU_TIPS.with(|t| *t.borrow_mut() = Some(MenuTips { tips, tooltip }));
+                    MENU_TIPS.with(|t| {
+                        *t.borrow_mut() = Some(MenuTips {
+                            tips,
+                            tooltip,
+                            waits: None,
+                        })
+                    });
                     // SAFETY: a hook of this thread, removed below before the state goes.
                     let hook = unsafe {
                         SetWindowsHookExW(
@@ -1378,6 +1612,18 @@ impl PopupMenu {
                 Err(_) => None,
             }
         };
+        // Before Windows 11 a menu has no border of the compositor's, and nothing to wait for.
+        let at_once = crate::desktop::os_build() >= crate::desktop::WINDOWS_11_BUILD
+            && !crate::sysparams::menu_animation();
+        // SAFETY: a hook of this thread, removed below.
+        let hold_back = at_once.then(|| unsafe {
+            SetWindowsHookExW(
+                WH_CALLWNDPROC,
+                Some(hold_back_hook),
+                None,
+                GetCurrentThreadId(),
+            )
+        });
         // SAFETY: plain FFI calls; WM_NULL nudge is the documented tray-menu workaround. The
         // timer's procedure runs on this thread inside the menu's message loop.
         let cmd = unsafe {
@@ -1388,6 +1634,13 @@ impl PopupMenu {
                 Some(check_menu_foreground),
             );
             MENU_ON_SCREEN.with(|at| at.set(None));
+            let menu = self.hmenu.0 as isize;
+            MENU_SIZE.with(|size| {
+                size.set(MenuSize {
+                    menu,
+                    ..MenuSize::default()
+                })
+            });
             let shown = Instant::now();
             let cmd = TrackPopupMenuEx(
                 self.hmenu,
@@ -1398,6 +1651,12 @@ impl PopupMenu {
                 keep_clear.as_ref().map(|p| p as *const TPMPARAMS),
             );
             let open = shown.elapsed();
+            // A button of the command row ends the menu itself.
+            let button = crate::menu_w11::chosen();
+            let cmd = match cmd.0 as u32 {
+                0 => button,
+                cmd => cmd,
+            };
             // The menu's loop ran the handlers of a shell menu in it (crate::fpu).
             crate::fpu::restore("TrackPopupMenuEx");
             if timer != 0 {
@@ -1410,18 +1669,32 @@ impl PopupMenu {
             let on_screen_ms = menu_on_screen_at().map_or(-1, |at| {
                 at.saturating_duration_since(shown).as_millis() as i64
             });
+            // The menu's size at its last idle moment ([`menu_size`]); zeros when it closed
+            // before the first. `rows_outside` above 0: the menu was taller than the screen.
+            let size = MENU_SIZE.with(|size| size.get());
             tracing::info!(
-                cmd = cmd.0,
+                cmd,
                 open_ms = open.as_millis() as u64,
                 on_screen_ms,
                 foreground_step = foreground_step.unwrap_or(0),
                 check_timer = timer != 0,
                 closed_for_lost_foreground = lost,
+                rows = size.rows,
+                rows_outside = size.rows_outside,
+                height = size.height,
+                screen_height = size.screen_height,
                 "popup menu closed"
             );
-            cmd.0 as u32
+            cmd
         };
         drop(outside);
+        HELD_BACK.with(|h| h.borrow_mut().clear());
+        for hook in hold_back.into_iter().filter(|hook| !hook.0.is_null()) {
+            // SAFETY: the hook set above.
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        }
         if let Some(hook) = hook {
             // SAFETY: the hook set above.
             unsafe {
@@ -1430,6 +1703,7 @@ impl PopupMenu {
         }
         // The tip window goes with the state.
         MENU_TIPS.with(|t| t.borrow_mut().take());
+        MENU_AT.with(|at| at.set(None));
         MENU_KEYS.with(|k| k.borrow_mut().clear());
         ROW_SUBMENUS.with(|s| s.borrow_mut().take());
         crate::menu_w11::end();
@@ -1443,11 +1717,137 @@ thread_local! {
     static MENU_ON_SCREEN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// The open popup menu has nothing left to do for the first time (its owner's
-/// `WM_ENTERIDLE`): it is on screen, and what the user waited for after the click is over.
-pub(crate) fn menu_idle() {
+thread_local! {
+    /// The popup windows of the open menu that wait off the screen until they are drawn
+    /// ([`hold_back_hook`]), and since when.
+    static HELD_BACK: RefCell<Vec<(HWND, Instant)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `WH_CALLWNDPROC` while a popup menu is open that Windows shows at once, without its menu
+/// animation: a popup window of the menu that is being made (a submenu's too) is kept off the
+/// screen (cloaked) until the menu has drawn itself ([`menu_idle`]). Windows shows a new window
+/// a frame before what was painted in it: every menu stood there for that frame as its border
+/// and shadow around the picture of what lies under it. With the animation Windows draws the
+/// menu first and fades the whole in.
+unsafe extern "system" fn hold_back_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        // SAFETY: for WH_CALLWNDPROC, lParam points to a CWPSTRUCT for the call.
+        let cwp = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
+        if cwp.message == WM_CREATE as u32
+            && crate::desktop::class_name(cwp.hwnd) == "#32768"
+            && crate::desktop::set_cloak(cwp.hwnd, true).is_ok()
+        {
+            HELD_BACK.with(|h| h.borrow_mut().push((cwp.hwnd, Instant::now())));
+        }
+    }
+    // SAFETY: passes the call on, as a hook must.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Shows the popup windows of the open menu that have been held back for `least` or longer.
+/// Windows takes a frame to put what was painted into a window's picture; shown without that
+/// wait the window came up as its border alone after all. The menu is whole as soon as it was
+/// before: that frame is the one in which it stood there empty.
+fn show_held_back(least: Duration) {
+    let due = HELD_BACK.with(|h| {
+        let mut held = h.borrow_mut();
+        let due: Vec<_> = (held.iter().copied())
+            .filter(|(_, since)| since.elapsed() >= least)
+            .collect();
+        held.retain(|window| !due.contains(window));
+        due
+    });
+    if due.is_empty() {
+        return;
+    }
+    crate::dwm::wait_for_frame();
+    for (window, since) in due {
+        let _ = crate::desktop::set_cloak(window, false);
+        tracing::debug!(
+            held_ms = since.elapsed().as_secs_f64() * 1000.0,
+            drawn = least.is_zero(),
+            "popup menu window: held back until the menu had drawn itself"
+        );
+    }
+}
+
+/// The open popup menu has nothing left to do (its owner's `WM_ENTERIDLE`, which names the
+/// menu's window). The first time: it is on screen, and what the user waited for after the
+/// click is over.
+pub(crate) fn menu_idle(menu_window: HWND) {
+    crate::menu_w11::paint_outline(menu_window.0);
+    show_held_back(Duration::ZERO);
     if MENU_ON_SCREEN.with(|at| at.get()).is_none() {
         MENU_ON_SCREEN.with(|at| at.set(Some(Instant::now())));
+    }
+    MENU_SIZE.with(|size| {
+        if let Some(now) = menu_size(menu_window, size.get()) {
+            size.set(now);
+        }
+    });
+}
+
+/// A popup menu's size on screen, for the log: its rows (separators too), how many of them
+/// are not inside its window, its window's height and its monitor's. A menu taller than the
+/// screen shows the rows that fit and an arrow to the rest (feedback #372: 「檔案右鍵清單沒有
+/// 全部出現」, with nothing in the log to tell such a menu from a whole one). `menu`: the
+/// handle of the menu that is shown, whose window is the one to measure.
+#[derive(Clone, Copy, Default)]
+struct MenuSize {
+    menu: isize,
+    rows: i32,
+    rows_outside: i32,
+    height: i32,
+    screen_height: i32,
+}
+
+thread_local! {
+    /// [`menu_size`] of the popup menu this thread showed last, at its last idle moment:
+    /// Windows' part can change a moment after the menu is on screen (a packaged program's
+    /// command that answers late), and Windows lays the menu out again.
+    static MENU_SIZE: Cell<MenuSize> = const {
+        Cell::new(MenuSize {
+            menu: 0,
+            rows: 0,
+            rows_outside: 0,
+            height: 0,
+            screen_height: 0,
+        })
+    };
+}
+
+/// [`MenuSize`] of the menu in `window`; none when that is a submenu's window, and when the
+/// rows and the height are as `known` has them (an idle moment follows every move of the
+/// pointer). Windows gives every row's place as if the menu showed them all, so a row
+/// outside the window is one the menu has to scroll to.
+fn menu_size(window: HWND, known: MenuSize) -> Option<MenuSize> {
+    const MN_GETHMENU: u32 = 0x01E1;
+    let mut win = RECT::default();
+    // SAFETY: plain FFI calls on the menu window Windows named; the rects are locals.
+    unsafe {
+        let hmenu = SendMessageW(window, MN_GETHMENU, WPARAM(0), LPARAM(0)).0;
+        if hmenu == 0 || hmenu != known.menu || !GetWindowRect(window, &mut win).as_bool() {
+            return None;
+        }
+        let hmenu = HMENU(hmenu as *mut core::ffi::c_void);
+        let rows = GetMenuItemCount(Some(hmenu)).max(0);
+        let height = win.bottom - win.top;
+        if rows == known.rows && height == known.height {
+            return None;
+        }
+        let outside = |pos: &i32| {
+            let mut row = RECT::default();
+            GetMenuItemRect(None, hmenu, *pos as u32, &mut row).as_bool()
+                && (row.top < win.top || row.bottom > win.bottom)
+        };
+        let monitor = crate::monitors::query(crate::monitors::monitor_from_window(window));
+        Some(MenuSize {
+            menu: known.menu,
+            rows,
+            rows_outside: (0..rows).filter(outside).count() as i32,
+            height,
+            screen_height: monitor.map_or(0, |m| m.bounds.bottom - m.bounds.top),
+        })
     }
 }
 
@@ -1579,6 +1979,8 @@ fn take_foreground(owner: HWND) -> Option<u32> {
 /// it is closed here once the foreground stayed elsewhere for two checks. (Measured: a
 /// foreground change after the menu opened closes it by itself.)
 unsafe extern "system" fn check_menu_foreground(_: HWND, _: u32, _: usize, _: u32) {
+    // A menu whose thread never comes to rest is not left invisible.
+    show_held_back(Duration::from_millis(u64::from(MENU_FOREGROUND_CHECK_MS)));
     if MENU_WITHOUT_FOREGROUND.with(|w| w.get()) {
         // The keys go to the program that has the foreground, so the menu never sees Esc.
         if crate::window::key_pressed_async(VK_ESCAPE as u32) {

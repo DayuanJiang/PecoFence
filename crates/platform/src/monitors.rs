@@ -101,6 +101,10 @@ pub struct DisplayTarget {
     /// Output technology and connector index on the adapter, which tell identical monitors
     /// without an instance apart.
     pub connector: (i32, u32),
+    /// How far Windows turns the picture for this monitor, in degrees: 0, 90, 180 or 270. A
+    /// monitor set to portrait in Windows' display settings has 90 or 270 and the graphics
+    /// driver turns its picture; a monitor whose own mode is taller than wide has 0.
+    pub rotation: u16,
 }
 
 /// The monitors on the active display paths. Empty when the query fails (session 0).
@@ -174,6 +178,13 @@ fn target_of(path: &DISPLAYCONFIG_PATH_INFO) -> Option<DisplayTarget> {
         model: edid.then(|| edid_model(target.edidManufactureId, target.edidProductCodeId)),
         instance: device_instance(&from_wide(&target.monitorDevicePath)),
         connector: (target.outputTechnology, target.connectorInstance),
+        // DISPLAYCONFIG_ROTATION: 1 identity, 2 by 90, 3 by 180, 4 by 270 degrees.
+        rotation: match path.targetInfo.rotation {
+            2 => 90,
+            3 => 180,
+            4 => 270,
+            _ => 0,
+        },
     })
 }
 

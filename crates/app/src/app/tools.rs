@@ -3,14 +3,15 @@
 //! time and date.
 
 use super::*;
-use crate::fence_window::{ScriptRowView, ScriptView};
+use crate::fence_window::{ScriptRowView, ScriptTarget, ScriptView};
+use crate::rename::RenameTarget;
 use crate::scripts::Outcome;
 use pecofence_core::{FenceTool, ScriptSpec};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// The entries of 新建小工具 (tray and fence menus): 用自己的脚本…, 更多插件… and up to 8
-/// installed plugins. The menus reserve this many command ids.
+/// The entries of 新建小工具 (tray and fence menus): 从插件商店添加… and up to 9 installed plugins.
+/// The menus reserve this many command ids.
 pub(super) const TOOL_MENU_ENTRIES: u32 = 10;
 
 /// 脚本栅栏 at run time (nothing of it is saved): each fence's last result and when it came,
@@ -27,6 +28,8 @@ pub(super) struct ScriptRuns {
     /// not this one's) and the process.
     streams: HashMap<FenceId, (String, u64, crate::scripts::Stream)>,
     next_stream: u64,
+    /// PecoFence quits (`App::ask_scripts_to_end`): no script starts any more.
+    pub(super) ending: Option<EndingScripts>,
     /// What the header of each fence's script asked for when the script was started last, and
     /// the content size a streaming script was told last.
     wants: HashMap<FenceId, pecofence_core::script_output::Wants>,
@@ -41,6 +44,9 @@ pub(super) struct ScriptRuns {
     /// New rows of script and plugin fences kept aside while their pictures are decoded
     /// (`App::hold_rows`).
     pub(super) rows_waiting: HashMap<FenceId, RowsWaiting>,
+    /// Per fence window (its host): the fence whose tool view it was last told
+    /// (`App::push_tool_view`). Another fence's rows are no new rows of the same view.
+    tool_shown: std::cell::RefCell<HashMap<FenceId, FenceId>>,
     tx: std::sync::mpsc::Sender<ScriptMsg>,
     rx: std::sync::mpsc::Receiver<ScriptMsg>,
 }
@@ -108,11 +114,50 @@ impl Default for ScriptRuns {
             told_size: HashMap::new(),
             typed: HashMap::new(),
             next_stream: 0,
+            ending: None,
             quiet: HashMap::new(),
             rows_waiting: HashMap::new(),
+            tool_shown: Default::default(),
             tx,
             rx,
         }
+    }
+}
+
+/// The scripts that kept running when the quit began, their input closed.
+pub(crate) struct EndingScripts {
+    asked: Instant,
+    streams: Vec<crate::scripts::Stream>,
+}
+
+impl EndingScripts {
+    pub(super) fn running(&self) -> usize {
+        self.streams.iter().filter(|s| s.running()).count()
+    }
+
+    /// Gives the scripts the rest of a second, counted from the begin of the quit, to end by
+    /// themselves (one that keeps files only while it runs removes them), and ends the ones
+    /// that still run then. For the end of `main`, when no window is left to stand still.
+    pub(crate) fn wait(self) {
+        const GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
+        if self.streams.is_empty() {
+            return;
+        }
+        let more = || self.running() > 0 && self.asked.elapsed() < GRACE;
+        if super::items::opens_under_way() > 0 {
+            // Windows calls into this thread for an open it still has.
+            window::pump_while(more, GRACE);
+        }
+        // Else no message is taken: one for Settings would wait for a browser that is silent.
+        while more() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        tracing::info!(
+            scripts = self.streams.len(),
+            still_running = self.running(),
+            asked_ms = self.asked.elapsed().as_millis() as u64,
+            "quit: streaming scripts asked to end; the ones still running are ended now"
+        );
     }
 }
 
@@ -221,6 +266,18 @@ impl App {
     /// 脚本栅栏 for `fence get` / `fence list`: the script and its last run.
     pub(super) fn script_dto(&self, id: FenceId) -> Option<pecofence_ipc::ScriptDto> {
         let spec = self.state.config.scripts.get(&id)?;
+        // A plugin that cannot run: the sentence its fence shows in place of rows.
+        let plugin = super::plugins::plugin_id(&spec.path);
+        if let Some(text) = plugin.and_then(|p| self.plugin_blocked_text(p)) {
+            return Some(pecofence_ipc::ScriptDto {
+                path: spec.path.clone(),
+                interval_minutes: spec.interval_minutes,
+                outcome: None,
+                output: Some(text),
+                last_run: None,
+                running: false,
+            });
+        }
         // A light plugin: the texts of its rows, or why it stopped.
         if let Some(view) = self.web_stopped_view(id).or_else(|| self.light_view(id)) {
             // A row of cells shows their texts (its own is not drawn), a row of spans theirs.
@@ -318,25 +375,24 @@ impl App {
         }
     }
 
-    /// 新建小工具 (tray and fence menu), command id `base`: 用自己的脚本….
-    pub(super) fn new_tool_submenu(&self, base: u32) -> PopupMenu {
-        let menu = PopupMenu::new();
-        for (i, (name, _)) in self.tool_menu_plugins().iter().enumerate() {
-            menu.item(base + 2 + i as u32, name, false, false);
+    /// Adds 新建小工具 to `menu` (the tray's or a fence's), command ids from `base`: a submenu of
+    /// the installed plugins and, under a line, 从插件商店添加…. With no plugin installed it is
+    /// one row, 新建小工具…, that does what 从插件商店添加… does.
+    pub(super) fn add_new_tool(&self, menu: &PopupMenu, base: u32) {
+        let plugins = self.tool_menu_plugins();
+        if plugins.is_empty() {
+            let name = pecofence_core::i18n::text("新建小工具…");
+            menu.item(base, name, false, false);
+        } else {
+            let sub = PopupMenu::new();
+            for (i, (name, _)) in plugins.iter().enumerate() {
+                sub.item(base + 1 + i as u32, name, false, false);
+            }
+            let store = pecofence_core::i18n::text("从插件商店添加…");
+            sub.separator().item(base, store, false, false);
+            menu.submenu(pecofence_core::i18n::text("新建小工具"), sub);
         }
-        menu.item(
-            base + 1,
-            pecofence_core::i18n::text("更多插件…"),
-            false,
-            false,
-        );
-        menu.item(
-            base,
-            pecofence_core::i18n::text("用自己的脚本…"),
-            false,
-            false,
-        );
-        menu
+        menu.icon(super::menus::glyph::CODE);
     }
 
     /// The installed plugins 新建小工具 offers (a taken-down one left out), by their name.
@@ -346,18 +402,17 @@ impl App {
             .map(|(id, _)| (self.plugin_name(id), id.clone()))
             .collect();
         list.sort();
-        list.truncate(TOOL_MENU_ENTRIES as usize - 2);
+        list.truncate(TOOL_MENU_ENTRIES as usize - 1);
         list
     }
 
-    /// The entry of `new_tool_submenu`, for a fence near (`x`, `y`): a script, 设置 › 小工具's
-    /// plugin list, or a fence of an installed plugin.
+    /// The entry of `add_new_tool`, for a fence near (`x`, `y`): 设置 › 小工具's plugin list, or
+    /// a fence of an installed plugin.
     pub(super) fn new_tool_command(&mut self, index: u32, x: i32, y: i32) {
         match index {
-            0 => self.queue.push(Command::NewScript { x, y }),
-            1 => self.open_settings_page("tools", Some("plugins")),
+            0 => self.open_settings_page("tools", Some("plugins")),
             i => {
-                let id = self.tool_menu_plugins().into_iter().nth(i as usize - 2);
+                let id = self.tool_menu_plugins().into_iter().nth(i as usize - 1);
                 tracing::info!(index, id = ?id.as_ref().map(|p| &p.1), "新建小工具: a plugin fence");
                 if let Some((_, id)) = id {
                     self.new_plugin_fence(&id, x, y);
@@ -375,16 +430,48 @@ impl App {
         }
     }
 
-    /// Note text / clock for the fence `host`'s window shows.
+    /// After an event of fence `fence`'s tool (a run began or ended, new rows, another script):
+    /// its window takes the tool view again when it shows that fence. The tool of a hidden tab
+    /// pushes nothing: a hidden script that prints every second made the window build and
+    /// compare the view of the tab shown each time. Its rows are shown when its tab is.
+    pub(super) fn push_tool_view_of(&self, fence: FenceId) {
+        let host = self.state.host_of(fence);
+        if (self.fences.get(&host)).is_some_and(|w| w.active_fence() == fence) {
+            self.push_tool_view(host);
+        }
+    }
+
+    /// What the fence `host`'s window shows has of a tool: a note's text, a clock, a script's
+    /// or plugin's rows, a web plugin's page; none of them for a fence of icons. Called after
+    /// `set_tabs` whenever the window may show another fence.
     pub(super) fn push_tool_view(&self, host: FenceId) {
         let Some(w) = self.fences.get(&host) else {
             return;
         };
         let shown = w.active_fence();
         let tool = self.state.fence(shown).and_then(|f| f.tool);
-        w.set_note(self.state.note_text(shown).map(str::to_string));
+        // 小工具 switched off: the tool keeps its tab and says so in one line. Nothing of it
+        // runs (`run_due_scripts`, `sync_streams`, `web_plugin_of`) and nothing of it shows.
+        let off = tool.is_some_and(|t| !t.enabled(&self.state.config.settings.tools));
+        // A tool is drawn in place of the icons: those of the tab shown before leave the
+        // view (after `set_tabs`, whose content swap draws them once more on their way out).
+        if tool.is_some() && w.item_count() > 0 {
+            w.set_items(Vec::new());
+        }
+        // The window shows another fence than at the last push: the rows of the one before
+        // go first, and their scroll offset, hover and held slider with them (new rows of
+        // the same fence keep those).
+        let was = (self.script_runs.tool_shown.borrow_mut()).insert(host, shown);
+        if was != Some(shown) {
+            tracing::debug!(%host, fence = %shown, ?tool, off, "tool view: the window shows another fence than at the last push, rows of the one before are cleared first (tool: None for a fence of icons; off: 小工具 is switched off)");
+            w.set_script(None);
+        }
+        // The pages the window keeps for its web tabs: those that may no longer run go.
+        self.drop_ended_web_pages(w);
+        let note = self.state.note_text(shown).filter(|_| !off);
+        w.set_note(note.map(str::to_string));
         let seconds = self.state.config.settings.tools.clock_seconds;
-        w.set_clock((tool == Some(FenceTool::Clock)).then_some(seconds));
+        w.set_clock((tool == Some(FenceTool::Clock) && !off).then_some(seconds));
         let web = (tool == Some(FenceTool::Script))
             .then(|| self.web_plugin_of(shown))
             .flatten();
@@ -394,9 +481,28 @@ impl App {
                 self.push_web_view(w, host, shown, &plugin.id)
             }
             None => {
-                w.set_web(None);
-                w.set_plugin_drop(self.plugin_takes_drops(shown));
-                w.set_script((tool == Some(FenceTool::Script)).then(|| self.script_view(shown)));
+                // No page to close here: the window parked the page of the tab shown before
+                // (`set_tabs`), and the page of a fence that is no web plugin any more went
+                // above.
+                w.set_plugin_drop(self.plugin_takes_drops(shown).filter(|_| !off));
+                // A plugin that cannot run says so in its fence: a fence that took the
+                // height of the plugin's one row grows to show the message (said before the
+                // view is set, which draws it).
+                let blocked = (self.state.config.scripts.get(&shown))
+                    .and_then(|spec| super::plugins::plugin_id(&spec.path))
+                    .is_some_and(|id| self.plugin_blocked_text(id).is_some());
+                w.grow_to_rows(blocked && !off);
+                let rows = match tool {
+                    Some(_) if off => Some(ScriptView {
+                        rows: ScriptRowView::plain(pecofence_core::i18n::text(
+                            "小工具已关闭。在“设置 › 小工具”里可以重新打开。",
+                        )),
+                        ..ScriptView::default()
+                    }),
+                    Some(FenceTool::Script) => Some(self.script_view(shown)),
+                    _ => None,
+                };
+                w.set_script(rows);
             }
         }
     }
@@ -413,6 +519,8 @@ impl App {
             .filter(|s| !s.path.is_empty())
         else {
             return ScriptView {
+                keys: false,
+                dblclick: false,
                 rows: ScriptRowView::plain(i18n::text(
                     "还没有选择脚本。右键这个栅栏，选“选择脚本…”。",
                 )),
@@ -420,6 +528,8 @@ impl App {
                 footer_short: String::new(),
                 quiet: false,
                 caption: None,
+                run: 0,
+                old_sizes: false,
             };
         };
         let plugin = super::plugins::plugin_id(&spec.path);
@@ -433,11 +543,15 @@ impl App {
         // A plugin that is not installed (an import, a restore) or was taken down says so.
         if let Some(text) = plugin.and_then(|id| self.plugin_blocked_text(id)) {
             return ScriptView {
+                keys: false,
+                dblclick: false,
                 rows: ScriptRowView::plain(&text),
                 footer: name,
                 footer_short: String::new(),
                 quiet: false,
                 caption: None,
+                run: 0,
+                old_sizes: false,
             };
         }
         if let Some(view) = plugin.and_then(|_| self.light_view(id)) {
@@ -453,11 +567,15 @@ impl App {
         let Some((outcome, at)) = self.script_runs.last.get(&id) else {
             // The first run: the body says that it runs, where the rows will be.
             return ScriptView {
+                keys: false,
+                dblclick: false,
                 rows: Vec::new(),
                 footer: name,
                 footer_short: String::new(),
                 quiet: true,
                 caption: None,
+                run: 0,
+                old_sizes: false,
             };
         };
         let when = pecofence_platform::fileinfo::format_local_time(*at);
@@ -502,13 +620,7 @@ impl App {
             && (self.script_runs.wants.get(&id)).is_some_and(|w| w.no_footer);
         // Only a finished run's output is read as rows with actions; an error shows as text.
         let rows = match outcome {
-            Outcome::Done(_) => {
-                let mut rows = ScriptRowView::from_output(&text);
-                for (action, typed) in self.script_runs.typed.get(&id).into_iter().flatten() {
-                    ScriptRowView::set_typed(&mut rows, action, typed);
-                }
-                rows
-            }
+            Outcome::Done(_) => self.script_rows(id).unwrap_or_default(),
             // What went wrong first, then what the script printed until it failed.
             Outcome::Failed { error, .. } => {
                 ScriptRowView::failed(pecofence_core::script_output::error_line(error), &text)
@@ -516,12 +628,29 @@ impl App {
             _ => ScriptRowView::plain(&text),
         };
         ScriptView {
+            keys: false,
+            dblclick: false,
             rows,
             footer: if hide_footer { String::new() } else { status },
             footer_short: if hide_footer { String::new() } else { short },
             quiet: false,
             caption: None,
+            run: 0,
+            old_sizes: false,
         }
+    }
+
+    /// The rows of what script fence `id`'s script printed, with the text typed in one of its
+    /// boxes since. None: it has printed nothing yet, or its last run failed.
+    pub(super) fn script_rows(&self, id: FenceId) -> Option<Vec<ScriptRowView>> {
+        let Some((Outcome::Done(text), _)) = self.script_runs.last.get(&id) else {
+            return None;
+        };
+        let mut rows = ScriptRowView::from_output(text);
+        for (action, typed) in self.script_runs.typed.get(&id).into_iter().flatten() {
+            ScriptRowView::set_typed(&mut rows, action, typed);
+        }
+        Some(rows)
     }
 
     /// Runs every script fence whose interval has passed (and those never run yet). Called by
@@ -571,7 +700,7 @@ impl App {
             self.script_runs.quiet.remove(id);
             if self.script_runs.running.contains_key(id) {
                 tracing::debug!(%id, "script fence: the run takes long, the footer says it is running");
-                self.push_tool_view(self.state.host_of(*id));
+                self.push_tool_view_of(*id);
             }
         }
         if !self.script_runs.quiet.is_empty() {
@@ -588,6 +717,9 @@ impl App {
     /// Runs fence `id`'s script, telling it `action` (a clicked row's `action=`). A run still
     /// going keeps the click for when it ends; a streaming script gets the action on its input.
     pub(super) fn start_script_with(&mut self, id: FenceId, action: Option<String>) {
+        if self.script_runs.ending.is_some() {
+            return;
+        }
         let Some(spec) = self.state.config.scripts.get(&id).cloned() else {
             return;
         };
@@ -609,7 +741,7 @@ impl App {
             } else {
                 tracing::debug!(%id, "script fence not started: its plugin is not installed or was taken down");
             }
-            return self.push_tool_view(self.state.host_of(id));
+            return self.push_tool_view_of(id);
         }
         if crate::scripts::is_streamable(&path) {
             self.start_stream(id, &spec, action);
@@ -670,7 +802,7 @@ impl App {
             tracing::warn!(%id, error = %e, "script thread failed");
             self.script_runs.running.remove(&id);
         }
-        self.push_tool_view(self.state.host_of(id));
+        self.push_tool_view_of(id);
     }
 
     /// A streaming script for fence `id`: started when it is not running; a running one gets
@@ -726,7 +858,7 @@ impl App {
                     );
                 }
             }
-            self.push_tool_view(self.state.host_of(id));
+            self.push_tool_view_of(id);
         }
         if let Some(action) = action
             && let Some((_, _, stream)) = self.script_runs.streams.get_mut(&id)
@@ -779,12 +911,6 @@ impl App {
         typed.push((action, text));
         self.push_tool_view(self.state.host_of(fence));
         self.start_script_with(fence, Some(sent));
-    }
-
-    /// The text typed in box `action` of script fence `fence` that the script has not answered.
-    pub(super) fn script_typed(&self, fence: FenceId, action: &str) -> Option<&String> {
-        let typed = self.script_runs.typed.get(&fence)?;
-        Some(&typed.iter().find(|(a, _)| a == action)?.1)
     }
 
     /// New output of fence `fence`'s script shows from now on: it stands for what was typed,
@@ -865,29 +991,23 @@ impl App {
         }
     }
 
-    /// PecoFence quits: the scripts that keep running get their input closed and up to a second
-    /// to end by themselves, so one that keeps files only while it runs can remove them. What still runs after that is ended as before.
-    pub(super) fn end_streams_at_quit(&mut self) {
-        const GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
-        let streams = &mut self.script_runs.streams;
-        if streams.is_empty() {
+    /// The quit begins: the scripts that keep running get their input closed, and `main` waits
+    /// for them when everything else is done ([`EndingScripts::wait`]). Asked again, it does
+    /// nothing.
+    pub(super) fn ask_scripts_to_end(&mut self) {
+        if self.script_runs.ending.is_some() {
             return;
         }
-        for (_, _, stream) in streams.values_mut() {
-            stream.close_input();
-        }
-        let asked = Instant::now();
-        while asked.elapsed() < GRACE && streams.values().any(|(_, _, s)| s.running()) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let left = streams.values().filter(|(_, _, s)| s.running()).count();
-        tracing::info!(
-            scripts = streams.len(),
-            still_running = left,
-            waited_ms = asked.elapsed().as_millis() as u64,
-            "quit: streaming scripts asked to end; the ones still running are ended now"
-        );
-        streams.clear();
+        let streams = (self.script_runs.streams.drain())
+            .map(|(_, (_, _, mut stream))| {
+                stream.close_input();
+                stream
+            })
+            .collect();
+        self.script_runs.ending = Some(EndingScripts {
+            asked: Instant::now(),
+            streams,
+        });
     }
 
     /// Ends the streaming scripts whose fence went, lost its script or had the tool switched
@@ -958,8 +1078,13 @@ impl App {
     /// shown has its pictures, the last one printed is always shown, and what was overtaken
     /// in between is not. Taking the place of the rows that waited, as it was first built,
     /// showed nothing while such a script printed: of seven screens 120 ms apart, each with a
-    /// photo that takes 200 ms, one came on screen, 1.3 s after the first was printed. (A
-    /// tool fence takes no part in tabs: its window shows it alone.)
+    /// photo that takes 200 ms, one came on screen, 1.3 s after the first was printed.
+    ///
+    /// Rows wait only while the fence is the one its window shows. A window has one wait at a
+    /// time: with two tool tabs in it, the rows of the second took the place of the first's
+    /// wait, whose pictures were never reported, and the first stopped updating. The rows of a
+    /// hidden tab are taken at once; their pictures are decoded in the draw when the tab is
+    /// shown.
     pub(super) fn hold_rows(
         &mut self,
         fence: FenceId,
@@ -980,7 +1105,7 @@ impl App {
                 RowsContent::Script(..) => std::borrow::Cow::Owned(Vec::new()),
                 RowsContent::Plugin(_, rows, ..) => std::borrow::Cow::Borrowed(&rows[..]),
             };
-            let window = self.window_for(fence);
+            let window = (self.window_for(fence)).filter(|w| w.active_fence() == fence);
             (
                 window.and_then(|w| w.prepare_script_pictures(fence, &rows)),
                 window.map_or(0, |w| w.hwnd().0 as isize),
@@ -1027,7 +1152,7 @@ impl App {
         let next = waiting.next.and_then(|next| self.hold_rows(fence, next));
         let shows_next = next.is_some_and(|next| self.take_rows(fence, next));
         if shows || shows_next {
-            pecofence_render::stack::quiet_draws(|| self.push_tool_view(self.state.host_of(fence)));
+            pecofence_render::stack::quiet_draws(|| self.push_tool_view_of(fence));
         }
     }
 
@@ -1038,6 +1163,15 @@ impl App {
             RowsContent::Script(outcome, at) => {
                 let there = self.state.config.scripts.contains_key(&fence);
                 if there {
+                    // A name popup over a box inside a line of boxes (in a Peek, for a screen
+                    // reader): it closes when the new output has no such box at its place.
+                    let popup = crate::rename::active_target();
+                    if let (Some(RenameTarget::PluginLine(f, _)), Outcome::Done(text)) =
+                        (popup, &outcome)
+                        && f == fence
+                    {
+                        self.plugin_line_gone(fence, &ScriptRowView::from_output(text));
+                    }
                     self.drop_typed(fence);
                     self.script_runs.last.insert(fence, (outcome, at));
                 }
@@ -1049,14 +1183,16 @@ impl App {
         }
     }
 
-    /// After fence windows were made or closed: rows kept aside for a window that is gone
-    /// would wait for good (its worker's word goes with it). They are shown now, in the
-    /// fence's window of today, their pictures decoded in the draw.
+    /// After fence windows were made or closed, or a window shows another tab: rows kept
+    /// aside for a window that is gone, or that shows another fence now, would wait for good
+    /// (its worker's word goes with it, or with the next wait of that window). They are
+    /// shown now, in the fence's window of today, their pictures decoded in the draw.
     pub(super) fn show_rows_without_window(&mut self) {
         let waits = &self.script_runs.rows_waiting;
         let gone: Vec<FenceId> = (waits.iter())
             .filter(|(fence, w)| {
-                self.window_for(**fence).map(|f| f.hwnd().0 as isize) != Some(w.window)
+                let window = (self.window_for(**fence)).filter(|f| f.active_fence() == **fence);
+                window.map(|f| f.hwnd().0 as isize) != Some(w.window)
             })
             .map(|(fence, _)| *fence)
             .collect();
@@ -1065,7 +1201,7 @@ impl App {
                 self.show_rows(
                     fence,
                     waiting,
-                    "the window that decoded their pictures is gone",
+                    "the window that decoded their pictures is gone or shows another tab",
                 );
             }
         }
@@ -1169,43 +1305,47 @@ impl App {
         // memory housekeeping that waits for PecoFence to go unused.
         pecofence_render::stack::quiet_draws(|| {
             for id in shown {
-                self.push_tool_view(self.state.host_of(id));
+                self.push_tool_view_of(id);
             }
         });
     }
 
-    /// A click on row `index` of script fence `fence` (on its cell `cell` when the row is a row
-    /// of cells): what its parameters ask for. A slider's `fraction` (0 to 1) is added to its
+    /// A click on `target` of script fence `fence` (a row, a cell of a row of cells, a text box):
+    /// what its parameters ask for. A slider's `fraction` (0 to 1) is added to its
     /// action; `dragging` clicks (a slider held and moved) go to a script that keeps running
     /// only.
     pub(super) fn script_row_clicked(
         &mut self,
         fence: FenceId,
-        index: usize,
-        cell: usize,
+        target: ScriptTarget,
         fraction: Option<f32>,
         dragging: bool,
         double: bool,
     ) {
+        let (index, cell) = (target.row, target.cell);
         use pecofence_core::script_output::{
             RowAction, ScriptLine, TargetKind, click_allowed, parse,
         };
         let Some((Outcome::Done(text), at)) = self.script_runs.last.get(&fence).cloned() else {
             return;
         };
-        let mut row = match parse(&text).into_iter().nth(index) {
+        // The line of the output the row came from, and its first cell there.
+        let rows = ScriptRowView::from_output(&text);
+        let Some((line, first)) = rows.get(index).map(|r| r.source) else {
+            return;
+        };
+        let mut row = match parse(&text).into_iter().nth(line) {
             Some(ScriptLine::Row(row)) => row,
-            Some(ScriptLine::Cells(cells)) => match cells.into_iter().nth(cell) {
+            Some(ScriptLine::Cells(cells)) => match cells.into_iter().nth(first + cell) {
                 Some(row) => row,
                 None => return,
             },
             _ => return,
         };
-        if let (Some(value), Some(RowAction::Script(action))) = (&row.input, &row.action) {
-            // The double-click's second click falls into the open box.
+        if row.input.is_some() {
+            // (The double-click's second click falls into the open box.)
             if !double && !dragging {
-                let text = (value.clone(), row.text.clone());
-                self.open_script_line(fence, (index, cell), text, action.clone());
+                self.open_plugin_line(fence, target);
             }
             return;
         }
@@ -1362,12 +1502,12 @@ impl App {
                 };
                 // A to-do ticks at once; the script's next output has the final say.
                 if row.todo.is_some()
-                    && let Some(flipped) = pecofence_core::note::toggle(&text, index)
+                    && let Some(flipped) = pecofence_core::note::toggle(&text, line)
                 {
                     self.script_runs
                         .last
                         .insert(fence, (Outcome::Done(flipped), at));
-                    self.push_tool_view(self.state.host_of(fence));
+                    self.push_tool_view_of(fence);
                 }
                 self.start_script_with(fence, Some(action));
                 return;
@@ -1445,8 +1585,13 @@ impl App {
         self.script_runs.last.remove(&id);
         self.script_runs.rows_waiting.remove(&id);
         self.script_runs.due.remove(&id);
+        // The page of a web plugin the fence ran before goes with it, also the one its window
+        // keeps while the fence is a hidden tab.
+        if let Some(w) = self.window_for(id) {
+            w.drop_web(id);
+        }
         self.start_script(id);
-        self.push_tool_view(self.state.host_of(id));
+        self.push_tool_view_of(id);
         true
     }
 
@@ -1556,6 +1701,13 @@ impl App {
             tracing::info!(%fence, "note editor not opened: no such note");
             return;
         };
+        // 「编辑便签」 or 「添加待办」 from the menu of a tab that is not shown: its tab is shown
+        // first, as the editor draws nothing itself (it opened unseen over the other tab).
+        let host = self.state.host_of(fence);
+        if self.state.active_tab_of(host) != fence {
+            tracing::info!(%fence, %host, "note editor: the note is a hidden tab, its tab is shown first");
+            self.switch_tab(host, fence);
+        }
         // A rolled-up note (「编辑便签」 or 「添加待办」 from its title's menu) opens first: the
         // editor draws nothing itself, the fence shows the text, and a rolled one shows none.
         if self.window_for(fence).is_some_and(|w| w.rests_rolled()) {
@@ -1718,8 +1870,10 @@ impl App {
         if self.settings.is_some() {
             self.push_settings_state();
         }
-        // The window draws the stored note again, which has the editor's text by now.
-        if let Some(w) = self.window_for(fence) {
+        // The window draws the stored note again, which has the editor's text by now. Only
+        // while it still shows that note: after a switch to another note of the window, the
+        // editor's picture there is the next note's.
+        if let Some(w) = self.window_for(fence).filter(|w| w.active_fence() == fence) {
             w.set_note_edit(None);
         }
         // 升级为插件 waits while a note is being edited.

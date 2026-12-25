@@ -112,7 +112,8 @@ if ($Part -match 'V') {
   $wv = (FenceGet 'UiV').windowRect
   $c0 = CellPt 'UiV' 0
   [G]::Click($c0[0], $c0[1]); Start-Sleep -Milliseconds 300
-  [G]::Type('b47'); Start-Sleep -Milliseconds 900
+  # (Typing filters the fence since 0.5.7; Esc shows every file again, with b47 still selected and in view.)
+  [G]::Type('b47'); Start-Sleep -Milliseconds 900; [G]::Press(0x1B); Start-Sleep -Milliseconds 900
   ParkMouse; Start-Sleep -Milliseconds 300
   $s0 = UiState 'UiV'
   Check 'V setup: file 47 of 60 is selected and the fence is scrolled to it' ($s0.selected -eq '1' -and $s0.focused -match 'b47' -and $s0.scroll -gt 800) "selected=$($s0.selected) focused=$($s0.focused) scroll=$($s0.scroll)"
@@ -208,8 +209,11 @@ if ($Part -match 'G') {
   Check 'G the app logs both glides' ($lines.Count -eq 2 -and $lines[0] -match 'gliding=7') "$($lines.Count) lines; first: $(if ($lines.Count) { ($lines[0] -replace '^.*group by date', 'group by date') })"
   # With Windows' animations off it snaps.
   [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  # The icons can have jumped before the burst's first picture: one from before the command goes in front.
+  $before = [Px]::Grab($gx, $gy, $gw, $gh)
   Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', 'set', 'UiG', 'groupByDate', 'true' -WindowStyle Hidden
   [Px]::Burst($gx, $gy, $gw, $gh, 1200, 0)
+  [Px]::Frames.Insert(0, $before)
   $snap = UiMoving $gw $gh
   Check 'G with animations off the icons jump (one frame)' ($snap -ge 1 -and $snap -le 2) "frames that changed: $snap"
   [Anim]::Set($true); Start-Sleep -Milliseconds 500

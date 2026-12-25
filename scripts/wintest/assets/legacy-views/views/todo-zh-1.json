@@ -1,0 +1,1 @@
+{"menu":[{"disabled":true,"id":"clear","title":"删除已完成的事项"}],"rows":[{"input":{"id":"add","placeholder":"添加一件事…","type":"line","value":""}},{"color":"gray","text":"还没有待办。点上面一行，输入后按 Enter。"}]}

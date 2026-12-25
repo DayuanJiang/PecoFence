@@ -87,6 +87,33 @@
 .set-info { width: 11px; height: 11px; color: #6e6e6e }
 .set-info svg { left: 0; top: 0; width: 11px; height: 11px }
 
+/* the 栅栏 page: the fences as a list beside the settings (.fence-list); its rows are drawn by fenceList */
+
+.set-fl { left: 0; top: 0; border-radius: 4px; background: #fbfbfb; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06); z-index: 1 }
+.set-lg .set-fl { border-radius: 8px }
+.set-fl-i { left: 4px; right: 4px; height: 20px; border-radius: 4px; font-size: 10.5px; line-height: 20px; white-space: nowrap }
+.set-fl-i.sel { background: color-mix(in srgb, #005fb8 14%, transparent); font-weight: 600 }
+.set-fl-box { left: 4px; top: 4.5px; width: 11px; height: 11px; border-radius: 3px; box-shadow: inset 0 0 0 1px #8a8a8a; background: rgba(0, 0, 0, .024) }
+.set-fl-box svg { left: 1px; top: 1px; width: 9px; height: 9px; color: #fff; opacity: 0 }
+.set-fl-i.sel .set-fl-box { background: #005fb8; box-shadow: none }
+.set-fl-i.sel .set-fl-box svg { opacity: 1 }
+.set-fl-i .set-ic { left: 18px; top: 5px; font-size: 10.5px; line-height: 10.5px; color: #5d5d5d }
+.set-fl-t { left: 31px; right: 12px; top: 0; overflow: hidden; text-overflow: ellipsis }
+.set-noic .set-fl-t { left: 19px }
+.set-fl-n { right: 4px; top: 0; color: #5d5d5d; font-size: 9.5px; font-weight: 400 }
+.set-fl-dot { right: 4px; top: 7px; width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 0 .75px rgba(0, 0, 0, .35) }
+.set-fl-hr { left: 4px; right: 4px; top: 29px; height: 1px; background: rgba(0, 0, 0, .08) }
+.set-fl-foot { left: 2px; right: 0; white-space: normal; line-height: 12px }
+/* beside the list a card's text breaks into lines (flowText), and a control is a little tighter */
+.set-narrow .set-t, .set-narrow .set-s { white-space: normal; overflow: visible }
+.set-narrow .set-t { line-height: 14px }
+.stage-inner .set-last { position: static; white-space: nowrap }
+.stage-inner .set-end { position: static; display: inline-block; width: 14px; height: 1px }
+.set-narrow .set-s { line-height: 12px }
+.set-narrow .set-sel { font-size: 10.5px }
+.set-narrow .set-sel .set-v { left: 7px; right: 19px }
+.set-narrow .set-sel svg { right: 5px }
+
 /* controls */
 
 .set-sel, .set-btn, .set-inp {
@@ -147,6 +174,8 @@
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15);
 }
 .set-sw.none { background: rgba(255, 255, 255, .7); box-shadow: inset 0 0 0 1px #8a8a8a }
+/* a colour of one's own (.swatch.custom): a ring of all colours */
+.set-sw.own { background: conic-gradient(#e74856, #ffb900, #10893e, #00b7c3, #0078d4, #8764b8, #e3008c, #e74856) }
 .set-sw.none::after {
     content: "";
     position: absolute;
@@ -241,7 +270,7 @@
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .55), 0 6px 12px rgba(0, 0, 0, .18);
 }
 .set-mini.lg {
-    border-radius: 11px;
+    border-radius: 6px;
     box-shadow: 0 8px 14px -6px rgba(21, 22, 34, .31), 0 2px 4px -1px rgba(21, 22, 34, .14),
         inset 1px 2px 3px rgba(255, 255, 255, .31), inset -1px -2px 4px rgba(56, 58, 71, .11), inset 0 -1px 1px rgba(255, 255, 255, .44);
 }

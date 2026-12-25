@@ -7,6 +7,21 @@
 use crate::bindings::*;
 use windows_core::BOOL;
 
+/// Where Windows sends the wheel, in fixed words for the log (设置 › 蓝牙和其他设备 › 鼠标 ›
+/// 当我悬停在非活动窗口上方时对其进行滚动). Sent to the window with the keyboard, a fence
+/// scrolls only after a click on it, as every other program's window on that PC does
+/// (feedback #347).
+pub fn wheel_goes_to() -> &'static str {
+    const SPI_GETMOUSEWHEELROUTING: i32 = 0x201C;
+    match read_u32(SPI_GETMOUSEWHEELROUTING, u32::MAX) {
+        0 => "the window with the keyboard",
+        // Windows' "hybrid": by the pointer for Store apps only.
+        1 => "the window with the keyboard (desktop programs)",
+        2 => "the window under the pointer",
+        _ => "unknown",
+    }
+}
+
 /// A Remote Desktop session: the monitors and their scale are the other computer's window.
 pub fn remote_session() -> bool {
     const SM_REMOTESESSION: i32 = 0x1000;
@@ -100,6 +115,71 @@ fn read_bool(spi: i32, default: bool) -> bool {
 /// `WM_SETTINGCHANGE`.
 pub fn client_area_animation() -> bool {
     read_bool(SPI_GETCLIENTAREAANIMATION, true)
+}
+
+/// `SPI_GETMENUANIMATION`: false when Windows shows menus at once (the animation effects or the
+/// UI effects are off, or this one alone).
+pub fn menu_animation() -> bool {
+    const SPI_GETMENUANIMATION: i32 = 0x1002;
+    read_bool(SPI_GETMENUANIMATION, true)
+}
+
+/// `SPI_GETCARETTIMEOUT`: after this long without a change a caret stops blinking, in ms
+/// (default 5000).
+pub fn caret_timeout_ms() -> u32 {
+    const SPI_GETCARETTIMEOUT: i32 = 0x2022;
+    read_u32(SPI_GETCARETTIMEOUT, 5000)
+}
+
+/// `SPI_GETCARETWIDTH`: how wide a caret is in pixels (Settings, Accessibility, Text cursor,
+/// its thickness; 1 by default).
+pub fn caret_width_px() -> u32 {
+    const SPI_GETCARETWIDTH: i32 = 0x2006;
+    read_u32(SPI_GETCARETWIDTH, 1).max(1)
+}
+
+/// A screen reader runs: one that says so (`SPI_GETSCREENREADER`; NVDA and JAWS set it), or
+/// Narrator, which does not say so and is found by the mutex it holds while it runs
+/// (`NarratorRunning`, measured on Windows Server 2025; not in Microsoft's documentation).
+pub fn screen_reader() -> bool {
+    windows_core::link!("kernel32.dll" "system" fn OpenMutexW(access: u32, inherit: BOOL, name: windows_core::PCWSTR) -> HANDLE);
+    const SPI_GETSCREENREADER: u32 = 0x0046;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let name = crate::wide::to_wide("NarratorRunning");
+    // SAFETY: plain FFI calls; the handle is closed again.
+    let narrator = unsafe {
+        let mutex = OpenMutexW(SYNCHRONIZE, BOOL(0), windows_core::PCWSTR(name.as_ptr()));
+        !mutex.0.is_null() && CloseHandle(mutex).as_bool()
+    };
+    narrator || read_bool(SPI_GETSCREENREADER as _, false)
+}
+
+/// Windows' text cursor indicator is on (Settings, Accessibility, Text cursor): the coloured
+/// marks at the caret of the control that has the keyboard. They show at an edit control's
+/// caret and not at a caret PecoFence draws itself (measured), so a box of a plugin opens
+/// as the edit control while they are on.
+pub fn text_cursor_indicator() -> bool {
+    let key =
+        crate::wide::to_wide("Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility");
+    let value = crate::wide::to_wide("Configuration");
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    let mut data = [0u16; 256];
+    let mut size = (data.len() * 2) as u32;
+    // SAFETY: out-pointers reference locals; `size` bounds the buffer and RRF_RT_REG_SZ
+    // constrains the type (the text comes back with its terminating zero).
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows_core::PCWSTR(key.as_ptr()),
+            windows_core::PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let text = String::from_utf16_lossy(&data[..(size as usize / 2).min(data.len())]);
+    status.0 == 0 && text.to_ascii_lowercase().contains("cursorindicator")
 }
 
 /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch (default 3; `WHEEL_PAGESCROLL` = a page).

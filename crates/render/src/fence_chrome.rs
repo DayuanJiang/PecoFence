@@ -4,13 +4,17 @@
 
 use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
+use crate::control_look as look;
 use crate::gpu_bindings as b;
-use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
+use crate::name_pictures::{Drawn, NameEdge, NamePictures, NameText, halo_ways};
+use crate::painted::{PaintClip, Part, Records};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
-use crate::text_shadow::TextShadows;
+use crate::text_shadow::{ShadowTexts, ShadowsAhead, TextShadow, TextShadows};
 use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
+use pecofence_platform::shell::CloudMark;
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
@@ -20,6 +24,25 @@ use windows_canvas::{
     WordWrapping,
 };
 use windows_core::{Interface, Result};
+
+#[path = "box_edit.rs"]
+mod box_edit;
+#[path = "canvas.rs"]
+mod canvas;
+#[path = "cells.rs"]
+mod cells;
+#[path = "chart.rs"]
+mod chart;
+#[path = "controls.rs"]
+mod controls;
+pub(crate) use controls::texts_on_fills;
+pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y, OLD_FIELD_PAD_X, OLD_FIELD_PAD_Y};
+#[path = "flex.rs"]
+mod flex;
+#[path = "pickers.rs"]
+mod pickers;
+pub use box_edit::{EditDraw, EditPlaced, caret_rect};
+pub use pickers::{CalendarWords, PickerLook, PickerText};
 
 /// Icon-label font: the system icon-title font (`SPI_GETICONTITLELOGFONT`, which carries
 /// Settings › Accessibility › Text size, see `sysparams::icon_title_font`) with its
@@ -66,6 +89,8 @@ struct TitleFonts {
     /// The left tab column's resting captions: regular weight, leading (the shown tab uses
     /// the title format).
     tab_lists: [TextFormat; 4],
+    /// A docked fence's name on its strip: from top to bottom, centred.
+    strip: TextFormat,
     face: Option<String>,
     weight: i32,
     /// Widths of titles measured in `titles` (`title_width`), by size and text: a title row
@@ -131,13 +156,24 @@ pub struct FenceChrome {
     text_shadows: RefCell<TextShadows>,
     /// The names of the icons as pictures (`name_pictures`), for all fences together.
     name_pictures: RefCell<NamePictures>,
+    /// The icon face in the sizes buttons ask for (a glyph of its own size), by 64ths of a
+    /// DIP, the latest first.
+    glyph_fonts: RefCell<Vec<(u32, TextFormat)>>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
+    /// Where the drawing that runs drew the text of the box that is typed in, and where that
+    /// box's row stands, shown or not: the fence takes both after its drawing (`take_edit`).
+    edit_placed: RefCell<Option<EditPlaced>>,
+    edit_row: std::cell::Cell<Option<(usize, Rect)>>,
     /// The rows of the note laid out last, with the key of what they were laid out from
     /// (`note_rows`). A redraw asks for a note's rows twice (its height, then the drawing) and
     /// the caret of a note that is being edited redraws it twice a second: a note of 300
     /// lines took 18 ms for each of those draws on the test box.
     note_rows_cache: RefCell<Option<(u64, Rc<(Vec<NoteRow>, f32)>)>>,
+    /// The containers of light plugins' views: their texts and boxes kept between frames.
+    flex: RefCell<flex::FlexCache>,
+    /// The shapes and outlines of light plugins' canvases, kept between frames.
+    canvas: RefCell<canvas::CanvasCache>,
 }
 
 /// A "按时间分组" section header band in surface DIPs (already scrolled; for rows already
@@ -212,6 +248,9 @@ pub struct ItemCell<'a> {
     pub alpha: f32,
     /// Icon bitmap opacity 0..=1 while it cross-fades in over the loading tile (167 ms).
     pub icon_alpha: f32,
+    /// The mark of a cloud file on its icon, and whether it stands beside a shortcut's arrow
+    /// (see `draw_item_icon`).
+    pub cloud: Option<(CloudMark, bool)>,
     /// The selected / focused item's full name (Windows desktop: the focused icon's label
     /// unfolds past the two-line limit, overlapping the row below). Painted last.
     pub full_label: Option<(&'a str, u32)>,
@@ -261,6 +300,8 @@ pub struct RowCell<'a> {
     pub alpha: f32,
     /// Icon cross-fade (see [`ItemCell::icon_alpha`]).
     pub icon_alpha: f32,
+    /// The mark of a cloud file (see [`ItemCell::cloud`]).
+    pub cloud: Option<(CloudMark, bool)>,
 }
 
 /// Overlay scrollbar in content DIPs (WinUI ScrollBar). `width` runs 2 (resting indicator)
@@ -338,17 +379,14 @@ pub struct RowsDraw<'a> {
     pub insert_caret_alpha: f32,
     /// 0 = accent selection (active window), 1 = neutral grey (another window is active).
     pub selection_inactive: f32,
-    /// Window position (DIPs) of the surface's top-left corner: the left tab column's width
-    /// and the title row's height (0 beside a left tab column). The glass behind the text is
-    /// sampled in window coordinates.
-    pub origin_x: f32,
-    pub origin_y: f32,
     /// The rows end here (surface DIPs): 「调整大小时按整行整列对齐」 leaves the height under
     /// the whole rows empty. `f32::INFINITY` = the surface's bottom.
     pub rows_bottom: f32,
     /// Hover and selection plates end here (surface DIPs): a fence that scrolls keeps
     /// `SCROLL_STRIP` clear for the thumb. `f32::INFINITY` = no limit.
     pub plates_right: f32,
+    /// Rows are gliding to other places (as in `ContentDraw`).
+    pub gliding: bool,
 }
 
 /// Pixel snapping for hairlines. The panel applies a uniform DIP→px scale, so a 1 DIP stroke
@@ -404,6 +442,16 @@ impl Px {
     }
 }
 
+/// Where a text with GDI's advances (`FenceChrome::layout_typed`) starts: the whole pixel
+/// nearest to (`x`, `y`). Direct2D puts each glyph of such a text on a whole pixel. From
+/// an origin on a half pixel (a box's text 27 DIPs in at 150 %) every glyph stands on a half
+/// pixel give or take the rounding of its advance, and which pixel it then takes depends on
+/// where DirectComposition put the surface in its texture: two draws of one text came out
+/// with words a pixel apart.
+fn typed_origin(px: Px, x: f32, y: f32) -> Vector2 {
+    Vector2::new(px.snap(x), px.snap(y))
+}
+
 /// Per-fence look: colour wash, title colour and size (Fences per-fence appearance).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FenceStyle {
@@ -425,6 +473,70 @@ pub struct FenceStyle {
     /// The collapse chevron of the left tab column sits above the rows instead of under them
     /// (see [`TitleDeco::rail_chevron_box`]).
     pub rail_chevron_first: bool,
+    /// The title row stands along the bottom edge and the plate above it (a 向上展开 fence
+    /// that opened upward): the row is drawn as at the top, shifted down ([`title_row_dy`]),
+    /// a folded row is cut off at the bottom, and the chevron points the other way.
+    pub title_below: bool,
+    /// The fence is docked at this edge of the screen: what is drawn lies over the desktop's
+    /// icons, and the chevron points to the edge.
+    pub dock: Option<pecofence_core::HorizontalAnchor>,
+    /// The strip of a docked fence is drawn, not the fence.
+    pub strip: Option<StripLook>,
+}
+
+/// Width (DIPs) of the strip of a fence docked at a side edge of the screen: the desktop's
+/// icons begin 22 DIPs from it.
+pub const DOCK_STRIP_W: f32 = 20.0;
+/// Its height: as much as the name needs, within these.
+pub const DOCK_STRIP_H: std::ops::RangeInclusive<f32> = 48.0..=140.0;
+/// The room above and below the name on it.
+const DOCK_STRIP_PAD: f32 = 10.0;
+/// How much of the shown tab's fill a strip of clear glass has all over it.
+const STRIP_WASH: f32 = 0.45;
+/// Between the strips and the fence that is open beside them.
+pub const DOCK_GAP: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripLook {
+    /// The strip lies at the right edge of the screen; its corners there are square.
+    pub right: bool,
+}
+
+/// Stands upright in a name that runs from top to bottom: Chinese, Japanese, Korean.
+fn upright(c: char) -> bool {
+    c >= '\u{2E80}'
+}
+
+/// How far down a title row at the bottom is drawn, in DIPs: a whole number of device pixels,
+/// the one the app's hit tests subtract (the surface's height less the row's, each rounded to
+/// pixels). 0 for a row at the top.
+pub fn title_row_dy(style: FenceStyle, theme: &Theme, scale: f32, height: f32) -> f32 {
+    if !style.title_below {
+        return 0.0;
+    }
+    ((height * scale).round() - (theme.title_height * scale).round()).max(0.0) / scale
+}
+
+/// The session's transform moved down for a title row at the bottom, put back when this goes.
+struct RowShift<'a, 'b> {
+    session: &'a DrawingSession<'b>,
+    saved: Matrix3x2,
+}
+
+impl<'a, 'b> RowShift<'a, 'b> {
+    fn new(session: &'a DrawingSession<'b>, dy: f32) -> Option<Self> {
+        (dy != 0.0).then(|| {
+            let saved = session.transform();
+            session.set_transform(&(Matrix3x2::translation(0.0, dy) * saved));
+            Self { session, saved }
+        })
+    }
+}
+
+impl Drop for RowShift<'_, '_> {
+    fn drop(&mut self) {
+        self.session.set_transform(&self.saved);
+    }
 }
 
 /// Left tab column metrics (DIPs): the free strip above the first tab (a handle to drag the
@@ -438,6 +550,9 @@ pub const RAIL_ROW_INSET: f32 = 4.0;
 pub const RAIL_ROW_RIGHT: f32 = 6.0;
 pub const RAIL_BOTTOM: f32 = 44.0;
 pub const RAIL_COLLAPSED_BOTTOM: f32 = RAIL_TOP;
+/// The middle of the first tab of the column. What 筛选 has in the row beside the column stands
+/// on the same line.
+pub const RAIL_MIDDLE: f32 = RAIL_TOP + RAIL_ROW_H * 0.5;
 
 /// Title-row decorations of a single title: a folder portal's folder glyph before the title
 /// and, once the portal has navigated into a subfolder, an "up" button (the folder glyph itself,
@@ -454,11 +569,37 @@ pub struct TitleDeco {
     /// 锁定位置和大小: the lock glyph's slot before the chevron's box is kept free
     /// ([`TitleDeco::LOCK_W`]); an unlocked fence gives its title that room.
     pub locked: bool,
+    /// The view button's place before the lock glyph's slot is kept free, also while the
+    /// button is not drawn ([`TitleDeco::VIEW_W`], GitHub #310): in every fence of icons.
+    pub view: bool,
 }
 
 /// Lock (Segoe Fluent E72E): the glyph of a fence whose position and size are locked, shown
 /// before the chevron while the pointer is over the fence.
 pub const LOCK_GLYPH: &str = "\u{E72E}";
+
+/// The view button of an icon fence's title row (GitHub #310): a 28 DIP button before the lock
+/// glyph's slot and the chevron that switches the fence between icons and a list. It is drawn
+/// while the pointer is over the fence; its place is kept free ([`TitleDeco::view`]). The app
+/// says where it is and how it looks now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewButton {
+    /// Its box (DIPs), as the app hit-tests it.
+    pub rect: Rect,
+    /// The view a click switches to: [`VIEW_LIST_GLYPH`] or [`VIEW_ICONS_GLYPH`].
+    pub glyph: &'static str,
+    /// Shown while the pointer is over the fence (83 ms).
+    pub alpha: f32,
+    /// Hover fill / pressed.
+    pub hover: f32,
+    pub pressed: bool,
+}
+
+/// BulletedList (Segoe Fluent E8FD): the view button of a fence that shows icons.
+pub const VIEW_LIST_GLYPH: &str = "\u{E8FD}";
+/// ViewAll (Segoe Fluent E8A9, the glyph of the fence menu's 视图 row): the view button of a
+/// fence that shows a list or details.
+pub const VIEW_ICONS_GLYPH: &str = "\u{E8A9}";
 
 /// Interaction state of the title row, sampled per draw: fade alphas (0..=1) from the app's
 /// client tweens plus the instant pressed flags (WinUI swaps pressed brushes at KeyTime 0).
@@ -504,6 +645,8 @@ pub struct TitleState {
     /// keeps it open, so the chevron stays the one of a rolled fence and turns when the click
     /// comes (1 → 0, 167 ms).
     pub peek: f32,
+    /// The view button, where the row has one now.
+    pub view: Option<ViewButton>,
 }
 
 /// The visible span of a scrolled tab strip (DIPs). An end with more pills behind it fades out
@@ -513,8 +656,8 @@ pub struct StripClip {
     pub left: f32,
     /// The right end beside the roll-up chevron.
     pub right: f32,
-    /// The right end while the chevron is hidden (an expanded fence, pointer away from the
-    /// title): the strip runs on under the chevron's place.
+    /// The right end while the chevron and the view button are hidden (an expanded fence, the
+    /// pointer away from it): the strip runs on under their places.
     pub rest_right: f32,
     /// Where the last pill ends: the right end fades while pills lie past it.
     pub content_right: f32,
@@ -526,8 +669,8 @@ pub const STRIP_FADE_W: f32 = 12.0;
 
 /// Starts drawing a scrolled tab strip into a layer cut to `clip` (`title_h` tall) whose
 /// opacity falls to 0 over `STRIP_FADE_W` at the ends with pills behind them. The right end
-/// moves from `rest_right` to `right` as the chevron fades in (`chevron` 0..=1). The returned
-/// brush must live until `pop_strip_fade` ends the layer.
+/// moves from `rest_right` to `right` as the chevron or the view button fades in (`chevron`
+/// 0..=1). The returned brush must live until `pop_strip_fade` ends the layer.
 fn push_strip_fade(
     session: &DrawingSession<'_>,
     clip: StripClip,
@@ -758,6 +901,52 @@ impl TitleDeco {
             Self::CHEVRON_W,
             Self::CHEVRON_W,
         )
+    }
+
+    /// The view button: a 28 × 28 box, as the up button's.
+    pub const VIEW_W: f32 = 28.0;
+
+    /// The view button's box (DIPs) in the title row of a fence `width` wide: right before the
+    /// lock glyph's slot, or the chevron's box without one. The app hit-tests the same box.
+    pub fn view_box(&self, width: f32, title_h: f32) -> Rect {
+        Rect::from_xywh(
+            Self::chevron_box(width, title_h).left - self.end_w(),
+            (title_h - Self::VIEW_W) / 2.0,
+            Self::VIEW_W,
+            Self::VIEW_W,
+        )
+    }
+
+    /// The view button in a left tab column: right after the column's chevron
+    /// ([`TitleDeco::rail_chevron_box`]), in the chevron's room. None in a column too narrow
+    /// for both.
+    pub fn rail_view_box(
+        rail_w: f32,
+        height: f32,
+        rows_end: f32,
+        rows_start: Option<f32>,
+    ) -> Option<Rect> {
+        let chevron = Self::rail_chevron_box(rail_w, height, rows_end, rows_start);
+        (chevron.right + Self::VIEW_W <= rail_w).then(|| {
+            Rect::from_xywh(
+                chevron.right,
+                chevron.top + (chevron.height() - Self::VIEW_W) / 2.0,
+                Self::VIEW_W,
+                Self::VIEW_W,
+            )
+        })
+    }
+
+    /// Room kept free for the view button: none in a row without one.
+    pub fn view_w(&self) -> f32 {
+        if self.view { Self::VIEW_W } else { 0.0 }
+    }
+
+    /// Room kept free before the chevron's box for the view button and the lock glyph: the
+    /// name, the tabs, a smart fence's capsule and a filter tag end before it. The count of a
+    /// rolled fence, which shows no view button, stands in the button's place.
+    pub fn end_w(&self) -> f32 {
+        self.lock_w() + self.view_w()
     }
 
     /// Room the lock glyph takes before the chevron's box (DIPs): a 12 DIP glyph in a 16 DIP
@@ -1021,28 +1210,42 @@ fn draw_up_box_fill(
     state: TitleState,
     alpha: f32,
 ) -> Result<()> {
-    if theme.liquid_glass && (state.up_pressed || state.up_hover > 0.0) {
+    let (hover, pressed) = (state.up_hover, state.up_pressed);
+    draw_button_fill(
+        session, backdrop, theme, scale, 3, box_r, hover, pressed, alpha,
+    )
+}
+
+/// The hover / pressed fill of a small title-row button (the up button, the view button);
+/// `key` names its glass lens among the row's.
+#[allow(clippy::too_many_arguments)]
+fn draw_button_fill(
+    session: &DrawingSession<'_>,
+    backdrop: &Backdrop<'_>,
+    theme: &Theme,
+    scale: f32,
+    key: u128,
+    box_r: Rect,
+    hover: f32,
+    pressed: bool,
+    alpha: f32,
+) -> Result<()> {
+    if theme.liquid_glass && (pressed || hover > 0.0) {
         draw_header_glass(
             session,
             backdrop,
             theme,
             scale,
-            3,
+            key,
             box_r,
-            if state.up_pressed { 0.85 } else { 0.45 },
-            alpha
-                * if state.up_pressed {
-                    1.0
-                } else {
-                    state.up_hover
-                },
+            if pressed { 0.85 } else { 0.45 },
+            alpha * if pressed { 1.0 } else { hover },
         )?;
-    } else if state.up_pressed {
+    } else if pressed {
         let pill = session.create_solid_brush(with_alpha(theme.subtle_pressed, alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(box_r, 4.0), &pill);
-    } else if state.up_hover > 0.0 {
-        let pill =
-            session.create_solid_brush(with_alpha(theme.subtle_hover, state.up_hover * alpha))?;
+    } else if hover > 0.0 {
+        let pill = session.create_solid_brush(with_alpha(theme.subtle_hover, hover * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(box_r, 4.0), &pill);
     }
     Ok(())
@@ -1121,35 +1324,21 @@ fn header_foreground(
         ..
     } = backdrop
     {
-        // A fully transparent fence (its captions have the halo; on Liquid Glass nothing
-        // else sets it) in a theme file whose glass has a tint of its own: the header keeps
-        // the fence's own pick, the wallpaper while the plate is hidden and the plate while
-        // it shows, as the content does. The sample under a control is of the tinted glass,
-        // which is not drawn while the plate is hidden: an ink picked from it was white on a
-        // white wallpaper in dark mode. The built-in glass has no tint, so its sample is the
-        // wallpaper itself and each control goes on picking its own ink.
-        let tinted = theme.material.color.a > 0.0 || theme.material.luminosity_opacity > 0.0;
-        if theme.text_halo && tinted {
-            return *theme;
+        // One text colour for the whole fence. Under a thick veil (「更厚实」) the shown tab's
+        // lens is lighter or darker than the plate (`lens_opacity`): there each picks its own.
+        let mut material = material.borrow_mut();
+        material.keep_lens(key);
+        if opacity > 1.0 {
+            let area = [
+                rect[0] + (area.left * scale).round() as i32,
+                rect[1] + (area.top * scale).round() as i32,
+                (area.width() * scale).round().max(1.0) as i32,
+                (area.height() * scale).round().max(1.0) as i32,
+            ];
+            return material
+                .control_foreground(key, *theme, wallpaper, area, opacity, tint, live.as_ref())
+                .with_label_color(theme.label_color);
         }
-        // A fixed 「文字颜色」 keeps its text; the sample still keeps the lens warm.
-        return material
-            .borrow_mut()
-            .control_foreground(
-                key,
-                *theme,
-                wallpaper,
-                [
-                    rect[0] + (area.left * scale).round() as i32,
-                    rect[1] + (area.top * scale).round() as i32,
-                    (area.width() * scale).round().max(1.0) as i32,
-                    (area.height() * scale).round().max(1.0) as i32,
-                ],
-                opacity,
-                tint,
-                live.as_ref(),
-            )
-            .with_label_color(theme.label_color);
     }
     *theme
 }
@@ -1191,6 +1380,7 @@ fn draw_plate(
     } else {
         outer
     };
+    let shape = style.strip.map_or(shape, |s| s.squared(shape, radius));
     // The crop is anchored at the window's top left and may cover more than the surface (size
     // animation): the surface clips it, and the compositor clip cuts it at a folded top.
     let crop_rect = |crop: &BackdropCrop<'_>| {
@@ -1204,10 +1394,20 @@ fn draw_plate(
             scale,
             live,
         } => {
-            // A folded title row moves the lens (and its bezel) down to the plate top. While
-            // the row glides, the lens is built for the height it ends at and stretched.
+            // A folded title row moves the lens (and its bezel) down to the plate top, or ends
+            // it above a row folded away at the bottom. While the row glides, the lens is
+            // built for the height it ends at and stretched.
             let inset = (plate_top * scale).round() as i32;
-            let lens = [rect[0], rect[1] + inset, rect[2], (rect[3] - inset).max(1)];
+            let folded = ((height - outer.height()) * scale).round() as i32;
+            // (The lens of a strip reaches beyond the edge of the screen too: no rim there.)
+            let out = ((shape.left - outer.left) * scale).round() as i32;
+            let wide = rect[2] + ((shape.width() - outer.width()) * scale).round() as i32;
+            let lens = [
+                rect[0] + out,
+                rect[1] + inset,
+                wide,
+                (rect[3] - folded).max(1),
+            ];
             let rest_h = (rect[3] - (rest_top * scale).round() as i32).max(1);
             material.borrow_mut().set_lens(theme.lens);
             let result = material.borrow_mut().draw(
@@ -1216,7 +1416,7 @@ fn draw_plate(
                 wallpaper,
                 lens,
                 rest_h,
-                inset as f32,
+                Vector2::new(out as f32, inset as f32),
                 scale,
                 radius,
                 opacity.min(1.0) * plate_a,
@@ -1266,8 +1466,12 @@ fn draw_plate(
             } else {
                 bitmaps.get_or_upload(session, crop.key, crop.image)?
             };
+            // A docked fence opens over the desktop icons at the edge of the screen: they do not
+            // show through it, only the wallpaper does.
             let alpha = if theme.liquid_glass {
                 opacity.min(1.0)
+            } else if style.dock.is_some() {
+                1.0
             } else {
                 glass_alpha(opacity)
             };
@@ -1307,8 +1511,9 @@ fn draw_plate(
         session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &veil);
     }
     if let Some(mut tint) = style.tint {
-        // Per-fence colour: a translucent wash so the glass still reads as glass.
-        tint.a = 0.22 * plate_a;
+        // Per-fence colour: a translucent wash so the glass still reads as glass. Stronger on
+        // a strip, which has little room to show it.
+        tint.a = if style.strip.is_some() { 0.4 } else { 0.22 } * plate_a;
         if style.tint_title_only && style.tab_rail > 0.0 {
             // A left tab column is the title bar: the plate's rounded left corners, a straight
             // right edge where the icons start.
@@ -1326,14 +1531,20 @@ fn draw_plate(
             session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &wash);
         } else if style.tint_title_only {
             // Only the title row (what of it the fold leaves): the plate's rounded top
-            // corners, a straight bottom edge where the icons start.
-            let band = theme.title_height.min(height) - plate_top;
+            // corners, a straight bottom edge where the icons start. A row at the bottom: the
+            // wash runs up from the plate's bottom edge.
+            let band = theme.title_height.min(height) - (height - outer.height());
             if band > 0.0 {
                 let edge = band / outer.height().max(1.0);
                 let soft = (px.hair() / outer.height().max(1.0)).min(1.0 - edge.min(1.0));
+                let (from, to) = if style.title_below {
+                    (outer.bottom, outer.top)
+                } else {
+                    (plate_top, outer.bottom)
+                };
                 let wash = session.create_linear_gradient(
-                    Vector2::new(0.0, plate_top),
-                    Vector2::new(0.0, outer.bottom),
+                    Vector2::new(0.0, from),
+                    Vector2::new(0.0, to),
                     &[
                         GradientStop::new(0.0, tint),
                         GradientStop::new(edge.min(1.0), tint),
@@ -1346,6 +1557,22 @@ fn draw_plate(
             let wash = session.create_solid_brush(tint)?;
             session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &wash);
         }
+    }
+
+    // A script or plugin fence's backing (`Theme::backing`): one tint over the whole plate
+    // inside its rim, the title row included, so that no edge shows under the title.
+    if theme.backing.a > 0.0 {
+        let mut c = theme.backing;
+        c.a *= plate_a;
+        let backing = session.create_solid_brush(c)?;
+        let inside = Rect::from_xywh(
+            shape.left + px.hair(),
+            shape.top + px.hair(),
+            (shape.width() - 2.0 * px.hair()).max(0.0),
+            (shape.height() - 2.0 * px.hair()).max(0.0),
+        );
+        let corner = (radius - px.hair()).max(0.0);
+        session.fill_rounded_rect(&RoundedRect::uniform(inside, corner), &backing);
     }
 
     // A quiet, directional reflection gives sampled materials depth without adding a
@@ -1415,101 +1642,60 @@ fn draw_plate(
     Ok(())
 }
 
-/// Halo under a caption drawn in `ink` straight over wallpaper (Liquid Glass labels, a fully
-/// transparent plate): the theme file's for that text, else a dark rim under light text and a
-/// light one under dark text (`soft`: the lighter halo of list and details rows).
-fn halo_color(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> ColorF {
-    if let Some(c) = theme.text_fx(ink).halo {
-        return with_alpha(c, alpha);
-    }
-    let (dark, light) = if soft { (0.28, 0.28) } else { (0.38, 0.55) };
-    if ink.r > 0.5 {
-        ColorF::new(0.0, 0.0, 0.0, dark * alpha)
-    } else {
-        ColorF::new(1.0, 1.0, 1.0, light * alpha)
+impl StripLook {
+    /// `r` with its square corners `by` beyond the screen's edge, where the surface cuts them.
+    fn squared(&self, r: Rect, by: f32) -> Rect {
+        let left = if self.right { 0.0 } else { by };
+        Rect::from_xywh(r.left - left, r.top, r.width() + by, r.height())
     }
 }
 
-/// The halo of a note's lines and a script's rows in a fence that has it (`Theme::text_halo`:
-/// part of its plate is weak for its text), as a list row has it: the line once more in the
-/// soft halo colour, one device pixel lower. The brush and that offset in DIPs; None without
-/// the halo.
-fn tool_halo(
-    session: &DrawingSession<'_>,
-    theme: &Theme,
-    scale: f32,
-) -> Result<Option<(Brush, f32)>> {
-    if !theme.text_halo {
-        return Ok(None);
+/// What a text in `ink` at `alpha` is drawn over: light text the shadow Windows gives the names
+/// of its desktop icons, dark text nothing (nor a light title of its own on a light plate). A
+/// theme file's own halo and shadow take that place: the halo in its colour, else dark under
+/// light text and light under dark text (`soft`: fainter, in list and details rows).
+fn text_edge(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> NameEdge {
+    let light = ink.r > 0.5;
+    let fx = theme.text_fx(ink);
+    if fx == TextFx::NONE {
+        return NameEdge {
+            halo: None,
+            shadow: (light && theme.text_primary.r > 0.5).then(|| TextShadow::windows(alpha)),
+        };
     }
-    let brush = session.create_solid_brush(halo_color(theme, theme.text_primary, 1.0, true))?;
-    Ok(Some((brush, 1.0 / scale.max(1.0))))
-}
-
-/// The halo brush of captions straight over wallpaper, recoloured per caption by
-/// [`Legible::fx`].
-struct Legible {
-    halo: Brush,
-}
-
-/// What one caption straight over wallpaper is drawn over: the halo (its brush, in the
-/// caption's halo colour, and the outline width) and a theme file's soft shadow.
-#[derive(Clone, Copy)]
-struct CaptionFx<'a> {
-    halo: Option<(&'a Brush, f32)>,
-    shadow: Option<TextShadow>,
-}
-
-#[derive(Clone, Copy)]
-struct TextShadow {
-    color: ColorF,
-    blur: f32,
-    offset: f32,
-}
-
-impl Legible {
-    fn new(session: &DrawingSession<'_>) -> Result<Self> {
-        Ok(Self {
-            halo: session.create_solid_brush(ColorF::TRANSPARENT)?,
-        })
-    }
-
-    /// The halo and shadow of a caption in `ink` at `alpha` (`soft`: a list or details row).
-    fn fx(&self, theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> CaptionFx<'_> {
-        let fx = theme.text_fx(ink);
-        let width = fx.halo_width.unwrap_or(TextFx::HALO_WIDTH);
-        let halo = (width > 0.0).then(|| {
-            self.halo.set_color(halo_color(theme, ink, alpha, soft));
-            (&self.halo, width)
-        });
-        let shadow = fx.shadow.map(|c| TextShadow {
+    let halo = fx.halo.unwrap_or(match (light, soft) {
+        (true, false) => ColorF::new(0.0, 0.0, 0.0, 0.38),
+        (true, true) => ColorF::new(0.0, 0.0, 0.0, 0.28),
+        (false, false) => ColorF::new(1.0, 1.0, 1.0, 0.55),
+        (false, true) => ColorF::new(1.0, 1.0, 1.0, 0.28),
+    });
+    let width = fx.halo_width.unwrap_or(TextFx::HALO_WIDTH);
+    NameEdge {
+        halo: (width > 0.0).then(|| (with_alpha(halo, alpha), width)),
+        shadow: fx.shadow.map(|c| TextShadow {
             color: with_alpha(c, alpha),
-            blur: fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR),
-            offset: fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET),
-        });
-        CaptionFx { halo, shadow }
+            soft: Some((
+                fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR),
+                fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET),
+            )),
+            passing: false,
+            moving: false,
+        }),
     }
 }
 
-/// The halo under text that is already laid out and sits straight on the wallpaper: a note's,
-/// a script fence's or a clock's on a fully transparent fence (`Theme::text_halo`), where
-/// titles and item names have it. The outline `draw_caption` gives a title, in the halo
-/// colour for `ink`; the text is drawn over it afterwards.
-fn draw_layout_halo(
-    session: &DrawingSession<'_>,
-    theme: &Theme,
-    legible: Option<&Legible>,
-    layout: &TextLayout,
-    at: Vector2,
-    ink: ColorF,
-) {
-    let Some(legible) = legible else {
-        return;
-    };
-    if let Some((halo, width)) = legible.fx(theme, ink, 1.0, false).halo {
-        for (dx, dy) in [(-width, 0.0), (width, 0.0), (0.0, -width), (0.0, width)] {
-            session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, halo);
+/// [`text_edge`] of the texts of a note, a script or a clock, and how far below the text a
+/// theme file's halo goes (`draw_edge`). None on a backing, which makes the text read.
+#[derive(Clone, Copy)]
+struct ToolEdge(NameEdge, Option<f32>);
+
+impl ToolEdge {
+    fn of(theme: &Theme, below: Option<f32>) -> Option<Self> {
+        let mut edge = text_edge(theme, theme.text_primary, 1.0, below.is_some());
+        if let Some(shadow) = &mut edge.shadow {
+            shadow.passing = true;
         }
+        (theme.backing.a <= 0.0).then_some(Self(edge, below))
     }
 }
 
@@ -1625,6 +1811,20 @@ pub struct ContentDraw<'a> {
     /// one part of a pixel, and a name in motion stands at another one in every frame, so
     /// each frame made new pictures and none was used twice (`name_pictures`).
     pub names_as_text: bool,
+    /// Icons are gliding: the shadows of the names go by whole pixels (`TextShadow::moving`).
+    pub gliding: bool,
+}
+
+impl ContentDraw<'_> {
+    /// Where the name of `cell` goes: as many lines as names have here, or `unfolded` ones.
+    fn label_rect(&self, cell: &ItemCell<'_>, unfolded: u32) -> Rect {
+        Rect::from_xywh(
+            cell.x + cell.label_inset,
+            cell.y + self.icon_top + self.icon_size + self.label_gap,
+            (cell.w - cell.label_inset * 2.0).max(1.0),
+            self.line_h * (unfolded as f32).max(f32::from(self.label_lines)),
+        )
+    }
 }
 
 /// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
@@ -1640,10 +1840,13 @@ pub struct CornerMark<'a> {
 const CORNER_MARK_H: f32 = 20.0;
 const CORNER_MARK_PAD: f32 = 8.0;
 
-/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the halo
-/// and soft shadow of its name, which a theme file can make as wide as 3 + 4 + three times 8.
+/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the soft
+/// shadow of its name or a theme file's edge, which can be as wide as 3 + 4 + three times 8.
 pub fn cell_ink_margin(theme: &Theme) -> f32 {
     let reach = |fx: &TextFx| {
+        if *fx == TextFx::NONE {
+            return TextShadow::windows(1.0).reach();
+        }
         let shadow = fx.shadow.map_or(0.0, |_| {
             fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET)
                 + 3.0 * fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR)
@@ -1767,8 +1970,6 @@ struct StateBrushes {
     /// fading in cost no brush allocations per frame.
     scratch_a: Brush,
     scratch_b: Brush,
-    /// The label halo over wallpaper (Liquid Glass, text_halo), recoloured per cell.
-    legible: Legible,
 }
 
 impl StateBrushes {
@@ -1781,7 +1982,6 @@ impl StateBrushes {
             focus_inner: session.create_solid_brush(theme.focus_inner)?,
             scratch_a: session.create_solid_brush(theme.text_primary)?,
             scratch_b: session.create_solid_brush(theme.text_secondary)?,
-            legible: Legible::new(session)?,
         })
     }
 
@@ -1953,9 +2153,90 @@ fn draw_insert_caret(
     }
 }
 
+/// The pictures of the three marks of a cloud file (GitHub #185), with their bitmap keys:
+/// `px` pixels square, made from shapes once per kind and size, in the looks File Explorer
+/// has for them. Only online: a white cloud with a blue outline. On this PC: a white disc with
+/// a green ring and tick. Always kept: a green disc with a white tick.
+fn cloud_mark_picture(mark: CloudMark, px: u32) -> Rc<(String, Image)> {
+    thread_local! {
+        static MADE: RefCell<std::collections::HashMap<(CloudMark, u32), Rc<(String, Image)>>> =
+            Default::default();
+    }
+    MADE.with_borrow_mut(|made| {
+        made.entry((mark, px))
+            .or_insert_with(|| {
+                Rc::new((format!("cloud:{mark:?}@{px}"), cloud_mark_image(mark, px)))
+            })
+            .clone()
+    })
+}
+
+/// See [`cloud_mark_picture`]. Each pixel takes its share of the shapes from its distance to
+/// their edges, so the picture is smooth at every size.
+pub fn cloud_mark_image(mark: CloudMark, px: u32) -> Image {
+    const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+    const GREEN: [f32; 3] = [0.06, 0.48, 0.06];
+    const BLUE: [f32; 3] = [0.0, 0.40, 0.75];
+    let s = px as f32;
+    let line = (s / 10.0).max(1.0);
+    let (fill, ink) = match mark {
+        CloudMark::Online => (WHITE, BLUE),
+        CloudMark::Here => (WHITE, GREEN),
+        CloudMark::Kept => (GREEN, WHITE),
+    };
+    let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+    let mut bgra = vec![0u8; (px * px * 4) as usize];
+    for (i, out) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % px) as f32 + 0.5, (i as u32 / px) as f32 + 0.5);
+        // Distances in pixels from this pixel to a point and to a stretch between two points,
+        // which are given in parts of the picture.
+        let to = |(cx, cy): (f32, f32)| (x - cx * s).hypot(y - cy * s);
+        let stretch = |a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = ((b.0 - a.0) * s, (b.1 - a.1) * s);
+            let t =
+                (((x - a.0 * s) * dx + (y - a.1 * s) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            to((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
+        };
+        // How far outside the mark's body the pixel is, and how far from its tick.
+        let (body, tick) = match mark {
+            CloudMark::Online => (
+                (to((0.30, 0.60)) - 0.24 * s)
+                    .min(to((0.54, 0.44)) - 0.30 * s)
+                    .min(to((0.76, 0.62)) - 0.20 * s)
+                    .min(stretch((0.30, 0.70), (0.76, 0.70)) - 0.14 * s),
+                f32::MAX,
+            ),
+            _ => (
+                to((0.5, 0.5)) - (s / 2.0 - 0.5),
+                stretch((0.27, 0.52), (0.43, 0.67)).min(stretch((0.43, 0.67), (0.73, 0.35))),
+            ),
+        };
+        // The ring runs just inside the edge; the filled disc has none.
+        let ring = match mark {
+            CloudMark::Kept => 0.0,
+            _ => cover((body + line / 2.0).abs() - line / 2.0),
+        };
+        let inked = ring.max(cover(tick - line * 0.6));
+        let alpha = cover(body);
+        for (c, value) in out[..3].iter_mut().enumerate() {
+            let colour = fill[2 - c] * (1.0 - inked) + ink[2 - c] * inked;
+            *value = (colour * alpha * 255.0).round() as u8;
+        }
+        out[3] = (alpha * 255.0).round() as u8;
+    }
+    Image {
+        width: px,
+        height: px,
+        bgra,
+    }
+}
+
 /// Icon box of an item: the bitmap (aspect-preserved inside `size`), cross-faded over the
 /// loading tile while `icon_alpha` < 1; a generic document glyph when extraction failed;
-/// the tile alone while the icon is still pending. `alpha` fades the whole thing.
+/// the tile alone while the icon is still pending. `alpha` fades the whole thing. `cloud`: the
+/// mark of a cloud file, over the bottom-left corner of the box as on Windows' desktop, a
+/// third of the icon and at least 12 DIPs, in whole pixels; true: one such width to the right,
+/// beside the arrow of a shortcut.
 #[allow(clippy::too_many_arguments)]
 fn draw_item_icon(
     session: &DrawingSession<'_>,
@@ -1972,7 +2253,10 @@ fn draw_item_icon(
     y: f32,
     size: f32,
     tile_radius: f32,
+    cloud: Option<(CloudMark, bool)>,
+    px: Px,
 ) -> Result<()> {
+    let dim = if dimmed { 0.5 } else { 1.0 };
     let tile = |a: f32| {
         if a <= 0.0 {
             return;
@@ -1993,7 +2277,6 @@ fn draw_item_icon(
         let k = (size / iw).min(size / ih);
         let (dw, dh) = (iw * k, ih * k);
         let dest = Rect::from_xywh(x + (size - dw) / 2.0, y + (size - dh) / 2.0, dw, dh);
-        let dim = if dimmed { 0.5 } else { 1.0 };
         session.draw_bitmap(&bmp, &dest, dim * alpha * icon_alpha);
     } else if failed {
         // No icon obtainable (broken shortcut, missing handler): a generic document glyph
@@ -2011,6 +2294,15 @@ fn draw_item_icon(
     } else {
         // Placeholder while the icon loads.
         tile(alpha);
+    }
+    if let Some((mark, beside_arrow)) = cloud {
+        let edge = ((size / 3.0).max(12.0) * px.scale).round();
+        let picture = cloud_mark_picture(mark, edge as u32);
+        let bmp = bitmaps.get_or_upload(session, &picture.0, &picture.1)?;
+        let edge = edge / px.scale;
+        let left = px.snap(x) + if beside_arrow { edge } else { 0.0 };
+        let dest = Rect::from_xywh(left, px.snap(y + size) - edge, edge, edge);
+        session.draw_bitmap(&bmp, &dest, dim * alpha);
     }
     Ok(())
 }
@@ -2234,9 +2526,7 @@ fn test_text_font(size: f32) {
 }
 
 impl FenceChrome {
-    /// Draws `text` in `rect` over what `fx` gives a caption straight on wallpaper: a theme's
-    /// soft shadow, then the halo outline (¾ DIP four ways built in; eight ways when a theme
-    /// makes it wider than a DIP).
+    /// Draws `text` in `rect` over its `edge` ([`text_edge`]).
     fn draw_caption(
         &self,
         session: &DrawingSession<'_>,
@@ -2244,7 +2534,23 @@ impl FenceChrome {
         format: &TextFormat,
         rect: &Rect,
         brush: &Brush,
-        fx: Option<CaptionFx<'_>>,
+        edge: NameEdge,
+    ) {
+        self.draw_row_text(session, text, format, rect, brush, edge, None);
+    }
+
+    /// [`Self::draw_caption`] of a list or details row: a theme file's halo is one copy `below`
+    /// the text.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row_text(
+        &self,
+        session: &DrawingSession<'_>,
+        text: &str,
+        format: &TextFormat,
+        rect: &Rect,
+        brush: &Brush,
+        edge: NameEdge,
+        below: Option<f32>,
     ) {
         // Shaped once for all passes and kept for the next frames: `draw_text` lays the text
         // out anew on every call.
@@ -2252,47 +2558,60 @@ impl FenceChrome {
             session.draw_text(text, format, rect, brush);
             return;
         };
-        let Some(fx) = fx.filter(|f| f.halo.is_some() || f.shadow.is_some()) else {
-            session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
-            return;
-        };
-        if let Some(shadow) = fx.shadow {
-            self.draw_text_shadow(session, &layout, text, format, rect, shadow);
-        }
-        if let Some((halo, width)) = fx.halo {
-            let (ways, n) = halo_ways(width);
-            for (dx, dy) in &ways[..n] {
-                let at = Vector2::new(rect.left + dx, rect.top + dy);
-                session.draw_text_layout(at, &layout, halo);
-            }
-        }
-        session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
+        let at = Vector2::new(rect.left, rect.top);
+        self.draw_edge(session, ToolEdge(edge, below), &layout, text, format, at);
+        session.draw_text_layout(at, &layout, brush);
     }
 
-    /// A list or details row's text over wallpaper: a theme's soft shadow, then the halo as a
-    /// copy `spread` below the text.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_legible_text(
+    /// The edge of `text` (laid out as `layout`), which is drawn at `at` afterwards: the shadow,
+    /// then a theme file's halo (four ways; eight when it is wider than a DIP; or one copy as
+    /// far below as the edge says).
+    fn draw_edge(
         &self,
         session: &DrawingSession<'_>,
+        ToolEdge(edge, below): ToolEdge,
+        layout: &TextLayout,
         text: &str,
+        format: &TextFormat,
+        at: Vector2,
+    ) {
+        if let Some(shadow) = edge.shadow
+            && let Ok(mut shadows) = self.text_shadows.try_borrow_mut()
+        {
+            let caption = NameText {
+                layout,
+                text,
+                format,
+            };
+            shadows.draw(session, caption, at, shadow);
+        }
+        if let Some((color, width)) = edge.halo
+            && let Ok(halo) = session.create_solid_brush(color)
+        {
+            let (mut ways, mut n) = halo_ways(width);
+            if let Some(below) = below {
+                (ways[0], n) = ((0.0, below), 1);
+            }
+            for (dx, dy) in &ways[..n] {
+                session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, &halo);
+            }
+        }
+    }
+
+    /// A glyph of the title row or the tab column, over the edge the title beside it has.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_glyph(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        glyph: &str,
         format: &TextFormat,
         rect: &Rect,
         brush: &Brush,
-        fx: Option<CaptionFx<'_>>,
-        spread: f32,
+        alpha: f32,
     ) {
-        let Ok(layout) = self.layout(text, format, rect) else {
-            session.draw_text(text, format, rect, brush);
-            return;
-        };
-        if let Some(shadow) = fx.and_then(|f| f.shadow) {
-            self.draw_text_shadow(session, &layout, text, format, rect, shadow);
-        }
-        if let Some((halo, _)) = fx.and_then(|f| f.halo) {
-            session.draw_text_layout(Vector2::new(rect.left, rect.top + spread), &layout, halo);
-        }
-        session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
+        let edge = text_edge(theme, theme.text_primary, alpha, false);
+        self.draw_caption(session, glyph, format, rect, brush, edge);
     }
 
     /// `text` shortened to `max_width` with an ellipsis, as worked out for an earlier frame.
@@ -2325,36 +2644,63 @@ impl FenceChrome {
         }
     }
 
-    /// A theme's soft shadow under `text` (laid out as `layout` in `rect`), from its mask.
-    fn draw_text_shadow(
+    /// [`Self::layout_in`] for the text of a box that is typed in: with GDI's advances at
+    /// `scale` pixels per DIP, so that each glyph stands where the editor that opens over the
+    /// box (a Win32 EDIT control) draws it, and the text does not move when the box opens.
+    fn layout_typed(
         &self,
-        session: &DrawingSession<'_>,
-        layout: &TextLayout,
         text: &str,
         format: &TextFormat,
-        rect: &Rect,
-        shadow: TextShadow,
-    ) {
-        self.text_shadows.borrow_mut().draw(
-            session,
-            layout,
-            text,
-            format,
-            Vector2::new(rect.left, rect.top),
-            shadow.blur,
-            shadow.offset,
-            shadow.color,
-        );
+        width: f32,
+        scale: f32,
+    ) -> Result<TextLayout> {
+        match self.text_layouts.try_borrow_mut() {
+            Ok(mut layouts) => layouts.get_gdi(text, format, width, f32::MAX, scale),
+            Err(_) => TextLayout::new_gdi(text, format, width, f32::MAX, scale),
+        }
+    }
+
+    /// The one line a text box at rest shows of `text`: all of it, or as much as fits `width`
+    /// and an ellipsis. The cut is measured with the font's own advances, and GDI's can be
+    /// wider: what is too long with them is cut once more. (Up to 2 DIPs stand in the box's
+    /// padding.)
+    fn fit_box_line(
+        &self,
+        text: &str,
+        format: &TextFormat,
+        width: f32,
+        scale: f32,
+    ) -> Result<String> {
+        let shown = self.fit_width(text, format, width);
+        let layout = self.layout_typed(&shown, format, box_edit::ONE_LINE, scale)?;
+        let over = layout.metrics().width - width;
+        Ok(match over > 2.0 {
+            true => self.fit_width(text, format, (width - over).max(1.0)),
+            false => shown,
+        })
     }
 
     /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
-    /// names need (the masks and the pictures stay).
+    /// names need, and of the shadows and pictures nothing shows (`TextShadows::trim`,
+    /// `NamePictures::trim`).
     pub fn trim(&self) {
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
             shadows.trim();
         }
         if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
             names.trim();
+        }
+    }
+
+    /// The texts on screen whose shadows a new graphics device will need.
+    pub fn shadow_texts(&self) -> ShadowTexts {
+        (self.text_shadows.try_borrow()).map_or_else(|_| ShadowTexts::default(), |s| s.texts())
+    }
+
+    /// The device the shadows of `ahead` were made for takes over.
+    pub fn take_over_shadows(&self, ahead: ShadowsAhead) {
+        if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
+            shadows.take_over(ahead);
         }
     }
 
@@ -2503,8 +2849,13 @@ impl FenceChrome {
             row_fonts: RefCell::default(),
             text_shadows: RefCell::default(),
             name_pictures: RefCell::default(),
+            glyph_fonts: RefCell::default(),
             text_layouts: RefCell::default(),
+            edit_placed: RefCell::default(),
+            edit_row: std::cell::Cell::new(None),
             note_rows_cache: RefCell::default(),
+            flex: RefCell::default(),
+            canvas: RefCell::default(),
         };
         // Labels follow the desktop's icon-title font from the start (12 px / 16 stays the
         // fallback when the system call fails).
@@ -2547,6 +2898,7 @@ impl FenceChrome {
             titles: set(weight, TextAlignment::Leading)?,
             tabs: set(weight, TextAlignment::Center)?,
             tab_lists: set(FontWeight::NORMAL.0, TextAlignment::Leading)?,
+            strip: format(sizes[0], weight, TextAlignment::Center)?.with_vertical_text(),
             face: face.map(str::to_string),
             weight,
             widths: RefCell::new(std::collections::HashMap::new()),
@@ -2866,7 +3218,7 @@ impl FenceChrome {
     }
 
     /// Where a smart fence's count capsule lies in a title row `width` x `title_h` (DIPs; the
-    /// width without a lock glyph's slot), as drawn: the pointer over it gets its infotip.
+    /// width without [`TitleDeco::end_w`]), as drawn: the pointer over it gets its infotip.
     pub fn count_capsule_box(&self, count: &str, width: f32, title_h: f32) -> Rect {
         let w = crate::text::measure_width(count, &self.badge_format) + COUNT_CAPSULE_PAD * 2.0;
         let right = TitleDeco::chevron_box(width, title_h).left - 2.0;
@@ -2884,13 +3236,11 @@ impl FenceChrome {
     fn draw_count_capsule(
         &self,
         session: &DrawingSession<'_>,
-        theme: &Theme,
         foreground: &Theme,
         count: &str,
         width: f32,
         title_h: f32,
         alpha: f32,
-        legible: Option<&Legible>,
     ) -> Result<()> {
         let r = self.count_capsule_box(count, width, title_h);
         // The capsule is the number's ground. Under a light number it is a dark wash, so the
@@ -2906,7 +3256,7 @@ impl FenceChrome {
         let fill = session.create_solid_brush(with_alpha(wash, alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, COUNT_CAPSULE_H * 0.5), &fill);
         let ink = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
-        let fx = legible.map(|l| l.fx(theme, foreground.text_secondary, alpha, false));
+        let fx = text_edge(foreground, foreground.text_secondary, alpha, false);
         self.draw_caption(session, count, &self.badge_format, &r, &ink, fx);
         Ok(())
     }
@@ -2929,11 +3279,12 @@ impl FenceChrome {
         let r = Rect::from_xywh(x + 8.0, title_h * 0.5 - 2.0, 12.0, 12.0);
         let center = Vector2::new(r.left + 6.0, r.top + 6.0);
         let layer = push_cut_out(session, slot, center, 7.5)?;
-        session.draw_text("\u{E8B7}", &self.title_glyph_format, &slot, folder);
+        let glyph = &self.title_glyph_format;
+        self.draw_glyph(session, theme, "\u{E8B7}", glyph, &slot, folder, alpha);
         pop_strip_fade(session, layer);
         // `theme` is the title's foreground: the magnifier takes the accent as a link does,
         // in the shade that goes with the text picked for the plate.
-        let accent = session.create_solid_brush(with_alpha(theme.link_ink(), alpha))?;
+        let accent = session.create_solid_brush(with_alpha(theme.mark_ink(), alpha))?;
         session.draw_text("\u{E721}", &self.folder_badge_format, &r, &accent);
         let r2 = Rect::from_xywh(r.left + 0.5, r.top, r.width(), r.height());
         session.draw_text("\u{E721}", &self.folder_badge_format, &r2, &accent);
@@ -2999,6 +3350,32 @@ impl FenceChrome {
         .map(|(_, fit)| fit)
     }
 
+    /// The tag in the row that 筛选 takes beside a left tab column `rail` DIPs wide
+    /// (`filter_tag_fit`): that row has no chevron at its right end.
+    pub fn rail_tag_fit(&self, width: f32, rail: f32, tag: (&str, &str, &str)) -> Option<TagFit> {
+        let row = width - rail + TitleDeco::CHEVRON_W;
+        let mut fit = self.filter_tag_fit(row, RAIL_MIDDLE * 2.0, tag, None)?;
+        (fit.rect.left, fit.rect.right) = (fit.rect.left + rail, fit.rect.right + rail);
+        Some(fit)
+    }
+
+    /// How wide a title row `row` DIPs wide has to be to show all of the filter `tag` too
+    /// (`filter_tag_fit`); `end_w`: what stands between the tag and the chevron.
+    pub fn row_with_tag(
+        &self,
+        row: f32,
+        end_w: f32,
+        (kind, text, count): (&str, &str, &str),
+    ) -> f32 {
+        let count_w = match count {
+            "" => 0.0,
+            _ => 8.0 + crate::text::measure_width(count, &self.count_format),
+        };
+        let text_w = crate::text::measure_width(text, &self.tag_format);
+        let tag = 22.0 + TAG_CLEAR_W + self.tag_kind_w(kind) + text_w + count_w;
+        (row + tag + 6.0).max(tag / 0.6 + end_w).ceil() + 1.0
+    }
+
     /// The type chip's room in the tag (its gap after it included); 0 without a type.
     fn tag_kind_w(&self, kind: &str) -> f32 {
         if kind.is_empty() {
@@ -3013,34 +3390,37 @@ impl FenceChrome {
         &self,
         session: &DrawingSession<'_>,
         theme: &Theme,
-        foreground: &Theme,
-        width: f32,
-        title_h: f32,
+        scale: f32,
+        fit: &TagFit,
         tag: (&str, &str, &str),
-        title_count: Option<&str>,
         alpha: f32,
-        legible: Option<&Legible>,
     ) -> Result<()> {
-        let Some(fit) = self.filter_tag_fit(width, title_h, tag, title_count) else {
-            return Ok(());
-        };
         let kind = if fit.kind { tag.0 } else { "" };
         let count = if fit.count { tag.2 } else { "" };
         let text = &fit.text;
         let r = fit.rect;
-        // The accent in the shade that goes with the title's colour: the dark mode's light one
-        // could not be read on a light plate.
-        let ink = foreground.link_ink();
-        let accent_fx = || legible.map(|l| l.fx(theme, ink, alpha, false));
-        let tint = session.create_solid_brush(with_alpha(theme.accent, 0.14 * alpha))?;
-        session.fill_rounded_rect(&RoundedRect::uniform(r, TAG_H * 0.5), &tint);
-        let accent = session.create_solid_brush(with_alpha(ink, alpha))?;
-        let dim = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
+        // The filter box, as small as its text: a field in the colour of the mode with the
+        // text of a text box. (Accent text on a wash of the accent did not read on glass.)
+        let [field, ink, grey] = match theme.mode {
+            crate::theme::ThemeMode::Dark => [0x32, 0xFF, 0xC5],
+            crate::theme::ThemeMode::Light => [0xFB, 0x1B, 0x5F],
+        }
+        .map(|v| ColorF::from_rgba8(v, v, v, 0xFF));
+        let brush = |c: ColorF, a: f32| session.create_solid_brush(with_alpha(c, a * alpha));
+        let shape = RoundedRect::uniform(r, TAG_H * 0.5);
+        session.fill_rounded_rect(&shape, &brush(field, 0.82)?);
+        let px = Px::new(scale);
+        session.draw_rounded_rect(&px.ring(r, TAG_H * 0.5), &brush(ink, 0.12)?, px.hair());
+        let (ink, grey) = (brush(ink, 1.0)?, brush(grey, 1.0)?);
+        let plain = NameEdge {
+            halo: None,
+            shadow: None,
+        };
         session.draw_text(
             "\u{E721}",
             &self.glyph_format,
             &Rect::from_xywh(r.left + 4.0, r.top, 18.0, TAG_H),
-            &accent,
+            &grey,
         );
         // The type in a chip of its own, a step stronger than the tag's wash.
         let kind_w = self.tag_kind_w(kind);
@@ -3048,14 +3428,7 @@ impl FenceChrome {
             let chip = Rect::from_xywh(r.left + 22.0, r.top + 3.0, kind_w - 6.0, TAG_H - 6.0);
             let strong = session.create_solid_brush(with_alpha(theme.accent, 0.22 * alpha))?;
             session.fill_rounded_rect(&RoundedRect::uniform(chip, (TAG_H - 6.0) * 0.5), &strong);
-            self.draw_caption(
-                session,
-                kind,
-                &self.badge_format,
-                &chip,
-                &accent,
-                accent_fx(),
-            );
+            self.draw_caption(session, kind, &self.badge_format, &chip, &ink, plain);
         }
         let text_x = r.left + 22.0 + kind_w;
         let text_w = crate::text::measure_width(text, &self.tag_format);
@@ -3064,8 +3437,8 @@ impl FenceChrome {
             text,
             &self.tag_format,
             &Rect::from_xywh(text_x, r.top, text_w + 2.0, TAG_H),
-            &accent,
-            accent_fx(),
+            &ink,
+            plain,
         );
         if !count.is_empty() {
             let cw = crate::text::measure_width(count, &self.count_format);
@@ -3075,8 +3448,8 @@ impl FenceChrome {
                 count,
                 &self.count_format,
                 &Rect::from_xywh(text_x + text_w + gap, r.top, cw + 2.0, TAG_H),
-                &dim,
-                legible.map(|l| l.fx(theme, foreground.text_secondary, alpha, false)),
+                &grey,
+                plain,
             );
         }
         // Cancel (E711): a click clears the filter.
@@ -3084,7 +3457,7 @@ impl FenceChrome {
             "\u{E711}",
             &self.sort_glyph_format,
             &Rect::from_xywh(r.right - TAG_CLEAR_W, r.top, TAG_CLEAR_W - 4.0, TAG_H),
-            &accent,
+            &grey,
         );
         Ok(())
     }
@@ -3113,17 +3486,17 @@ impl FenceChrome {
             16.0
         };
         let glyph_w = deco.glyphs_w();
-        // A locked fence keeps the lock glyph's slot before the chevron: what sits at the right
-        // end (the capsule, the tag) is laid out in a row that much narrower.
-        let lock_w = deco.lock_w();
+        // The view button's place and a locked fence's lock glyph's slot are kept before the
+        // chevron: what sits at the right end (the capsule, the tag) is laid out in a row that
+        // much narrower. The rolled count (`reserve`) stands in the view button's place.
         // A smart fence's count is a capsule at the right end, before the chevron.
         let tag_w = tag
-            .and_then(|t| self.filter_tag_fit(width - lock_w, 0.0, t, count))
+            .and_then(|t| self.filter_tag_fit(width - deco.end_w(), 0.0, t, count))
             .map_or(0.0, |f| f.rect.width() + 6.0);
         let end = width
             - TITLE_RIGHT_RESERVE
-            - lock_w
-            - reserve
+            - deco.lock_w()
+            - deco.view_w().max(reserve)
             - tag_w
             - count.map_or(0.0, |c| self.count_capsule_w(c));
         let title_w = (end - start - glyph_w).max(0.0);
@@ -3168,12 +3541,13 @@ impl FenceChrome {
             + crate::text::measure_width(title, &self.title_format(size)).ceil()
             + 1.0
             + TITLE_RIGHT_RESERVE
-            + deco.lock_w()
+            + deco.end_w()
             + count.map_or(0.0, |c| self.count_capsule_w(c))
     }
 
-    /// `deco` as a single title in a row `width` DIPs wide can show it: the lock glyph gives
-    /// way when its slot would leave the name less than its first two characters. That is a
+    /// `deco` as a single title in a row `width` DIPs wide can show it: the view button's place
+    /// gives way when it would leave the name less than its first two characters (a fence one
+    /// icon wide; its menu has 视图), and then the lock glyph's slot. That is a
     /// fence sized to its narrowest and locked afterwards: the lock keeps it from being
     /// widened, so the glyph cannot ask for room, and the name says more than the mark (the
     /// fence still refuses drags; its menu says 「解除锁定」).
@@ -3183,16 +3557,12 @@ impl FenceChrome {
         count: Option<&str>,
         size: u8,
         width: f32,
-        deco: TitleDeco,
+        mut deco: TitleDeco,
     ) -> TitleDeco {
-        if deco.locked && width < self.lone_title_min_width(title, count, size, deco) {
-            TitleDeco {
-                locked: false,
-                ..deco
-            }
-        } else {
-            deco
-        }
+        let short = |deco| width < self.lone_title_min_width(title, count, size, deco);
+        deco.view = deco.view && !short(deco);
+        deco.locked = deco.locked && !short(deco);
+        deco
     }
 
     /// The up button of a single folder title inside a subfolder: the square around its folder
@@ -3205,7 +3575,7 @@ impl FenceChrome {
         size: u8,
         align: pecofence_core::TitleAlign,
         width: f32,
-        (desktop_icon, locked): (bool, bool),
+        deco: TitleDeco,
         reserve: f32,
         title_h: f32,
     ) -> Rect {
@@ -3213,8 +3583,7 @@ impl FenceChrome {
             folder_icon: true,
             up_button: true,
             search_glyph: false,
-            desktop_icon,
-            locked,
+            ..deco
         };
         let (x, _, _) = self.lone_title_place(title, None, tag, size, align, width, deco, reserve);
         glyph_up_square(x + 8.0, title_h)
@@ -3338,6 +3707,7 @@ impl FenceChrome {
         tabs: &[TabDraw<'_>],
         style: FenceStyle,
     ) -> Result<()> {
+        let _shift = RowShift::new(session, title_row_dy(style, theme, scale, height));
         let title_h = theme.title_height.min(height);
         let rail_tab = tabs
             .iter()
@@ -3406,11 +3776,19 @@ impl FenceChrome {
         let plate_top = state.plate_top.clamp(0.0, (height - 1.0).max(0.0));
         let plate_top_rest = state.plate_top_rest.clamp(0.0, (height - 1.0).max(0.0));
         let plate_a = 1.0 - state.plate_clear.clamp(0.0, 1.0);
-        let outer = Rect::from_xywh(0.0, plate_top, width, height - plate_top);
-        let radius = theme
-            .corner_radius
-            .min(width.min(outer.height()) * 0.5)
-            .max(0.0);
+        // A row at the bottom (`FenceStyle::title_below`) is folded away there.
+        let outer = if style.title_below {
+            Rect::from_xywh(0.0, 0.0, width, height - plate_top)
+        } else {
+            Rect::from_xywh(0.0, plate_top, width, height - plate_top)
+        };
+        let radius = if style.strip.is_some() {
+            theme.strip_radius
+        } else {
+            (theme.corner_radius)
+                .min(width.min(outer.height()) * 0.5)
+                .max(0.0)
+        };
         // Title-row reveal ("title on hover"); a rolled fence always shows its title row.
         let title_a = if rolled_up {
             1.0
@@ -3439,8 +3817,24 @@ impl FenceChrome {
                 pill_a,
                 state.hover,
                 style,
-                state.edge_top && plate_top <= 0.0,
+                state.edge_top && outer.top <= 0.0,
             )?;
+        }
+        if style.strip.is_some() {
+            let area = (width, height);
+            return self.draw_strip(
+                session, &backdrop, theme, scale, area, title, opacity, style,
+            );
+        }
+        // From here on the title row is drawn, as it stands at the top. One at the bottom is
+        // moved down as a whole: the session for everything that draws through it, the
+        // rectangle of the fence on the screen for what samples the wallpaper under a control
+        // (`header_foreground`).
+        let row_dy = title_row_dy(style, theme, scale, height);
+        let _shift = RowShift::new(session, row_dy);
+        let mut backdrop = backdrop;
+        if let Backdrop::GpuGlass { rect, .. } = &mut backdrop {
+            rect[1] += (row_dy * scale).round() as i32;
         }
 
         // No header band, no divider: the title sits directly on the glass. Hovering a
@@ -3490,16 +3884,11 @@ impl FenceChrome {
         {
             let marker = session.create_solid_brush(ColorF::new(1.0, 0.0, 1.0, 1.0))?;
             session.fill_rect(
-                &Rect::from_xywh(width * 0.5 - 2.0, height * 0.5 + 6.0, 4.0, 4.0),
+                &Rect::from_xywh(width * 0.5 - 2.0, height * 0.5 + 6.0 - row_dy, 4.0, 4.0),
                 &marker,
             );
         }
         if column {
-            let legible = if theme.text_halo {
-                Some(Legible::new(session)?)
-            } else {
-                None
-            };
             self.draw_tab_list(
                 session,
                 &backdrop,
@@ -3509,7 +3898,6 @@ impl FenceChrome {
                 style.tint,
                 tabs,
                 pill,
-                legible.as_ref(),
                 style.tab_rail,
                 height,
                 1.0 - roll_t.clamp(0.0, 1.0),
@@ -3539,6 +3927,20 @@ impl FenceChrome {
                     session, &backdrop, theme, scale, opacity, style.tint, box_r, lock_a,
                 )?;
             }
+            // 筛选: its tag, in the row it has above the content beside the column.
+            if let Some(tag) = filter_tag
+                && let Some(fit) = self.rail_tag_fit(width, style.tab_rail, tag)
+            {
+                let open = 1.0 - roll_t.clamp(0.0, 1.0);
+                self.draw_filter_tag(session, theme, scale, &fit, tag, open)?;
+            }
+            // The view button on the chevron's other side.
+            if let Some(view) = state.view {
+                let open = 1.0 - roll_t.clamp(0.0, 1.0);
+                self.draw_view_button(
+                    session, &backdrop, theme, scale, opacity, style.tint, view, open,
+                )?;
+            }
             if style.hide_count_and_chevron {
                 return Ok(());
             }
@@ -3554,17 +3956,18 @@ impl FenceChrome {
             return Ok(());
         }
         // Title text; leave room for the roll-up chevron on the right, ellipsize the rest.
-        // A locked fence keeps the lock glyph's slot before the chevron: the count, a smart
-        // fence's capsule and a filter tag are laid out in a row that much narrower.
-        let lock_w = deco.lock_w();
+        // A locked fence keeps the lock glyph's slot before the chevron, a fence of icons the
+        // view button's place: a smart fence's capsule and a filter tag are laid out in a row
+        // that much narrower. The rolled count stands in the view button's place.
+        let (lock_w, end_w) = (deco.lock_w(), deco.end_w());
         let title_width = self
             .title_width(title, style.title_size)
-            .min((width - deco.title_x() - TITLE_RIGHT_RESERVE - lock_w).max(1.0));
+            .min((width - deco.title_x() - TITLE_RIGHT_RESERVE - end_w).max(1.0));
         let sample_x = aligned_x(
             style.title_align,
             width,
             deco.title_x(),
-            width - TITLE_RIGHT_RESERVE - lock_w,
+            width - TITLE_RIGHT_RESERVE - end_w,
             title_width,
         );
         let foreground = header_foreground(
@@ -3576,12 +3979,6 @@ impl FenceChrome {
             opacity,
             style.tint,
         );
-        // Captions over bare wallpaper (a fully transparent plate) get a halo.
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
         // The fence's own 「标题颜色」, else the theme's title colour, else the text colour.
         let title_ink = style
             .title_color
@@ -3631,7 +4028,11 @@ impl FenceChrome {
         };
         if tabs.len() > 1 {
             let strip_fade = match state.strip_clip {
-                Some(clip) => Some(push_strip_fade(session, clip, title_h, chevron_shown)?),
+                Some(clip) => {
+                    // The view button comes with the pointer anywhere over the fence.
+                    let shown = chevron_shown.max(state.view.map_or(0.0, |v| v.alpha));
+                    Some(push_strip_fade(session, clip, title_h, shown)?)
+                }
                 None => None,
             };
             let inset = if theme.liquid_glass { 4.0 } else { 6.0 };
@@ -3693,7 +4094,7 @@ impl FenceChrome {
                     // The accent in the shade that goes with the text picked for the plate,
                     // as a link has it: the mode's own shade was light on a light plate in
                     // dark mode over a bright wallpaper (1.5 : 1).
-                    .unwrap_or_else(|| foreground.link_ink());
+                    .unwrap_or_else(|| foreground.mark_ink());
                 marker(x, w, color, title_a)?;
             }
             // A dragged tab (lens, marker and caption) is always above its neighbours, and
@@ -3777,7 +4178,7 @@ impl FenceChrome {
                     (tab.x, tab.w)
                 };
                 if pill.is_none() && tab.active {
-                    let color = tab.color.unwrap_or_else(|| foreground.link_ink());
+                    let color = tab.color.unwrap_or_else(|| foreground.mark_ink());
                     marker(marker_x, marker_w, color, ta)?;
                 } else if !tab.active
                     && let Some(color) = tab.color
@@ -3806,11 +4207,15 @@ impl FenceChrome {
                     ta
                 };
                 let brush = session.create_solid_brush(with_alpha(color, ca))?;
-                let fx = legible.as_ref().map(|l| l.fx(theme, color, ca, false));
+                let fx = text_edge(&foreground, color, ca, false);
+                let glyph = |glyph: &str, slot: &Rect, brush: &Brush| {
+                    let format = &self.title_glyph_format;
+                    self.draw_glyph(session, &foreground, glyph, format, slot, brush, ca);
+                };
                 if tab.desktop_icon {
                     let slot =
                         Rect::from_xywh(caption_x - TAB_ICON_W - 2.0, 0.0, TAB_ICON_W, title_h);
-                    session.draw_text(DESKTOP_GLYPH, &self.title_glyph_format, &slot, &brush);
+                    glyph(DESKTOP_GLYPH, &slot, &brush);
                 }
                 if tab.folder_icon {
                     let slot = Rect::from_xywh(caption_x - icon_w - 2.0, 0.0, TAB_ICON_W, title_h);
@@ -3829,14 +4234,14 @@ impl FenceChrome {
                             },
                             ca,
                         ))?;
-                        session.draw_text("\u{E74A}", &self.title_glyph_format, &slot, &ink);
+                        glyph("\u{E74A}", &slot, &ink);
                     } else {
                         // At the root the shown tab's glyph opens the folder in Explorer.
                         if tab.active {
                             let box_r = glyph_up_square(tab_glyph_centre(caption_x), title_h);
                             draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, ta)?;
                         }
-                        session.draw_text("\u{E8B7}", &self.title_glyph_format, &slot, &brush);
+                        glyph("\u{E8B7}", &slot, &brush);
                     }
                 }
                 self.draw_caption(
@@ -3885,15 +4290,20 @@ impl FenceChrome {
                 // fading in on hover, SubtleFillColorTertiary + tertiary glyph while pressed.
                 let box_r = TitleDeco::up_box(title_h);
                 draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
-                session.draw_text(
+                let brush = if state.up_pressed {
+                    &tertiary
+                } else {
+                    &secondary
+                };
+                let format = &self.glyph_format;
+                self.draw_glyph(
+                    session,
+                    &foreground,
                     "\u{E74A}",
-                    &self.glyph_format,
+                    format,
                     &box_r,
-                    if state.up_pressed {
-                        &tertiary
-                    } else {
-                        &secondary
-                    },
+                    brush,
+                    swap_a,
                 );
             }
             // The folder glyph travels with the title to the chosen alignment; a separate up
@@ -3908,6 +4318,10 @@ impl FenceChrome {
                 deco,
                 title_reserve,
             );
+            let glyph = |glyph: &str, slot: &Rect, brush: &Brush| {
+                let format = &self.title_glyph_format;
+                self.draw_glyph(session, &foreground, glyph, format, slot, brush, swap_a);
+            };
             if deco.folder_icon {
                 // Folder glyph (E8B7) aligned with the title baseline. Inside a subfolder it is
                 // the up button (E74A), as in a folder tab; at the root it opens the folder in
@@ -3928,13 +4342,12 @@ impl FenceChrome {
                 } else {
                     let box_r = glyph_up_square(x + 8.0, title_h);
                     draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
-                    session.draw_text(
+                    glyph(
                         if deco.up_button {
                             "\u{E74A}"
                         } else {
                             "\u{E8B7}"
                         },
-                        &self.title_glyph_format,
                         &slot,
                         if state.up_pressed {
                             &tertiary
@@ -3947,12 +4360,10 @@ impl FenceChrome {
             }
             if deco.desktop_icon {
                 let slot = Rect::from_xywh(x - 2.0, 0.0, 20.0, title_h);
-                session.draw_text(DESKTOP_GLYPH, &self.title_glyph_format, &slot, &secondary);
+                glyph(DESKTOP_GLYPH, &slot, &secondary);
                 x += TitleDeco::ICON_W;
             }
-            let fx = legible
-                .as_ref()
-                .map(|l| l.fx(theme, title_ink, swap_a, false));
+            let fx = text_edge(&foreground, title_ink, swap_a, false);
             self.draw_caption(
                 session,
                 &fitted,
@@ -3966,39 +4377,21 @@ impl FenceChrome {
                 text.set_color(with_alpha(title_ink, title_a));
                 secondary.set_color(with_alpha(foreground.text_secondary, title_a));
             }
-            // The capsule's and the tag's texts get a halo as the title does, and on Liquid
-            // Glass too (their washes are faint over a bright or busy wallpaper).
-            let chip_legible = if legible.is_none() && theme.liquid_glass {
-                Some(Legible::new(session)?)
-            } else {
-                None
-            };
-            let chip_legible = legible.as_ref().or(chip_legible.as_ref());
             // 智能栅栏: the number of files shown, in its capsule at the right end.
             if let Some(count) = title_count {
                 self.draw_count_capsule(
                     session,
-                    theme,
                     &foreground,
                     count,
-                    width - lock_w,
+                    width - end_w,
                     title_h,
                     title_a,
-                    chip_legible,
                 )?;
             }
-            if let Some(tag) = filter_tag {
-                self.draw_filter_tag(
-                    session,
-                    theme,
-                    &foreground,
-                    width - lock_w,
-                    title_h,
-                    tag,
-                    title_count,
-                    title_a,
-                    chip_legible,
-                )?;
+            if let Some(tag) = filter_tag
+                && let Some(fit) = self.filter_tag_fit(width - end_w, title_h, tag, title_count)
+            {
+                self.draw_filter_tag(session, theme, scale, &fit, tag, title_a)?;
             }
         }
         if count_a > 0.0
@@ -4015,9 +4408,7 @@ impl FenceChrome {
                 header_foreground(&backdrop, theme, 6, count_rect, scale, opacity, style.tint);
             let count =
                 session.create_solid_brush(with_alpha(foreground.text_tertiary, count_a))?;
-            let fx = legible
-                .as_ref()
-                .map(|l| l.fx(theme, foreground.text_tertiary, count_a, false));
+            let fx = text_edge(&foreground, foreground.text_tertiary, count_a, false);
             self.draw_caption(
                 session,
                 caption,
@@ -4047,15 +4438,112 @@ impl FenceChrome {
         // the chevron stays fully shown until the height has settled, so an expand started
         // with the pointer off the title row (context menu, keyboard) does not pop it to the
         // hover alpha on its first frame.
+        // The view button in its place before the lock and the chevron.
+        if let Some(view) = state.view {
+            self.draw_view_button(
+                session, &backdrop, theme, scale, opacity, style.tint, view, title_a,
+            )?;
+        }
         if style.hide_count_and_chevron {
             return Ok(());
         }
         let chevron_a = chevron_shown * title_a;
         let box_r = TitleDeco::chevron_box(width, title_h);
+        // A row at the bottom opens the fence upward: ChevronDown (E70D) through the same
+        // half turn, so it points up once rolled and down, where it rolls to, while open. A
+        // docked fence rolls to its edge of the screen: ChevronLeft or ChevronRight.
+        let glyph = match style.dock {
+            Some(pecofence_core::HorizontalAnchor::Right) => "\u{E76C}",
+            Some(pecofence_core::HorizontalAnchor::Left) => "\u{E76B}",
+            None if style.title_below => "\u{E70D}",
+            None => "\u{E70E}",
+        };
         self.draw_chevron(
-            session, &backdrop, theme, scale, opacity, style.tint, box_r, "\u{E70E}", chevron_a,
-            state, roll_t,
+            session, &backdrop, theme, scale, opacity, style.tint, box_r, glyph, chevron_a, state,
+            roll_t,
         )
+    }
+
+    /// How high `name` is from top to bottom (DIPs), and as it is drawn: with a hair space after
+    /// each upright character, which else stand on each other without any.
+    fn strip_text(&self, name: &str) -> (f32, String) {
+        let mut text = String::new();
+        let mut chars = name.trim().chars().peekable();
+        while let Some(c) = chars.next() {
+            text.push(c);
+            if upright(c) && chars.peek().is_some_and(|next| *next != ' ') {
+                text.push('\u{200A}');
+            }
+        }
+        let fonts = self.title_fonts.borrow();
+        let h = TextLayout::new(&text, &fonts.strip, DOCK_STRIP_W, 10_000.0)
+            .map_or(0.0, |l| l.metrics().height);
+        (h, text)
+    }
+
+    /// Height (DIPs) of the strip of a docked fence named `name`.
+    pub fn strip_height(&self, name: &str) -> f32 {
+        let (text, _) = self.strip_text(name);
+        (text + 2.0 * DOCK_STRIP_PAD)
+            .ceil()
+            .clamp(*DOCK_STRIP_H.start(), *DOCK_STRIP_H.end())
+    }
+
+    /// The strip of a docked fence over its plate: the name from top to bottom, cut with an
+    /// ellipsis where it does not fit, or a grip line for a fence without one. It looks the same
+    /// at rest, under the pointer and while its fence is open beside it.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_strip(
+        &self,
+        session: &DrawingSession<'_>,
+        backdrop: &Backdrop<'_>,
+        theme: &Theme,
+        scale: f32,
+        (width, height): (f32, f32),
+        name: &str,
+        opacity: f32,
+        style: FenceStyle,
+    ) -> Result<()> {
+        if theme.liquid_glass && style.tint.is_none() {
+            // Clear glass this narrow has nothing to show but its rim: a light wash is its body.
+            let wash = with_alpha(theme.tab_active_fill, STRIP_WASH * opacity);
+            let body = session.create_solid_brush(wash)?;
+            session.fill_rect(&Rect::from_xywh(0.0, 0.0, width, height), &body);
+        }
+        let area = Rect::from_xywh(0.0, DOCK_STRIP_PAD, width, height - 2.0 * DOCK_STRIP_PAD);
+        let foreground = header_foreground(backdrop, theme, 11, area, scale, opacity, style.tint);
+        let ink = style
+            .title_color
+            .unwrap_or_else(|| foreground.title_ink(foreground.text_primary));
+        let text = session.create_solid_brush(ink)?;
+        let name = name.trim();
+        if name.is_empty() {
+            let (w, h) = (3.0, 28.0);
+            let line = Rect::from_xywh((width - w) * 0.5, (height - h) * 0.5, w, h);
+            session.fill_rounded_rect(&RoundedRect::uniform(line, w * 0.5), &text);
+            return Ok(());
+        }
+        let (mut h, mut shown) = self.strip_text(name);
+        let mut kept: Vec<char> = name.chars().collect();
+        // Arabic and Hebrew run from the bottom to the top here: their end, where the ellipsis
+        // belongs, is at the top (the mark after it says so).
+        let to_top = name.chars().any(|c| ('\u{590}'..'\u{900}').contains(&c));
+        let end = if to_top { "…\u{200F}" } else { "…" };
+        while h > area.height() + 0.5 && kept.pop().is_some() {
+            (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + end));
+        }
+        // Turned Latin and Cyrillic letters have their middle left of the line's.
+        let turned = !to_top && !name.chars().any(upright);
+        let dx = if turned {
+            (0.5 * scale).round() / scale
+        } else {
+            0.0
+        };
+        let area = Rect::from_xywh(area.left + dx, area.top, width, area.height());
+        let fx = text_edge(&foreground, ink, 1.0, false);
+        let format = &self.title_fonts.borrow().strip;
+        self.draw_caption(session, &shown, format, &area, &text, fx);
+        Ok(())
     }
 
     /// The lock glyph of a locked fence in its slot `box_r` at opacity `alpha`, in the
@@ -4076,9 +4564,60 @@ impl FenceChrome {
             return Ok(());
         }
         let foreground = header_foreground(backdrop, theme, 8, box_r, scale, opacity, tint);
-        let ink =
-            session.create_solid_brush(with_alpha(foreground.text_secondary, alpha.min(1.0)))?;
-        session.draw_text(LOCK_GLYPH, &self.glyph_format, &box_r, &ink);
+        let alpha = alpha.min(1.0);
+        let ink = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
+        let format = &self.glyph_format;
+        self.draw_glyph(
+            session,
+            &foreground,
+            LOCK_GLYPH,
+            format,
+            &box_r,
+            &ink,
+            alpha,
+        );
+        Ok(())
+    }
+
+    /// The view button in its box: the up button's hover and pressed fills, its glyph in the
+    /// secondary text colour of what lies behind it (tertiary while pressed).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_view_button(
+        &self,
+        session: &DrawingSession<'_>,
+        backdrop: &Backdrop<'_>,
+        theme: &Theme,
+        scale: f32,
+        opacity: f32,
+        tint: Option<ColorF>,
+        view: ViewButton,
+        title_a: f32,
+    ) -> Result<()> {
+        let alpha = (view.alpha * title_a).min(1.0);
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let r = view.rect;
+        draw_button_fill(
+            session,
+            backdrop,
+            theme,
+            scale,
+            9,
+            r,
+            view.hover,
+            view.pressed,
+            alpha,
+        )?;
+        let foreground = header_foreground(backdrop, theme, 10, r, scale, opacity, tint);
+        let color = if view.pressed {
+            foreground.text_tertiary
+        } else {
+            foreground.text_secondary
+        };
+        let ink = session.create_solid_brush(with_alpha(color, alpha))?;
+        let format = &self.glyph_format;
+        self.draw_glyph(session, &foreground, view.glyph, format, &r, &ink, alpha);
         Ok(())
     }
 
@@ -4147,7 +4686,16 @@ impl FenceChrome {
         );
         let turn = chevron_turn(roll_t, state.peek);
         session.set_transform(&(Matrix3x2::rotation_around(chevron_angle(turn), centre) * saved));
-        session.draw_text(glyph, &self.glyph_format, &box_r, &brush);
+        let format = &self.glyph_format;
+        self.draw_glyph(
+            session,
+            &foreground,
+            glyph,
+            format,
+            &box_r,
+            &brush,
+            chevron_a,
+        );
         session.set_transform(&saved);
         Ok(())
     }
@@ -4170,7 +4718,6 @@ impl FenceChrome {
         tint: Option<ColorF>,
         tabs: &[TabDraw<'_>],
         pill: Option<(f32, f32)>,
-        legible: Option<&Legible>,
         rail_w: f32,
         height: f32,
         expanded: f32,
@@ -4178,8 +4725,8 @@ impl FenceChrome {
         state: TitleState,
     ) -> Result<()> {
         let px = Px::new(scale);
-        // Hairlines in the text's colour: the plate is dark where the text is light.
-        let dark = theme.text_primary.r > 0.5;
+        // Hairlines that show on the ground.
+        let dark = theme.on_dark();
         let line = |alpha: f32| {
             if dark {
                 ColorF::new(1.0, 1.0, 1.0, alpha)
@@ -4326,33 +4873,22 @@ impl FenceChrome {
             let up = tab.active && deco.up_button;
             let room = self.rail_title_room(rail_w, colored, (folders, desktops), tab.badge, up);
             let caption = Rect::from_xywh(rect.left + text_left, rect.top, room, rect.height());
+            let glyph = |glyph: &str, x: f32, brush: &Brush| {
+                let slot = Rect::from_xywh(x, rect.top, TAB_ICON_W, rect.height());
+                let format = &self.title_glyph_format;
+                self.draw_glyph(session, &foreground, glyph, format, &slot, brush, ta);
+            };
             if tab.folder_icon {
                 let brush = session.create_solid_brush(with_alpha(color, ta))?;
-                session.draw_text(
+                glyph(
                     "\u{E8B7}",
-                    &self.title_glyph_format,
-                    &Rect::from_xywh(
-                        caption.left - tab_icon_w(desktops) - TAB_ICON_W - 2.0,
-                        rect.top,
-                        TAB_ICON_W,
-                        rect.height(),
-                    ),
+                    caption.left - tab_icon_w(desktops) - TAB_ICON_W - 2.0,
                     &brush,
                 );
             }
             if tab.desktop_icon {
                 let brush = session.create_solid_brush(with_alpha(color, ta))?;
-                session.draw_text(
-                    DESKTOP_GLYPH,
-                    &self.title_glyph_format,
-                    &Rect::from_xywh(
-                        caption.left - TAB_ICON_W - 2.0,
-                        rect.top,
-                        TAB_ICON_W,
-                        rect.height(),
-                    ),
-                    &brush,
-                );
+                glyph(DESKTOP_GLYPH, caption.left - TAB_ICON_W - 2.0, &brush);
             }
             // The shown tab's semibold caption cross-fades to the others' regular weight as the
             // fence collapses to the column.
@@ -4368,7 +4904,7 @@ impl FenceChrome {
                     continue;
                 }
                 let brush = session.create_solid_brush(with_alpha(color, a))?;
-                let fx = legible.map(|l| l.fx(theme, color, a, false));
+                let fx = text_edge(&foreground, color, a, false);
                 let fmt = &self.rail_title_format(tab.title_size, strong);
                 let fitted = crate::text::fit_width(tab.title, fmt, room);
                 self.draw_caption(session, &fitted, fmt, &caption, &brush, fx);
@@ -4398,7 +4934,16 @@ impl FenceChrome {
                     },
                     up_a,
                 ))?;
-                session.draw_text("\u{E74A}", &self.glyph_format, &box_r, &glyph);
+                let format = &self.glyph_format;
+                self.draw_glyph(
+                    session,
+                    &foreground,
+                    "\u{E74A}",
+                    format,
+                    &box_r,
+                    &glyph,
+                    up_a,
+                );
             }
             if let Some(badge) = tab.badge {
                 let badge_w = self.tab_badge_width(badge) - TAB_BADGE_GAP;
@@ -4434,7 +4979,7 @@ impl FenceChrome {
     /// header (if any) is fixed at the top; `rows` are already offset by the scroll position
     /// and positioned below the header.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_rows(
+    pub fn draw_rows<'a>(
         &self,
         session: &DrawingSession<'_>,
         clip: Option<&Clip<'_>>,
@@ -4443,8 +4988,7 @@ impl FenceChrome {
         bitmaps: &mut BitmapCache,
         width: f32,
         height: f32,
-        rows: &RowsDraw<'_>,
-        backdrop: Option<(&Backdrop<'_>, f32, Option<ColorF>)>,
+        rows: &'a RowsDraw<'a>,
     ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
@@ -4456,63 +5000,61 @@ impl FenceChrome {
         let header_h = rows.header_h;
         let fonts = self.label_font.borrow();
         let (row_format, row_format_right) = (&fonts.row, &fonts.row_right);
-        let legible = (theme.liquid_glass || theme.text_halo).then_some(&state.legible);
-        let spread = 1.0 / scale.max(1.0);
-        let paint_text = |text: &str,
-                          format: &TextFormat,
-                          rect: Rect,
-                          key: u128,
-                          muted: bool,
-                          alpha: f32,
-                          right: bool| {
-            // Only the glass backdrop samples under the text; measuring builds a layout.
-            let foreground = backdrop.map_or(*theme, |(background, opacity, tint)| {
-                let measured = self
-                    .layout(text, format, &Rect::from_xywh(0.0, 0.0, 10_000.0, 10_000.0))
-                    .map_or(0.0, |l| l.metrics().width_including_trailing_whitespace)
-                    .min(rect.width())
-                    .max(1.0);
-                let area = Rect::from_xywh(
-                    rows.origin_x
-                        + if right {
-                            rect.right - measured
-                        } else {
-                            rect.left
-                        },
-                    rect.top + rows.origin_y,
-                    measured,
-                    rect.height(),
-                );
-                header_foreground(background, theme, key, area, scale, opacity, tint)
-            });
+        let below = Some(1.0 / scale.max(1.0));
+        let paint_text = |text: &str, format: &TextFormat, rect: Rect, muted: bool, alpha: f32| {
             let color = if muted {
-                foreground.text_secondary
+                theme.text_secondary
             } else {
-                foreground.text_primary
+                theme.text_primary
             };
             let brush = state.a(with_alpha(color, alpha));
-            let fx = legible.map(|l| l.fx(theme, color, alpha, true));
-            self.draw_legible_text(session, text, format, &rect, brush, fx, spread);
+            let mut edge = text_edge(theme, color, alpha, true);
+            if let Some(shadow) = &mut edge.shadow {
+                shadow.moving = rows.gliding;
+            }
+            self.draw_row_text(session, text, format, &rect, brush, edge, below);
         };
         // Dates, types, sizes and the column captions end in an ellipsis when their column is
         // too narrow, as in Explorer, and stay clipped to it so they never run into the next.
-        let paint_clipped = |text: &str,
-                             format: &TextFormat,
-                             rect: Rect,
-                             key: u128,
-                             alpha: f32,
-                             right: bool|
-         -> Result<()> {
-            let fitted = self.fit_width(text, format, rect.width());
-            let paint = || {
-                paint_text(&fitted, format, rect, key, true, alpha, right);
-                Ok(())
+        let paint_clipped =
+            |text: &str, format: &TextFormat, rect: Rect, alpha: f32| -> Result<()> {
+                let fitted = self.fit_width(text, format, rect.width());
+                let paint = || {
+                    paint_text(&fitted, format, rect, true, alpha);
+                    Ok(())
+                };
+                match clip {
+                    Some(clip) => clip.scoped(&rect, paint),
+                    None => paint(),
+                }
             };
-            match clip {
-                Some(clip) => clip.scoped(&rect, paint),
-                None => paint(),
-            }
+
+        // A row's texts: the name, then its columns, which are clipped.
+        let texts_of = |row: &'a RowCell<'a>| {
+            let text_x = cols.name_x + rows.icon_size + 8.0;
+            let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
+            let place = |x, w| Rect::from_xywh(x, row.y, w, row.h);
+            let column =
+                |text, format, at: Option<(f32, f32)>| at.map(|(x, w)| (text, format, place(x, w)));
+            let columns = [
+                column(row.date, row_format, cols.date),
+                column(row.type_name, row_format, cols.type_),
+                column(row.size, row_format_right, cols.size),
+            ];
+            ((row.name, row_format, place(text_x, name_w)), columns)
         };
+        if let Some(mut shadow) = text_edge(theme, theme.text_primary, 1.0, true).shadow {
+            shadow.moving = rows.gliding;
+            let in_view = (rows.rows.iter())
+                .filter(|r| r.y + r.h > header_h && r.y <= height)
+                .flat_map(|r| {
+                    let ((name, format, rect), columns) = texts_of(r);
+                    let columns = (columns.into_iter().flatten())
+                        .map(|(t, f, r)| (Cow::Owned(self.fit_width(t, f, r.width())), f, r));
+                    std::iter::once((Cow::Borrowed(name), format, rect)).chain(columns)
+                });
+            self.prepare_shadows(session, shadow, in_view);
+        }
 
         let mut paint_rows = || -> Result<()> {
             // Section headers scroll with the rows, under the fixed column header. The caption
@@ -4521,7 +5063,7 @@ impl FenceChrome {
                 let line = session.create_solid_brush(theme.hairline())?;
                 let text_x = cols.name_x;
                 let right = width - 8.0;
-                for (i, h) in rows.group_headers.iter().enumerate() {
+                for h in rows.group_headers {
                     if h.y + h.h <= header_h || h.y > height {
                         continue;
                     }
@@ -4532,15 +5074,12 @@ impl FenceChrome {
                         h.text,
                         &self.group_format,
                         Rect::from_xywh(text_x, h.y, text_w, h.h),
-                        0x30000 + i as u128,
                         true,
                         1.0,
-                        false,
                     );
                     draw_group_rule(session, px, h, text_x + text_w, right, &line);
                 }
             }
-            let mut visible_slot = 0u128;
             for row in rows.rows {
                 if row.y + row.h <= header_h || row.y > height {
                     continue;
@@ -4584,52 +5123,14 @@ impl FenceChrome {
                     icon_y,
                     rows.icon_size,
                     3.0,
+                    row.cloud,
+                    px,
                 )?;
-                let text_x = icon_x + rows.icon_size + 8.0;
-                let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
-                // Contrast follows each visible text cell, not the average of the whole
-                // fence. Stable viewport slots bound the hysteresis cache while scrolling.
-                let key = 0x10000 + visible_slot * 8;
-                paint_text(
-                    row.name,
-                    row_format,
-                    Rect::from_xywh(text_x, row.y, name_w, row.h),
-                    key,
-                    row.dimmed,
-                    alpha,
-                    false,
-                );
-                if let Some((x, w)) = cols.date {
-                    paint_clipped(
-                        row.date,
-                        row_format,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        key + 1,
-                        alpha,
-                        false,
-                    )?;
+                let ((name, format, rect), columns) = texts_of(row);
+                paint_text(name, format, rect, row.dimmed, alpha);
+                for (text, format, rect) in columns.into_iter().flatten() {
+                    paint_clipped(text, format, rect, alpha)?;
                 }
-                if let Some((x, w)) = cols.type_ {
-                    paint_clipped(
-                        row.type_name,
-                        row_format,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        key + 2,
-                        alpha,
-                        false,
-                    )?;
-                }
-                if let Some((x, w)) = cols.size {
-                    paint_clipped(
-                        row.size,
-                        row_format_right,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        key + 3,
-                        alpha,
-                        true,
-                    )?;
-                }
-                visible_slot += 1;
             }
             Ok(())
         };
@@ -4701,7 +5202,7 @@ impl FenceChrome {
                     true,
                 ));
             }
-            for (index, (x, w, text, col, right)) in captions.into_iter().enumerate() {
+            for (x, w, text, col, right) in captions {
                 // The 名称 cell still starts 8 DIPs from the edge, where its hit area does
                 // (`DetailColumns::column_at`): only its caption moved to the title's edge.
                 let left = if col == HeaderColumn::Name {
@@ -4724,14 +5225,7 @@ impl FenceChrome {
                     session.fill_rounded_rect(&cell, &b);
                 }
                 let fmt = if right { row_format_right } else { row_format };
-                paint_clipped(
-                    text,
-                    fmt,
-                    Rect::from_xywh(x, 0.0, w, header_h - 1.0),
-                    0x20000 + index as u128,
-                    1.0,
-                    right,
-                )?;
+                paint_clipped(text, fmt, Rect::from_xywh(x, 0.0, w, header_h - 1.0), 1.0)?;
                 if rows.sort_column == Some(col) {
                     // 8 px chevron flush with the header top, horizontally centred in the cell
                     // (the Win32 header control's sort arrow), same grey as the captions.
@@ -4744,10 +5238,8 @@ impl FenceChrome {
                         glyph,
                         &self.sort_glyph_format,
                         Rect::from_xywh(x + (w - 12.0) / 2.0, 0.0, 12.0, 10.0),
-                        0x20010 + index as u128,
                         true,
                         1.0,
-                        false,
                     );
                 }
             }
@@ -4785,11 +5277,13 @@ impl FenceChrome {
                 .map_or(avail, |h| (h - header_h).max(0.0));
             let y0 = empty_text_top(placed_by);
             let (x, w) = balanced_wrap_span(text, &self.empty_format, width);
-            session.draw_text(
+            self.draw_caption(
+                session,
                 text,
                 &self.empty_format,
                 &Rect::from_xywh(x, header_h + y0, w, (avail - y0).max(0.0)),
                 &faded,
+                text_edge(theme, theme.text_secondary, alpha, false),
             );
             if alpha >= 1.0
                 && let Some(action) = rows.empty_action
@@ -4842,9 +5336,7 @@ impl FenceChrome {
             // first so an unfolded label may overdraw them like it overdraws the row below.
             if !content.group_headers.is_empty() {
                 let line = session.create_solid_brush(theme.hairline())?;
-                // The same local halo the labels get over mixed wallpaper.
-                let legible = (theme.liquid_glass || theme.text_halo).then_some(&state.legible);
-                let spread = 1.0 / scale.max(1.0);
+                let below = Some(1.0 / scale.max(1.0));
                 let text_x = TEXT_LEFT;
                 let right = width - 8.0;
                 for h in content.group_headers {
@@ -4855,15 +5347,15 @@ impl FenceChrome {
                         .min((right - text_x).max(1.0))
                         .max(1.0);
                     let rect = Rect::from_xywh(text_x, h.y, text_w, h.h);
-                    let fx = legible.map(|l| l.fx(theme, theme.text_secondary, 1.0, true));
-                    self.draw_legible_text(
+                    let edge = text_edge(theme, theme.text_secondary, 1.0, true);
+                    self.draw_row_text(
                         session,
                         h.text,
                         &self.group_format,
                         &rect,
                         &label_dim,
-                        fx,
-                        spread,
+                        edge,
+                        below,
                     );
                     draw_group_rule(session, px, h, text_x + text_w, right, &line);
                 }
@@ -4871,6 +5363,7 @@ impl FenceChrome {
 
             // The cell whose label unfolds is painted after every other cell: like the desktop's
             // focused icon it overdraws the row below.
+            self.prepare_name_shadows(session, theme, content, height);
             let mut deferred: Option<&ItemCell<'_>> = None;
             let mut waiting: Vec<&ItemCell<'_>> = Vec::new();
             for cell in content.items {
@@ -4891,8 +5384,11 @@ impl FenceChrome {
             // The names without a picture yet: the pictures are made together, then each name
             // is drawn (from its picture, or as text when it got none).
             if !waiting.is_empty() {
-                if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
-                    names.make(session);
+                if let (Ok(mut names), Ok(mut shadows)) = (
+                    self.name_pictures.try_borrow_mut(),
+                    self.text_shadows.try_borrow_mut(),
+                ) {
+                    names.make(session, &mut shadows);
                 }
                 for cell in waiting {
                     self.draw_cell_name(
@@ -4954,11 +5450,13 @@ impl FenceChrome {
             let secondary = session.create_solid_brush(with_alpha(theme.text_secondary, alpha))?;
             let y0 = empty_text_top(content.empty_text_height.unwrap_or(height));
             let (x, w) = balanced_wrap_span(text, &self.empty_format, width);
-            session.draw_text(
+            self.draw_caption(
+                session,
                 text,
                 &self.empty_format,
                 &Rect::from_xywh(x, y0, w, (height - y0).max(0.0)),
                 &secondary,
+                text_edge(theme, theme.text_secondary, alpha, false),
             );
             if alpha >= 1.0
                 && let Some(action) = content.empty_action
@@ -5080,6 +5578,12 @@ const OPEN_GLYPH: &str = "\u{E8A7}";
 /// A script row's hover plate reaches this far past its text.
 const SCRIPT_ROW_PAD_X: f32 = 6.0;
 const SCRIPT_ROW_PAD_Y: f32 = 3.0;
+/// Two top-level rows of which at least one is a control (a box, one of HTML's inputs, a
+/// button, a container) stand the default spacing apart: this much more than rows of text,
+/// which keep their 6 (a list keeps its pitch, a fence sized to its rows does not start to
+/// scroll). Two rows that are each a ticked or unticked line (a plugin's to-do rows, rows of
+/// check boxes) touch: each is as tall as a control, a list's pitch of 32.
+const SCRIPT_CONTROL_GAP: f32 = look::SPACING_DEFAULT - 2.0 * SCRIPT_ROW_PAD_Y;
 /// Height a `---` separator takes, its line in the middle (at the normal text size).
 const SCRIPT_SEPARATOR_H: f32 = 11.0;
 /// Room for the arrow of a row that opens something (at the normal text size).
@@ -5092,8 +5596,8 @@ const SCRIPT_CELL_GAP: f32 = 2.0;
 const SCRIPT_SLIDER_MIN_W: f32 = 48.0;
 /// A slider's thumb is `2 * SCRIPT_SLIDER_INSET` DIPs wide; its position 0 and 1 are this far
 /// from the ends of the slider's area, which is where a click turns into a position.
-pub const SCRIPT_SLIDER_INSET: f32 = 7.0;
-const SCRIPT_SLIDER_TRACK_H: f32 = 4.0;
+pub const SCRIPT_SLIDER_INSET: f32 = controls::THUMB_R;
+const SCRIPT_SLIDER_TRACK_H: f32 = look::SLIDER_TRACK_THEME_HEIGHT;
 /// 时钟与日期 in a new clock (240 × 140 DIPs, so 104 DIPs under its title row): the time and
 /// date sizes in DIPs. A clock of another size scales them (`FenceChrome::clock_text_sizes`).
 const CLOCK_TIME_DIP: f32 = 40.0;
@@ -5141,7 +5645,51 @@ pub struct ScriptRowDraw<'a> {
     pub chart: Option<&'a Chart>,
     pub canvas: Option<(&'a Canvas, &'a [Option<ScriptImageDraw<'a>>])>,
     pub line: Option<(&'a str, &'a str, usize)>,
+    /// The box (`line`) is a drop-down: a chevron stands at its right end.
+    pub dropdown: bool,
+    /// The box (`line`) is a date: a calendar glyph stands at its right end, as on WinUI's
+    /// CalendarDatePicker.
+    pub calendar: bool,
+    /// The box (`line`) is a time of day: a clock glyph stands at its right end, in the
+    /// date's place and size.
+    pub clock: bool,
+    /// The box (`line`) cannot be typed in (HTML's `readOnly`): a fainter plate.
+    pub read_only: bool,
+    /// The box (`line`) is typed in on the fence itself: its selection, composition and caret.
+    pub edit: Option<EditDraw>,
+    /// A row that is dragged among its siblings would go here: a line at this row's top
+    /// (false) or bottom (true).
+    pub insert: Option<bool>,
+    /// A container that scrolls by itself: how far its content is to be moved to the left and
+    /// up, and whether it stays at its end (a row in it is followed and it stood at its end).
+    pub scroll: Option<([f32; 2], bool)>,
     pub hover: bool,
+    /// A row inside a container (a plugin row with `children`): its container's place in the
+    /// rows. A container's rows follow it. `key`: of a top-level container, a number that
+    /// changes with what places its boxes. `style`: the row's CSS style.
+    pub parent: Option<usize>,
+    pub container: bool,
+    pub key: u64,
+    pub style: Option<&'a pecofence_plugin_host::view::Style>,
+    /// A to-do row of a plugin: with today's sizes it is as tall as a control, its box and
+    /// text in the middle, and touches the next such row (a script fence's to-do rows keep
+    /// their distances). Every to-do row answers the pointer with its box, as a check box,
+    /// and has no plate behind it.
+    pub check: bool,
+}
+
+impl ScriptRowDraw<'_> {
+    /// How wide the column of the glyph at the right end of the row's box is: a drop-down's
+    /// chevron, a date's calendar, a time's clock.
+    fn glyph_column(&self) -> Option<f32> {
+        match (self.dropdown, self.calendar || self.clock) {
+            // A box that cannot be opened has no glyph that says it can.
+            _ if self.read_only => None,
+            (true, _) => Some(look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH),
+            (false, true) => Some(look::CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH),
+            _ => None,
+        }
+    }
 }
 
 /// The picture of an `image=` row: its decoded pixels, their cache key and the height (DIPs) it
@@ -5183,22 +5731,72 @@ pub struct ScriptCellDraw<'a> {
     pub blur: bool,
     /// The cell reports the pointer (its look under it, the wheel) also when a click does nothing.
     pub hover: bool,
-    /// A script's text box: a faint field in a hairline frame, as a row's box; true: it is
-    /// empty and `text` is its hint.
-    pub field: Option<bool>,
+    /// What the box before the text is (with `checkbox`).
+    pub mark: CellMark,
+    /// A button with a plate of its own (HTML's input of type `button` or `submit`).
+    pub button: Option<ButtonKind>,
+    /// The least height of the cell's line in DIPs at the normal text size: a cell that
+    /// stands for one of HTML's inputs is as tall as a control ([`CONTROL_H`]). 0: none.
+    pub line: f32,
+    /// A button's own corner radius (its style's `borderRadius`; None: the look's), and the
+    /// size of the icon of a button that is an icon alone (its style's `fontSize`; 0: 16).
+    pub radius: Option<f32>,
+    pub glyph: f32,
+    /// What a cell that takes a click looks like when nothing else shapes it.
+    pub shape: CellShape,
 }
 
-/// A text box in a row of cells that says no `width=` is at least this wide (DIPs).
-const SCRIPT_FIELD_MIN_W: f32 = 60.0;
+/// What a button looks like: the standard one, the accent one (HTML's `submit`, a view's one
+/// main action) or a quiet one, which has no plate at rest (a tool button; a `button` whose
+/// style says `backgroundColor: "transparent"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    Standard,
+    Accent,
+    Quiet,
+}
+
+/// The shape of a cell that takes a click and has no look of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellShape {
+    /// Nothing at rest, the row's plate under the pointer: a list's entry, a cell in a
+    /// clickable row, a cell with a colour of its own, every cell of a script fence.
+    #[default]
+    Plain,
+    /// A plugin's command that stands for itself (暂停, Copy): a quiet button's plate at
+    /// rest, inside the cell's bounds.
+    Command,
+    /// A plugin's cell of one glyph or sign: nothing at rest, a small square under the
+    /// pointer and held.
+    Glyph,
+}
+
+/// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen),
+/// the swatch of a colour, or a switch (`disabled`: it takes no click).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CellMark {
+    #[default]
+    Check,
+    Radio,
+    Swatch(ColorF),
+    Switch {
+        disabled: bool,
+    },
+}
 
 /// How far a plugin's blurred text is blurred (the Gaussian's deviation, DIPs).
 const PLUGIN_BLUR_DIP: f32 = 4.0;
 
-/// A plugin's colour (a name or `#rrggbb`) in the shade for `theme`'s plate.
+/// A plugin's colour (a name in the shade for `theme`'s plate, `#rrggbb`, or a form with
+/// alpha: `pecofence_core::script_output::plugin_rgba`).
 fn plugin_color(theme: &Theme, color: Option<&str>) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
-    let [r, g, b] = pecofence_core::script_output::color_rgb(color?, dark)?;
-    Some(ColorF::from_rgba8(r, g, b, 0xFF))
+    // Grey is the theme's secondary text, which keeps its contrast on the plate.
+    if matches!(color?.trim().to_ascii_lowercase().as_str(), "gray" | "grey") {
+        return Some(theme.text_secondary);
+    }
+    let [r, g, b, a] = pecofence_core::script_output::plugin_rgba(color?, dark)?;
+    Some(ColorF::from_rgba8(r, g, b, a))
 }
 
 /// A cell that holds only characters of Unicode's private use area is an icon of the Segoe
@@ -5206,10 +5804,6 @@ fn plugin_color(theme: &Theme, color: Option<&str>) -> Option<ColorF> {
 fn is_icon_text(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
 }
-
-/// What a hit-test finds in a script fence: the row, the cell in it (0 for a plain row) and
-/// the area (surface DIPs).
-pub type ScriptHit = (usize, usize, Rect);
 
 /// A script fence whose rows do not fit scrolls them under the rows it pins. Pinned rows are
 /// given up (everything scrolls) when they leave the others less room than this (DIPs).
@@ -5236,12 +5830,20 @@ pub struct ScriptScroll<'a> {
     /// The scrollbar to draw over the band, None when there is none (the rows fit, or the bar
     /// is faded out).
     pub bar: &'a dyn Fn(ScriptBand) -> Option<ScrollbarDraw>,
+    /// The rows keep the sizes PecoFence 0.5.6 gave them (the view of a plugin that declares
+    /// less than 0.5.7): a box's text 6 in and 4 under its top, rows 6 apart also beside a
+    /// control. Such a view is no taller than it was and wraps no line earlier.
+    pub old_sizes: bool,
+    /// How strong the thumbs of the regions that scroll by themselves show (0 to 1): as the
+    /// fence's own scrollbar, which is there while the pointer is over the fence.
+    pub thumbs: f32,
 }
 
 /// What [`FenceChrome::draw_script`] drew.
 pub struct ScriptDrawn {
-    /// The clickable rows and cells, and their areas (only the part that shows).
-    pub hits: Vec<ScriptHit>,
+    /// The rows and cells that take the pointer, as painted, and their clips: the pinned rows
+    /// in the surface, the others in the band.
+    pub painted: Records,
     /// The scrolling part, as drawn.
     pub band: ScriptBand,
     /// A wheel notch and an arrow of the scrollbar move the rows by this much (DIPs): a line.
@@ -5252,6 +5854,45 @@ pub struct ScriptDrawn {
     /// The offsets at which a line of the band's rows is at the band's top, as a note's text
     /// has them: a wheel notch and a thumb let go rest on one, and so does the end.
     pub tops: Vec<f32>,
+    /// The regions of a plugin's view that scroll by themselves, as drawn.
+    pub regions: Vec<RegionDrawn>,
+    /// The lowest edge of the last row in surface DIPs, were nothing scrolled: the height
+    /// that shows every row (0: no rows were laid out).
+    pub rows_end: f32,
+}
+
+/// A region of a plugin's view that scrolls by itself (a container with `overflowY` or
+/// `overflowX: "auto"`), as drawn: its row, what shows of it on the surface (inside its
+/// border), how far its content is moved to the left and up and how far it can be, its thumbs
+/// (at its right edge, and at its bottom edge for sideways; None: all of its content shows
+/// that way), and the region it stands in (its place among the regions drawn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionDrawn {
+    pub row: usize,
+    pub view: Rect,
+    pub offset: [f32; 2],
+    pub max: [f32; 2],
+    pub thumb: Option<Rect>,
+    pub thumb_x: Option<Rect>,
+    pub parent: Option<usize>,
+}
+
+#[cfg(test)]
+impl ScriptDrawn {
+    /// The records as the row, the cell (0 for the row itself) and the part of its area that
+    /// shows, in painting order.
+    fn hits(&self) -> Vec<(usize, usize, Rect)> {
+        let part = |i: usize| {
+            let p = self.painted.items[i];
+            let cell = match p.part {
+                Part::Cell(c) => c,
+                Part::Piece(c) | Part::Shape(c) => 1 + c,
+                Part::Row => 0,
+            };
+            Some((p.row, cell, self.painted.shown(i)?))
+        };
+        (0..self.painted.items.len()).filter_map(part).collect()
+    }
 }
 
 /// Whether a row `h` tall at `y` shows: a pinned row always does, a row of the band when it
@@ -5474,7 +6115,7 @@ impl FenceChrome {
         let link = session.create_solid_brush(theme.link_ink())?;
         let link_dim =
             session.create_solid_brush(with_alpha(theme.link_ink(), theme.text_secondary.a))?;
-        let halo = tool_halo(session, theme, scale)?;
+        let halo = ToolEdge::of(theme, Some(1.0 / scale.max(1.0)));
         let w = (width - 2.0 * NOTE_PAD_X).max(1.0);
         let height = match footer.filter(|f| !f.is_empty()) {
             Some(footer) => {
@@ -5483,8 +6124,9 @@ impl FenceChrome {
                 let top = (height - h - 8.0).max(0.0);
                 let at = Vector2::new(NOTE_PAD_X, top);
                 // The footer's halo, as the lines above have it.
-                if let Some((halo, down)) = &halo {
-                    session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+                if let Some(halo) = halo {
+                    let format = &self.note_footer_format;
+                    self.draw_edge(session, halo, &layout, footer, format, at);
                 }
                 session.draw_text_layout(at, &layout, &secondary);
                 (top - 4.0).max(0.0)
@@ -5493,7 +6135,8 @@ impl FenceChrome {
         };
         let has_footer = footer.is_some_and(|f| !f.is_empty());
         if note_is_empty(lines) {
-            session.draw_text(
+            self.draw_caption(
+                session,
                 hint,
                 &tt.body,
                 &Rect::from_xywh(
@@ -5503,6 +6146,7 @@ impl FenceChrome {
                     (height - NOTE_PAD_TOP).max(0.0),
                 ),
                 &secondary,
+                text_edge(theme, theme.text_secondary, 1.0, false),
             );
             // A note that is being edited shows its hint until the first character, with
             // the caret before it.
@@ -5526,6 +6170,23 @@ impl FenceChrome {
             let moved = drag.and_then(|d| d.offsets.get(i)).copied().unwrap_or(0.0);
             NOTE_PAD_TOP + row.y - scroll + moved
         };
+        if let Some(shadow) = halo.and_then(|h| h.0.shadow)
+            && let Ok(mut masks) = self.text_shadows.try_borrow_mut()
+        {
+            let lines: Vec<(NameText<'_>, Vector2)> = (rows.iter().zip(lines).enumerate())
+                .map(|(i, (row, line))| (row, line, top_of(i, row)))
+                .filter(|(row, _, y)| *y < height && y + row.h > 0.0)
+                .map(|(row, line, y)| {
+                    let caption = NameText {
+                        layout: &row.layout,
+                        text: line.text,
+                        format: &tt.body,
+                    };
+                    (caption, Vector2::new(row.x, y))
+                })
+                .collect();
+            masks.prepare(session, &lines, shadow);
+        }
         // The lifted line of a drag comes last, over the others, on its plate; the others
         // are not drawn where it is.
         let lifted = drag
@@ -5637,8 +6298,9 @@ impl FenceChrome {
             if row.inked.replace(false) {
                 row.layout.clear_range_marks();
             }
-            if let Some((halo, down)) = &halo {
-                session.draw_text_layout(Vector2::new(row.x, y + down), &row.layout, halo);
+            if let Some(halo) = halo {
+                let at = Vector2::new(row.x, y);
+                self.draw_edge(session, halo, &row.layout, line.text, &tt.body, at);
             }
             // After the halo, which stays the fence text's: the links take their ink.
             if edit.is_none() {
@@ -5836,6 +6498,8 @@ impl FenceChrome {
         footer: &str,
         scroll: &ScriptScroll<'_>,
     ) -> Result<ScriptDrawn> {
+        self.edit_placed.replace(None);
+        self.edit_row.set(None);
         let draw = |pinned_rows: usize| {
             self.draw_script_pass(
                 session,
@@ -5851,12 +6515,36 @@ impl FenceChrome {
                 scroll,
             )
         };
-        let drawn = draw(scroll.pinned_rows)?;
-        if scroll.pinned_rows > 0 && drawn.band.top > 0.0 && drawn.band.height < SCRIPT_PIN_MIN_BAND
-        {
-            return draw(0);
+        draw(scroll.pinned_rows).and_then(|drawn| {
+            let short = scroll.pinned_rows > 0
+                && drawn.band.top > 0.0
+                && drawn.band.height < SCRIPT_PIN_MIN_BAND;
+            if short { draw(0) } else { Ok(drawn) }
+        })
+    }
+
+    /// The icon face `dip` DIPs tall, centred in its box, on one line: made once and kept,
+    /// the 8 used last (a button with a glyph of its own size made it at every frame).
+    fn glyph_format(&self, dip: f32) -> Result<TextFormat> {
+        let key = (dip * 64.0).round().max(64.0) as u32;
+        let mut fonts = self.glyph_fonts.borrow_mut();
+        if let Some(i) = fonts.iter().position(|(k, _)| *k == key) {
+            let kept = fonts.remove(i);
+            fonts.insert(0, kept);
+            return Ok(fonts[0].1.clone());
         }
-        Ok(drawn)
+        let format = TextFormat::with_locale(
+            crate::theme::font_icons(),
+            key as f32 / 64.0,
+            FontWeight::NORMAL,
+            text_locale(),
+        )?
+        .with_alignment(TextAlignment::Center)
+        .with_paragraph_alignment(ParagraphAlignment::Center)
+        .with_word_wrapping(WordWrapping::NoWrap);
+        fonts.insert(0, (key, format.clone()));
+        fonts.truncate(8);
+        Ok(format)
     }
 
     /// One drawing of [`Self::draw_script`] with `pinned_rows` rows held in place.
@@ -5882,7 +6570,7 @@ impl FenceChrome {
         let tt = self.tool_text(text_size);
         let primary = session.create_solid_brush(theme.text_primary)?;
         let secondary = session.create_solid_brush(theme.text_secondary)?;
-        let halo = tool_halo(session, theme, scale)?;
+        let halo = ToolEdge::of(theme, Some(1.0 / scale.max(1.0)));
         let w = (width - 2.0 * NOTE_PAD_X).max(1.0);
         let has_footer = !footer.is_empty();
         let height = if has_footer {
@@ -5891,8 +6579,9 @@ impl FenceChrome {
             let top = (height - h - 8.0).max(0.0);
             let at = Vector2::new(NOTE_PAD_X, top);
             // The footer's halo, as the lines above have it.
-            if let Some((halo, down)) = &halo {
-                session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+            if let Some(halo) = halo {
+                let format = &self.note_footer_format;
+                self.draw_edge(session, halo, &layout, footer, format, at);
             }
             session.draw_text_layout(at, &layout, &secondary);
             (top - 4.0).max(0.0)
@@ -5904,7 +6593,8 @@ impl FenceChrome {
             .height;
         let row_step = line_h + 2.0 * SCRIPT_ROW_PAD_Y;
         if script_is_empty(rows) {
-            session.draw_text(
+            self.draw_caption(
+                session,
                 hint,
                 &tt.body,
                 &Rect::from_xywh(
@@ -5914,9 +6604,10 @@ impl FenceChrome {
                     (height - NOTE_PAD_TOP).max(0.0),
                 ),
                 &secondary,
+                text_edge(theme, theme.text_secondary, 1.0, false),
             );
             return Ok(ScriptDrawn {
-                hits: Vec::new(),
+                painted: Records::default(),
                 band: ScriptBand {
                     top: 0.0,
                     height,
@@ -5926,6 +6617,8 @@ impl FenceChrome {
                 row_step,
                 follow: None,
                 tops: Vec::new(),
+                regions: Vec::new(),
+                rows_end: 0.0,
             });
         }
         let px = Px::new(scale);
@@ -5936,14 +6629,34 @@ impl FenceChrome {
         let separator_h = (SCRIPT_SEPARATOR_H * tt.k).round();
         let arrow_w = (SCRIPT_ARROW_W * tt.k).round();
         let glyph_w = (14.0 * tt.k).round();
-        let mut hits = Vec::new();
+        let mut painted = Records::default();
+        let mut regions = Vec::new();
+        let area_clip = |top: f32, bottom: f32, parent: Option<u16>| PaintClip {
+            rect: Rect {
+                left: 0.0,
+                top,
+                right: width,
+                bottom,
+            },
+            radius: 0.0,
+            region: None,
+            parent,
+        };
+        let surface = painted.clip(area_clip(0.0, size.1, None));
         // A `fit` row's text is sized for the room the other rows leave it, as the clock's time
         // is for its fence.
-        let others = rows.iter().filter(|r| !r.hidden && r.fit.is_none()).count();
+        let others = (rows.iter())
+            .filter(|r| !r.hidden && r.fit.is_none() && r.parent.is_none())
+            .count();
         let fit_h =
             (height - NOTE_PAD_TOP - others as f32 * row_step).max(CLOCK_BASE_H * CLOCK_SCALE_MIN);
         // A one-line box's text stands this far in from its frame; a bar under a row's text.
-        let (box_x, box_y) = ((6.0 * tt.k).round(), (4.0 * tt.k).round());
+        let old = scroll.old_sizes;
+        let box_x = match old {
+            true => (controls::OLD_FIELD_PAD_X * tt.k).round(),
+            false => (controls::FIELD_PAD_X * tt.k).round(),
+        };
+        let select_x = (controls::SELECT_PAD_X * tt.k).round();
         let (bar_gap, bar_h) = ((3.0 * tt.k).round(), (3.0 * tt.k).round().max(2.0));
         // The rows before `pinned` stay in place; from there on, the band scrolls: `y` is where
         // the next row goes on the surface (the offset already taken off), `band_top` where the
@@ -5952,7 +6665,12 @@ impl FenceChrome {
         let offset = scroll.offset.max(0.0);
         let mut in_band = pinned == 0;
         let mut band_top = 0.0f32;
-        let mut pinned_hits = 0usize;
+        // The clip of the rows painted now: the surface for the pinned ones, then the band.
+        let mut clip = if in_band {
+            painted.clip(area_clip(0.0, height, Some(surface)))
+        } else {
+            surface
+        };
         // The first row's text stands where a note's first line does: a note and a script
         // fence side by side start their text on one line.
         let mut y = NOTE_PAD_TOP - if in_band { offset } else { 0.0 };
@@ -5973,9 +6691,32 @@ impl FenceChrome {
         // Where the band's first line stands at offset 0, and the offset of each line's top.
         let mut band_y0 = NOTE_PAD_TOP;
         let mut tops = Vec::new();
+        // Whether a row was drawn yet, and whether the last one was a control.
+        let mut before: Option<(bool, bool)> = None;
         for (i, row) in rows.iter().enumerate() {
+            // A row inside a container: its container draws it.
+            if row.parent.is_some() {
+                continue;
+            }
             if let Some(start) = follow_open.take() {
                 follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
+            }
+            if !row.hidden && !row.separator {
+                // A line to tick: a plugin's to-do row, or a row of check boxes alone.
+                let ticks = (row.check && !old)
+                    || (!row.cells.is_empty()
+                        && (row.cells.iter()).all(|c| c.checkbox.is_some() && c.line > 0.0));
+                let control = ticks
+                    || row.line.is_some()
+                    || row.container
+                    || row.cells.iter().any(|c| c.line > 0.0);
+                match before {
+                    _ if old => {}
+                    Some((_, true)) if ticks => y -= 2.0 * SCRIPT_ROW_PAD_Y,
+                    Some((last, _)) if last || control => y += SCRIPT_CONTROL_GAP,
+                    _ => {}
+                }
+                before = Some((control, ticks));
             }
             if !in_band && i == pinned {
                 band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
@@ -5983,7 +6724,7 @@ impl FenceChrome {
                     // Too little room for the rows left: `draw_script` draws again with
                     // everything scrolling, so these are not drawn for nothing.
                     return Ok(ScriptDrawn {
-                        hits: Vec::new(),
+                        painted: Records::default(),
                         band: ScriptBand {
                             top: band_top,
                             height: (height - band_top).max(0.0),
@@ -5993,9 +6734,11 @@ impl FenceChrome {
                         row_step,
                         follow: None,
                         tops: Vec::new(),
+                        regions: Vec::new(),
+                        rows_end: 0.0,
                     });
                 }
-                pinned_hits = hits.len();
+                clip = painted.clip(area_clip(band_top, height, Some(surface)));
                 in_band = true;
                 band_y0 = band_top + SCRIPT_ROW_PAD_Y;
                 y = band_top + SCRIPT_ROW_PAD_Y - offset;
@@ -6021,6 +6764,36 @@ impl FenceChrome {
             if row.hidden {
                 continue;
             }
+            if row.container {
+                // Its box is the content's: from the text's left edge to its right one, as a
+                // text box's frame (its border is in line with the fence's title).
+                let top = y;
+                let from = tops.len();
+                let h = self.draw_container(
+                    session,
+                    theme,
+                    tt,
+                    px,
+                    rows,
+                    i,
+                    (NOTE_PAD_X, top),
+                    (w, line_h),
+                    (if in_band { band_top } else { 0.0 }, height),
+                    (hover, pressed),
+                    (halo, bitmaps),
+                    (&mut painted, clip),
+                    (&mut tops, &mut regions, scroll.thumbs),
+                )?;
+                // The wheel rests on the tops of its rows and text lines: a box's top at the
+                // band's top.
+                if in_band {
+                    flex::stops(&mut tops, from, offset - band_top);
+                } else {
+                    tops.truncate(from);
+                }
+                y = top + h + 2.0 * SCRIPT_ROW_PAD_Y;
+                continue;
+            }
             if let Some(picture) = &row.image {
                 // Centred, as tall as asked but never wider than the fence, in its own ratio.
                 let area_w = (width - 2.0 * NOTE_PAD_X).max(1.0);
@@ -6044,7 +6817,7 @@ impl FenceChrome {
                     session.draw_bitmap(&bitmap, &Rect::from_xywh(x, y, w, h), 1.0);
                 }
                 if row.hover {
-                    hits.push((i, 0, Rect::from_xywh(x, y, w, h)));
+                    painted.push(i, Part::Row, Rect::from_xywh(x, y, w, h), clip, None);
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -6053,7 +6826,7 @@ impl FenceChrome {
             // from its very edges, as `pf.fence.width` says).
             let drawn_h = row
                 .chart
-                .map(|c| c.height.unwrap_or(40.0))
+                .map(Chart::tall)
                 .or(row.canvas.map(|(c, _)| c.height));
             if let Some(h) = drawn_h {
                 if in_band {
@@ -6063,17 +6836,22 @@ impl FenceChrome {
                     Some(_) => Rect::from_xywh(NOTE_PAD_X, y, w, h),
                     None => Rect::from_xywh(0.0, y, width, h),
                 };
+                // The row's record first: a step of its drawing that takes the pointer by
+                // itself is painted over it.
+                let own = row
+                    .hover
+                    .then(|| painted.push(i, Part::Row, area, clip, None));
                 if script_row_in_view(in_band, band_top, height, y, h) {
                     match (row.chart, row.canvas) {
                         (Some(chart), _) => self.draw_chart(session, theme, chart, area)?,
                         (None, Some((canvas, pictures))) => {
-                            self.draw_canvas(session, theme, canvas, pictures, area, bitmaps)?
+                            let records = Some((&mut painted, i, clip, own));
+                            self.draw_canvas(
+                                session, theme, canvas, pictures, area, bitmaps, records,
+                            )?
                         }
                         _ => {}
                     }
-                }
-                if row.hover {
-                    hits.push((i, 0, area));
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -6082,29 +6860,33 @@ impl FenceChrome {
                 if in_band {
                     tops.push(y + offset - band_y0);
                 }
-                let h = self.draw_script_cells(
-                    session,
-                    theme,
-                    tt,
-                    px,
-                    (width, line_h),
-                    (i, y),
-                    row.cells,
-                    (hover, pressed),
-                    (bitmaps, halo.as_ref()),
-                    &mut hits,
-                )?;
+                let room = cells::CellsRoom::of_fence(width);
+                let laid = self.measure_cells(tt, room, line_h, y, row.cells)?;
+                let h = laid.height;
                 // A row with its own menu, tip, click or `hover: "event"`: where its cells take
-                // nothing, the row has the pointer (as cell `cells.len()`, after the cells).
-                if row.hover {
+                // nothing, the row has the pointer (it stands behind its cells).
+                let own = row.hover.then(|| {
                     let area = Rect::from_xywh(
                         NOTE_PAD_X,
                         y - SCRIPT_ROW_PAD_Y,
                         w,
                         h + 2.0 * SCRIPT_ROW_PAD_Y,
                     );
-                    hits.push((i, row.cells.len(), area));
-                }
+                    painted.push(i, Part::Row, area, clip, None)
+                });
+                self.paint_cells(
+                    session,
+                    theme,
+                    tt,
+                    px,
+                    line_h,
+                    i,
+                    row.cells,
+                    &laid,
+                    (hover, pressed),
+                    (bitmaps, halo),
+                    (&mut painted, clip, own),
+                )?;
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
             }
@@ -6125,8 +6907,26 @@ impl FenceChrome {
             });
             let arrow = if row.opens { arrow_w } else { 0.0 };
             // A one-line box: the text inside its frame.
-            let inset = if row.line.is_some() { box_x } else { 0.0 };
-            let text_w = (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset).max(1.0);
+            let inset = match row.line {
+                _ if row.dropdown => select_x,
+                Some(_) => box_x,
+                None => 0.0,
+            };
+            // A drop-down's text ends before the column of its glyph, a date's too.
+            let chevron = match row.glyph_column() {
+                Some(column) => ((column * tt.k).round() - inset).max(0.0),
+                None => 0.0,
+            };
+            // A box's `paddingRight` keeps its text that far from its frame's right edge (a
+            // button stands in its corner).
+            let more_right = match row.style.map(|s| s.padding[1]) {
+                Some(pecofence_plugin_host::view::Len::Px(v)) if row.line.is_some() => {
+                    (v - inset).max(0.0)
+                }
+                _ => 0.0,
+            };
+            let text_w =
+                (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset - chevron - more_right).max(1.0);
             // A `fit` row: its text or its short form, at the size the fence gives it.
             let (text, fit_dip) = match row.fit {
                 Some(short) => {
@@ -6154,21 +6954,45 @@ impl FenceChrome {
             };
             let one_line;
             let lines = row.line.map_or(1, |l| l.2);
-            let text = if row.line.is_some() && lines == 1 {
-                one_line = self.fit_width(text, &format, text_w);
+            // A box that is typed in shows its whole line, moved under the caret, not cut.
+            let typed = row.edit.as_ref().filter(|_| row.line.is_some());
+            // The text of a box that can be typed in is laid out with GDI's advances (it does
+            // not move when today's editor opens over it); the fence's own editor keeps them.
+            let gdi = row.line.is_some() && !row.dropdown && !row.read_only;
+            let text = if row.line.is_some() && lines == 1 && typed.is_none() {
+                one_line = match gdi {
+                    true => self.fit_box_line(text, &format, text_w, scale)?,
+                    false => self.fit_width(text, &format, text_w),
+                };
                 one_line.as_str()
             } else {
                 text
             };
             let text = if text.is_empty() { " " } else { text };
-            let layout = self.layout_in(text, &format, text_w, f32::MAX)?;
+            let layout = match (typed, gdi) {
+                // (One line never goes on under itself.)
+                (Some(_), _) | (_, true) if lines == 1 => {
+                    self.layout_typed(text, &format, box_edit::ONE_LINE, scale)?
+                }
+                (_, true) => self.layout_typed(text, &format, text_w, scale)?,
+                (_, false) => self.layout_in(text, &format, text_w, f32::MAX)?,
+            };
             // A box of several lines is as tall as they are; more text is cut off at its bottom.
+            // (A line with GDI's advances is a part of a pixel taller than the line 0.5.6
+            // laid out: with its sizes, its line.)
             let text_h = match lines {
+                1 if old && row.line.is_some() => line_h,
                 1 => layout.metrics().height.max(line_h),
                 n => line_h * n as f32,
             };
-            let text_y = y + if row.line.is_some() { box_y } else { 0.0 };
-            let mut h = text_h + if row.line.is_some() { 2.0 * box_y } else { 0.0 };
+            // A box is as tall as a WinUI control, its text in the middle of it.
+            let (field_h, box_y) = controls::field_size(tt.k, text_h, lines, old);
+            // (With 0.5.6's sizes a to-do row is a line of text.)
+            let tall_check = row.check && !old;
+            let boxed = row.line.is_some() || tall_check;
+            // A box's text stands in its plate, which covers whole pixels.
+            let text_y = if boxed { px.snap(y) + box_y } else { y };
+            let mut h = if boxed { field_h } else { text_h };
             if row.progress.is_some() {
                 h += bar_gap + bar_h;
             }
@@ -6178,6 +7002,10 @@ impl FenceChrome {
                         .into_iter()
                         .map(|t| text_y + offset - band_y0 + t),
                 );
+            }
+            if row.edit.is_some() && row.line.is_some() && !row.dropdown {
+                self.edit_row
+                    .set(Some((i, Rect::from_xywh(NOTE_PAD_X, y, w, h))));
             }
             if !script_row_in_view(in_band, band_top, height, y, h) {
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
@@ -6209,13 +7037,17 @@ impl FenceChrome {
             };
             // The first row's plate starts at the content's top edge, a DIP under where the
             // others' would: its round corners stay whole.
-            let plate_top =
-                (y - SCRIPT_ROW_PAD_Y).max(if in_band { band_top - offset } else { 0.0 });
+            // (A to-do row of a plugin: its plate is the row, which the next such row touches.)
+            let plate_pad = match tall_check {
+                true => 0.0,
+                false => SCRIPT_ROW_PAD_Y,
+            };
+            let plate_top = (y - plate_pad).max(if in_band { band_top - offset } else { 0.0 });
             let plate_rect = Rect::from_xywh(
                 NOTE_PAD_X - SCRIPT_ROW_PAD_X,
                 plate_top,
                 w + 2.0 * SCRIPT_ROW_PAD_X,
-                y + h + SCRIPT_ROW_PAD_Y - plate_top,
+                y + h + plate_pad - plate_top,
             );
             // How far this row's plate has faded in, and how far the pointer has taken a blur
             // off.
@@ -6225,30 +7057,32 @@ impl FenceChrome {
                 0.0
             };
             let reveal = fade_of(hover, (i, 0));
-            let field = Rect::from_xywh(NOTE_PAD_X, y, w, text_h + 2.0 * box_y);
+            let field = Rect::from_xywh(NOTE_PAD_X, y, w, field_h);
             if row.line.is_some() {
-                // A text box as WinUI draws one: a faint field in a hairline frame.
-                plate.set_color(with_alpha(theme.text_primary, 0.05 + 0.04 * hot));
-                session.fill_rounded_rect(&RoundedRect::uniform(field, 4.0), &plate);
-                rule.set_color(with_alpha(theme.text_primary, 0.32));
-                session.draw_rounded_rect(&px.ring(field, 4.0), &rule, px.hair());
-                rule.set_color(with_alpha(theme.text_primary, 0.14));
-            } else if hot > 0.0 {
+                // Only a drop-down has a held look (a box that is typed in keeps its look
+                // until its editor opens over it).
+                let state = (hot, row.dropdown && pressed == Some((i, 0)));
+                let kind = controls::field_plate(row);
+                controls::draw_plate(session, theme, px, &plate, field, kind, state)?;
+                if row.edit.is_some() && !row.dropdown {
+                    controls::draw_focus_line(session, theme, px, &plate, field)?;
+                }
+                if row.read_only {
+                } else if row.dropdown {
+                    self.draw_dropdown_chevron(session, tt, field, &secondary)?;
+                } else if row.calendar || row.clock {
+                    self.draw_field_glyph(session, tt, field, &secondary, row.clock)?;
+                }
+            } else if hot > 0.0 && row.todo.is_none() {
+                // (A to-do row answers the pointer with its box, as a check box.)
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 plate.set_color(with_alpha(theme.text_primary, strength * hot));
                 session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
             }
             if let Some(done) = row.todo {
-                todo.draw(
-                    tt,
-                    session,
-                    px,
-                    (NOTE_PAD_X, y),
-                    line_h,
-                    done,
-                    TodoBoxState::Rest,
-                );
+                let state = TodoBoxState::of(hot, pressed == Some((i, 0)));
+                todo.draw(tt, session, px, (NOTE_PAD_X, text_y), line_h, done, state);
             }
             if let Some(icon) = &icon {
                 session.draw_text_layout_color(Vector2::new(x, text_y), icon, &primary);
@@ -6263,7 +7097,12 @@ impl FenceChrome {
                 (None, _) if placeholder => (&secondary, theme.text_secondary),
                 (None, _) => (&primary, theme.text_primary),
             };
-            let at = Vector2::new(text_x + inset, text_y);
+            // A text with GDI's advances starts on a whole pixel, as each of its glyphs
+            // stands on one (`typed_origin`).
+            let at = match gdi {
+                true => typed_origin(px, text_x + inset, text_y),
+                false => Vector2::new(text_x + inset, text_y),
+            };
             let _box_clip = if lines > 1 {
                 Some(pecofence_platform::d2d::push_axis_aligned_clip(
                     session.raw(),
@@ -6293,8 +7132,8 @@ impl FenceChrome {
                     if row.blur {
                         self.draw_text_blurred(session, &l, &shown, f, spot, c, reveal)?;
                     } else {
-                        if let (Some((halo, down)), None, None) = (&halo, &own, row.color) {
-                            session.draw_text_layout(Vector2::new(sx, at.y + down), &l, halo);
+                        if let (Some(halo), None, None) = (halo, &own, row.color) {
+                            self.draw_edge(session, halo, &l, &shown, f, spot);
                         }
                         let b = session.create_solid_brush(c)?;
                         session.draw_text_layout_color(spot, &l, &b);
@@ -6303,10 +7142,18 @@ impl FenceChrome {
                 }
             } else if row.blur {
                 self.draw_text_blurred(session, &layout, text, &format, at, color, reveal)?;
+            } else if let Some(edit) = typed {
+                // One line shows in the box's whole height, several lines in theirs.
+                let room = match lines {
+                    1 => Rect::from_xywh(at.x, field.top, text_w, field.height()),
+                    _ => Rect::from_xywh(at.x, at.y, text_w, text_h),
+                };
+                let looks = (theme, px);
+                self.paint_edit(session, looks, (i, edit), &layout, at, (room, field), color)?;
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
-                if let (Some((halo, down)), None) = (&halo, &own) {
-                    session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+                if let (Some(halo), None) = (halo, &own) {
+                    self.draw_edge(session, halo, &layout, text, &format, at);
                 }
                 session.draw_text_layout_color(at, &layout, brush);
             }
@@ -6317,7 +7164,7 @@ impl FenceChrome {
                 let bar = |w: f32| {
                     RoundedRect::uniform(Rect::from_xywh(text_x, top, w, bar_h), bar_h / 2.0)
                 };
-                rule.set_color(with_alpha(theme.text_primary, 0.16));
+                rule.set_color(look::BAR_GROUND.of(theme.text_primary.r > 0.5));
                 session.fill_rounded_rect(&bar(bar_w), &rule);
                 rule.set_color(with_alpha(theme.text_primary, 0.14));
                 if done > 0.0 {
@@ -6341,30 +7188,22 @@ impl FenceChrome {
                 } else {
                     plate_rect
                 };
-                hits.push((i, 0, area));
+                painted.push(i, Part::Row, area, clip, None);
             }
             y += h + 2.0 * SCRIPT_ROW_PAD_Y;
         }
         if let Some(start) = follow_open.take() {
             follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
         }
+        // The lowest edge of the last row, were nothing scrolled.
+        let rows_end = (y + offset - 2.0 * SCRIPT_ROW_PAD_Y).max(0.0);
         // Nothing after the pinned rows: an empty band under them.
         let content = if in_band {
             (y + offset - band_top).max(0.0)
         } else {
             band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
-            pinned_hits = hits.len();
             0.0
         };
-        // What the band shows may be clicked: the part of a plate under the pinned rows or the
-        // footer may not.
-        let mut clickable: Vec<ScriptHit> = hits.drain(..pinned_hits).collect();
-        for (row, cell, r) in hits {
-            let (top, bottom) = (r.top.max(band_top), r.bottom.min(height));
-            if bottom > top {
-                clickable.push((row, cell, Rect { top, bottom, ..r }));
-            }
-        }
         // Rows taller than the band end on a line's top, as a note does: the first line top from
         // which the last row shows.
         let band_h = (height - band_top).max(0.0);
@@ -6385,387 +7224,68 @@ impl FenceChrome {
             offset,
         };
         // The bar is drawn over the rows, outside their clip.
+        // Where a row that is dragged would go: a line along the top or the bottom of the row
+        // that marks the gap, inside the band.
+        for (i, p) in painted.items.iter().enumerate() {
+            let below = rows.get(p.row).and_then(|r| r.insert);
+            if let (Some(below), Part::Row, Some(shown)) = (below, p.part, painted.shown(i)) {
+                let y = if below { p.rect.bottom } else { p.rect.top };
+                if y >= shown.top - 1.0 && y <= shown.bottom + 1.0 {
+                    let accent = session.create_solid_brush(theme.accent)?;
+                    let line = Rect::from_xywh(p.rect.left, y - 1.0, p.rect.width(), 2.0);
+                    session.fill_rounded_rect(&RoundedRect::uniform(line, 1.0), &accent);
+                }
+            }
+        }
         drop(band_clip);
         if let Some(bar) = (scroll.bar)(band) {
             draw_scrollbar(session, theme, &self.sort_glyph_format, width, bar)?;
         }
         Ok(ScriptDrawn {
-            hits: clickable,
+            painted,
             band,
             row_step,
             follow,
             tops,
+            regions,
+            rows_end,
         })
     }
 
-    /// A row of cells side by side from the left: buttons and text take their own width, the
-    /// sliders share what is left (at least [`SCRIPT_SLIDER_MIN_W`]). A row without sliders
-    /// goes on to a new line when the next cell does not fit the width; with sliders the cells
-    /// past the right edge are not drawn. `size` is the fence width and the line height, `at`
-    /// the row's index and top. Adds each clickable cell's area to `hits`; returns the row's
-    /// height.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_script_cells(
+    /// The chevron of a drop-down at the right end of its `field`: the combo box's glyph in
+    /// its size, its margin in from the right.
+    fn draw_dropdown_chevron(
         &self,
         session: &DrawingSession<'_>,
-        theme: &Theme,
         tt: &ToolText,
-        px: Px,
-        size: (f32, f32),
-        at: (usize, f32),
-        cells: &[ScriptCellDraw<'_>],
-        pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
-        (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<&(Brush, f32)>),
-        hits: &mut Vec<ScriptHit>,
-    ) -> Result<f32> {
-        let (width, line_h) = size;
-        let (row, top) = at;
-        let mut y = top;
-        let mut lines = 1usize;
-        let primary = session.create_solid_brush(theme.text_primary)?;
-        let (hover, pressed) = pointer;
-        let plate = session.create_solid_brush(with_alpha(theme.text_primary, 0.07))?;
-        // A button's plate as a WinUI subtle button has it: faded in under the pointer, lighter
-        // while held; one that is on stays in the accent and brightens under the pointer.
-        let fill = |at: (usize, usize), checked: bool| -> Option<ColorF> {
-            let down = pressed == Some(at);
-            let hot = if down { 1.0 } else { fade_of(hover, at) };
-            if checked {
-                Some(with_alpha(theme.accent, 0.30 + 0.12 * hot))
-            } else if hot > 0.0 {
-                let strength = if down { 0.04 } else { 0.07 };
-                Some(with_alpha(theme.text_primary, strength * hot))
-            } else {
-                None
-            }
-        };
-        let track = session.create_solid_brush(with_alpha(theme.text_primary, 0.22))?;
-        let accent = session.create_solid_brush(theme.accent)?;
-        let todo = TodoBrushes::new(session, theme)?;
-        let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
-        let step = 2.0 * pad + SCRIPT_CELL_GAP;
-        // Natural width of every cell (a slider has none: it takes what is left).
-        let mut layouts = Vec::with_capacity(cells.len());
-        let mut natural = Vec::with_capacity(cells.len());
-        // The cells with a picture or a stack make the line taller; the others sit in the middle.
-        let mut cell_h = line_h;
-        for cell in cells {
-            if cell.slider.is_some() {
-                layouts.push(None);
-                natural.push(0.0);
-                continue;
-            }
-            if let Some(picture) = &cell.image {
-                let (w, h) = Self::cell_picture_size(picture, cell.width, tt.k);
-                cell_h = cell_h.max(h);
-                layouts.push(None);
-                natural.push(w);
-                continue;
-            }
-            let text = if cell.text.is_empty() { " " } else { cell.text };
-            let format = if cell.bold {
-                &tt.bold
-            } else if is_icon_text(text) {
-                &tt.icon
-            } else {
-                &tt.body
-            };
-            let layout = self.layout_in(text, format, f32::MAX, f32::MAX)?;
-            let room = if cell.checkbox.is_some() {
-                tt.todo_room()
-            } else {
-                0.0
-            };
-            let mut text_w = layout.metrics().width_including_trailing_whitespace;
-            // A text box is its frame: the text stands inside it.
-            if cell.field.is_some() {
-                text_w = (text_w + 2.0 * pad).max(SCRIPT_FIELD_MIN_W * tt.k);
-                cell_h = cell_h.max(line_h + 2.0 * SCRIPT_ROW_PAD_Y);
-            }
-            natural.push(room + cell.width.map_or(text_w, |w| (w * tt.k).round()));
-            layouts.push(Some(layout));
-        }
-        // A cell with `under=true` goes under the text cell before it, in the same column: the
-        // first cell of a column leads it, and the column is as wide as its widest cell.
-        let plain = |i: usize| cells[i].slider.is_none() && cells[i].image.is_none();
-        let mut leader: Vec<usize> = Vec::with_capacity(cells.len());
-        for (c, cell) in cells.iter().enumerate() {
-            let lead = if cell.under && c > 0 && plain(c) && plain(leader[c - 1]) {
-                leader[c - 1]
-            } else {
-                c
-            };
-            leader.push(lead);
-        }
-        let mut members = vec![0usize; cells.len()];
-        let mut group_w = vec![0.0f32; cells.len()];
-        for (c, &lead) in leader.iter().enumerate() {
-            members[lead] += 1;
-            group_w[lead] = group_w[lead].max(natural[c]);
-        }
-        let stack_h = |lead: usize| {
-            members[lead] as f32 * line_h + (members[lead] - 1) as f32 * 2.0 * SCRIPT_ROW_PAD_Y
-        };
-        for (lead, &count) in members.iter().enumerate() {
-            if count > 0 {
-                cell_h = cell_h.max(stack_h(lead));
-            }
-        }
-        let area = width - 2.0 * NOTE_PAD_X;
-        // The space after a cell: the usual one, or the cell's own (`gap=`).
-        let gap_after = |cell: &ScriptCellDraw<'_>| cell.gap.map_or(step, |g| (g * tt.k).round());
-        // Sliders and `fill=true` cells share what the others leave, so what follows them is
-        // against the right edge.
-        let stretches = |c: usize| cells[c].slider.is_some() || cells[c].fill;
-        let columns: Vec<usize> = (0..cells.len()).filter(|&c| leader[c] == c).collect();
-        let stretchers = columns.iter().filter(|&&c| stretches(c)).count();
-        let fixed: f32 = columns
-            .iter()
-            .filter(|&&c| !stretches(c))
-            .map(|&c| group_w[c])
-            .sum();
-        let gaps: f32 = columns
-            .iter()
-            .take(columns.len().saturating_sub(1))
-            .map(|&c| gap_after(&cells[c]))
-            .sum();
-        let slider_w = if stretchers == 0 {
-            0.0
-        } else {
-            ((area - fixed - gaps) / stretchers as f32)
-                .max(SCRIPT_SLIDER_MIN_W)
-                .floor()
-        };
-        let wrap = stretchers == 0;
-        let mut x = NOTE_PAD_X;
-        // Where the column being drawn starts.
-        let mut column_x = x;
-        for (c, cell) in cells.iter().enumerate() {
-            let under = leader[c] != c;
-            if !wrap && !under && x >= width - NOTE_PAD_X {
-                break;
-            }
-            let hot = if cell.clickable {
-                fade_of(hover, (row, c))
-            } else {
-                0.0
-            };
-            let own = match cell.color {
-                // (The hint of an empty text box.)
-                None if cell.field == Some(true) => {
-                    Some(session.create_solid_brush(theme.text_secondary)?)
-                }
-                Some(color) => Some(session.create_solid_brush(color)?),
-                None => None,
-            };
-            if let Some(value) = cell.slider {
-                let hit = Rect::from_xywh(
-                    x,
-                    y - SCRIPT_ROW_PAD_Y,
-                    slider_w,
-                    cell_h + 2.0 * SCRIPT_ROW_PAD_Y,
-                );
-                let span = (slider_w - 2.0 * SCRIPT_SLIDER_INSET).max(1.0);
-                let mid = y + cell_h / 2.0;
-                let left = x + SCRIPT_SLIDER_INSET;
-                let thumb_x = left + span * value;
-                let half = SCRIPT_SLIDER_TRACK_H / 2.0;
-                let bar = |w: f32| {
-                    RoundedRect::uniform(
-                        Rect::from_xywh(left, mid - half, w, SCRIPT_SLIDER_TRACK_H),
-                        half,
-                    )
-                };
-                session.fill_rounded_rect(&bar(span), &track);
-                if thumb_x > left {
-                    session
-                        .fill_rounded_rect(&bar(thumb_x - left), own.as_ref().unwrap_or(&accent));
-                }
-                // The thumb grows a little under the pointer.
-                let r = SCRIPT_SLIDER_INSET - 1.5 * (1.0 - hot);
-                session.fill_rounded_rect(
-                    &RoundedRect::uniform(
-                        Rect::from_xywh(thumb_x - r, mid - r, 2.0 * r, 2.0 * r),
-                        r,
-                    ),
-                    &primary,
-                );
-                if cell.clickable {
-                    hits.push((row, c, hit));
-                }
-                x += slider_w + gap_after(cell);
-                continue;
-            }
-            if let Some(picture) = &cell.image {
-                let (mut w, h) = Self::cell_picture_size(picture, cell.width, tt.k);
-                if cell.fill {
-                    w = slider_w;
-                }
-                if wrap && x > NOTE_PAD_X && x + w > width - NOTE_PAD_X {
-                    x = NOTE_PAD_X;
-                    y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
-                    lines += 1;
-                }
-                let top = y + (cell_h - h) / 2.0;
-                if cell.clickable {
-                    let plate_rect = Rect::from_xywh(
-                        x - pad,
-                        top - SCRIPT_ROW_PAD_Y,
-                        w + 2.0 * pad,
-                        h + 2.0 * SCRIPT_ROW_PAD_Y,
-                    );
-                    if let Some(color) = fill((row, c), false) {
-                        plate.set_color(color);
-                        session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
-                    }
-                    hits.push((row, c, plate_rect));
-                }
-                // In its own ratio, inside the cell, at the side `align` says.
-                let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
-                let (mut dw, mut dh) = (h * ratio, h);
-                if dw > w {
-                    dw = w;
-                    dh = w / ratio;
-                }
-                if let Ok(bitmap) =
-                    bitmaps
-                        .borrow_mut()
-                        .get_or_upload(session, picture.key, picture.image)
-                {
-                    let dx = x + (w - dw) * cell.align;
-                    session.draw_bitmap(
-                        &bitmap,
-                        &Rect::from_xywh(dx, top + (h - dh) / 2.0, dw, dh),
-                        1.0,
-                    );
-                }
-                x += w + gap_after(cell);
-                continue;
-            }
-            let Some(layout) = &layouts[c] else {
-                continue;
-            };
-            // A check box takes room before the text.
-            let room = if cell.checkbox.is_some() {
-                tt.todo_room()
-            } else {
-                0.0
-            };
-            // A column is as wide as its widest cell; a `fill=true` cell takes what is left and
-            // ends its text with an ellipsis where it does not fit, as does a column wider than
-            // the whole line (a check box's label in a narrow fence).
-            let squeeze = !cell.fill && wrap && group_w[leader[c]] > area;
-            let w = if cell.fill {
-                slider_w
-            } else if squeeze {
-                area
-            } else {
-                group_w[leader[c]]
-            };
-            let fitted;
-            let mut shown = String::new();
-            // Where a text box's text starts and ends inside its frame.
-            let inset = if cell.field.is_some() { pad } else { 0.0 };
-            let over = cell.field.is_some() && layout.metrics().width > w - 2.0 * inset;
-            let layout = if cell.fill || squeeze || over {
-                let format = if cell.bold { &tt.bold } else { &tt.body };
-                shown = self.fit_width(cell.text, format, (w - room - 2.0 * inset).max(1.0));
-                fitted = self.layout_in(
-                    if shown.is_empty() { " " } else { &shown },
-                    format,
-                    f32::MAX,
-                    f32::MAX,
-                )?;
-                &fitted
-            } else {
-                layout
-            };
-            let text_w = layout.metrics().width_including_trailing_whitespace;
-            if !under {
-                if wrap && x > NOTE_PAD_X && x + w > width - NOTE_PAD_X {
-                    x = NOTE_PAD_X;
-                    y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
-                    lines += 1;
-                }
-                column_x = x;
-            }
-            let cx = column_x;
-            // In the middle of a line that a picture or a stack made taller; a cell under
-            // another is one line further down.
-            let stack = stack_h(leader[c]);
-            let ty = y
-                + (cell_h - stack) / 2.0
-                + (c - leader[c]) as f32 * (line_h + 2.0 * SCRIPT_ROW_PAD_Y);
-            let free = (w - room - 2.0 * inset - text_w).max(0.0);
-            let text_x = cx + room + inset + free * cell.align;
-            if cell.clickable {
-                // A button's plate reaches past its text, a text box ends where its cell ends.
-                let out = pad - inset;
-                let plate_rect = Rect::from_xywh(
-                    cx - out,
-                    ty - SCRIPT_ROW_PAD_Y,
-                    w + 2.0 * out,
-                    line_h + 2.0 * SCRIPT_ROW_PAD_Y,
-                );
-                if cell.field.is_some() {
-                    // A text box, drawn as a row's.
-                    plate.set_color(with_alpha(theme.text_primary, 0.05 + 0.04 * hot));
-                    session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
-                    plate.set_color(with_alpha(theme.text_primary, 0.32));
-                    session.draw_rounded_rect(&px.ring(plate_rect, 4.0), &plate, px.hair());
-                } else if let Some(color) = fill((row, c), cell.checked) {
-                    plate.set_color(color);
-                    session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
-                }
-                hits.push((row, c, plate_rect));
-            } else if cell.blur || cell.hover {
-                let area = Rect::from_xywh(
-                    cx,
-                    ty - SCRIPT_ROW_PAD_Y,
-                    w,
-                    line_h + 2.0 * SCRIPT_ROW_PAD_Y,
-                );
-                hits.push((row, c, area));
-            }
-            if let Some(done) = cell.checkbox {
-                todo.draw(tt, session, px, (cx, ty), line_h, done, TodoBoxState::Rest);
-            }
-            // An icon is centred on the line (it is taller than the text).
-            let icon = is_icon_text(cell.text);
-            let top = ty + (line_h - layout.metrics().height) / 2.0;
-            let at = Vector2::new(text_x, if icon { top } else { ty });
-            if cell.blur {
-                // Blurred until the pointer is on it (a password in a clipboard history).
-                let format = if cell.bold {
-                    &tt.bold
-                } else if icon {
-                    &tt.icon
-                } else {
-                    &tt.body
-                };
-                let text = if cell.fill || squeeze {
-                    shown.as_str()
-                } else {
-                    cell.text
-                };
-                let color = cell.color.unwrap_or(theme.text_primary);
-                let reveal = fade_of(hover, (row, c));
-                self.draw_text_blurred(session, layout, text, format, at, color, reveal)?;
-                if !under {
-                    x += w + gap_after(cell);
-                }
-                continue;
-            }
-            // Text in the fence's own colour gets its halo, as a plain row's does.
-            if let (Some((halo, down)), None, false) = (halo, &own, icon) {
-                session.draw_text_layout(Vector2::new(at.x, at.y + down), layout, halo);
-            }
-            session.draw_text_layout_color(at, layout, own.as_ref().unwrap_or(&primary));
-            if !under {
-                x += w + gap_after(cell);
-            }
-        }
-        Ok(lines as f32 * cell_h + (lines - 1) as f32 * 2.0 * SCRIPT_ROW_PAD_Y)
+        field: Rect,
+        brush: &Brush,
+    ) -> Result<()> {
+        let size = look::COMBO_BOX_DROP_DOWN_GLYPH_FONT_SIZE * tt.k;
+        let format = self.glyph_format(size)?;
+        let right = field.right - (look::COMBO_BOX_DROP_DOWN_GLYPH_MARGIN_RIGHT * tt.k).round();
+        let on = Rect::from_xywh(right - size, field.top, size, field.height());
+        session.draw_text("\u{E70D}", &format, &on, brush);
+        Ok(())
+    }
+
+    /// The glyph of a date (a calendar, as on WinUI's CalendarDatePicker) or of a time of day
+    /// (`clock`) at the right end of its `field`, in the middle of its column.
+    fn draw_field_glyph(
+        &self,
+        session: &DrawingSession<'_>,
+        tt: &ToolText,
+        field: Rect,
+        brush: &Brush,
+        clock: bool,
+    ) -> Result<()> {
+        let format = self.glyph_format(look::FIELD_GLYPH_FONT_SIZE * tt.k)?;
+        let column = (look::CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH * tt.k).round();
+        let on = Rect::from_xywh(field.right - column, field.top, column, field.height());
+        // Segoe Fluent Icons: Calendar (E787), Clock (E917).
+        let glyph = if clock { "\u{E917}" } else { "\u{E787}" };
+        session.draw_text(glyph, &format, &on, brush);
+        Ok(())
     }
 
     /// `layout` (of `text` in `format`) at `at` in `color`, blurred: its blurred shape (a mask
@@ -6785,16 +7305,18 @@ impl FenceChrome {
         if reveal < 1.0 {
             let blurred = with_alpha(color, color.a * (1.0 - reveal));
             if let Ok(mut masks) = self.text_shadows.try_borrow_mut() {
-                masks.draw(
-                    session,
+                let caption = NameText {
                     layout,
                     text,
                     format,
-                    at,
-                    PLUGIN_BLUR_DIP,
-                    0.0,
-                    blurred,
-                );
+                };
+                let shape = TextShadow {
+                    color: blurred,
+                    soft: Some((PLUGIN_BLUR_DIP, 0.0)),
+                    passing: true,
+                    moving: false,
+                };
+                masks.draw(session, caption, at, shape);
             }
         }
         if reveal > 0.0 {
@@ -6803,151 +7325,14 @@ impl FenceChrome {
         }
         Ok(())
     }
-
-    /// A plugin's chart: its values as a line through `area`, the lowest at the bottom and the
-    /// highest at the top, in its colour or the accent.
-    fn draw_chart(
-        &self,
-        session: &DrawingSession<'_>,
-        theme: &Theme,
-        chart: &Chart,
-        area: Rect,
-    ) -> Result<()> {
-        let values = &chart.values;
-        let (lo, hi) = values
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-        let color = plugin_color(theme, chart.color.as_deref()).unwrap_or(theme.accent);
-        let brush = session.create_solid_brush(color)?;
-        let n = values.len();
-        let point = |i: usize| {
-            let x = if n > 1 {
-                i as f32 / (n - 1) as f32
-            } else {
-                0.5
-            };
-            let y = if hi > lo {
-                (values[i] - lo) / (hi - lo)
-            } else {
-                0.5
-            };
-            Vector2::new(
-                area.left + x * area.width(),
-                area.bottom - 1.0 - y * (area.height() - 2.0),
-            )
-        };
-        for i in 1..n {
-            session.draw_line(point(i - 1), point(i), &brush, 1.5);
-        }
-        if n == 1 {
-            session.fill_ellipse(&Ellipse::circle(point(0), 2.0), &brush);
-        }
-        Ok(())
-    }
-
-    /// A plugin's drawing in `area` (the fence's width, the canvas' height): its steps in
-    /// order, in DIPs from the area's top left, clipped to it. `pictures` holds each image
-    /// step's picture.
-    fn draw_canvas(
-        &self,
-        session: &DrawingSession<'_>,
-        theme: &Theme,
-        canvas: &Canvas,
-        pictures: &[Option<ScriptImageDraw<'_>>],
-        area: Rect,
-        bitmaps: &RefCell<crate::bitmaps::BitmapCache>,
-    ) -> Result<()> {
-        let _clip = pecofence_platform::d2d::push_axis_aligned_clip(
-            session.raw(),
-            area.left,
-            area.top,
-            area.right,
-            area.bottom,
-        )?;
-        let ink = session.create_solid_brush(theme.text_primary)?;
-        let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
-        let p = |v: &[f32], i: usize| Vector2::new(area.left + at(v, i), area.top + at(v, i + 1));
-        for (k, step) in canvas.draw.iter().enumerate() {
-            let stroke = plugin_color(theme, step.color.as_deref()).unwrap_or(theme.text_primary);
-            let fill = plugin_color(theme, step.fill.as_deref());
-            let outline = step.color.is_some() || fill.is_none();
-            let width = step.width.unwrap_or(1.0).clamp(0.0, 64.0);
-            if let Some(v) = &step.line {
-                ink.set_color(stroke);
-                session.draw_line(p(v, 0), p(v, 2), &ink, width);
-            } else if let Some(v) = &step.rect {
-                let r = Rect::from_xywh(
-                    area.left + at(v, 0),
-                    area.top + at(v, 1),
-                    at(v, 2),
-                    at(v, 3),
-                );
-                let r = RoundedRect::uniform(r, step.radius.unwrap_or(0.0).max(0.0));
-                if let Some(f) = fill {
-                    ink.set_color(f);
-                    session.fill_rounded_rect(&r, &ink);
-                }
-                if outline {
-                    ink.set_color(stroke);
-                    session.draw_rounded_rect(&r, &ink, width);
-                }
-            } else if let Some(v) = &step.circle {
-                let e = Ellipse::circle(p(v, 0), at(v, 2).max(0.0));
-                if let Some(f) = fill {
-                    ink.set_color(f);
-                    session.fill_ellipse(&e, &ink);
-                }
-                if outline {
-                    ink.set_color(stroke);
-                    session.draw_ellipse(&e, &ink, width);
-                }
-            } else if let Some(text) = &step.text {
-                let format = self.plugin_format(
-                    step.size.unwrap_or(14.0).clamp(4.0, 400.0),
-                    step.bold,
-                    false,
-                )?;
-                let room = (area.width() - at(&step.at, 0)).max(1.0);
-                let layout = self.layout_in(text, &format, room, f32::MAX)?;
-                ink.set_color(stroke);
-                session.draw_text_layout_color(p(&step.at, 0), &layout, &ink);
-            } else if let Some(Some(picture)) = pictures.get(k)
-                && let Ok(bitmap) =
-                    bitmaps
-                        .borrow_mut()
-                        .get_or_upload(session, picture.key, picture.image)
-            {
-                let (w, h) = (picture.image.width as f32, picture.image.height as f32);
-                let (dw, dh) = match step.at.len() {
-                    4.. => (at(&step.at, 2), at(&step.at, 3)),
-                    _ => (w, h),
-                };
-                let to = Rect::from_xywh(
-                    area.left + at(&step.at, 0),
-                    area.top + at(&step.at, 1),
-                    dw,
-                    dh,
-                );
-                session.draw_bitmap(&bitmap, &to, 1.0);
-            }
-        }
-        Ok(())
-    }
-
-    /// The width and height (DIPs) of a cell that holds a picture: as tall as asked (never under
-    /// 8), as wide as the cell's `width` or, without one, as its own ratio makes it.
-    fn cell_picture_size(picture: &ScriptImageDraw<'_>, width: Option<f32>, k: f32) -> (f32, f32) {
-        let h = picture.height.max(8.0);
-        let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
-        (width.map_or(h * ratio, |w| (w * k).round()), h)
-    }
 }
 
 /// A script fence without rows: it shows its hint.
 fn script_is_empty(rows: &[ScriptRowDraw<'_>]) -> bool {
     rows.iter().all(|r| {
         r.hidden
-            || !r.separator
+            || !r.container
+                && !r.separator
                 && r.image.is_none()
                 && r.cells.is_empty()
                 && r.text.trim().is_empty()
@@ -6976,6 +7361,26 @@ pub enum TodoBoxState {
     Pressed,
 }
 
+impl TodoBoxState {
+    /// The state of a box whose row or cell has faded in by `hot` (0 to 1) and is held or not.
+    fn of(hot: f32, held: bool) -> Self {
+        match (held, hot >= 0.5) {
+            (true, _) => Self::Pressed,
+            (false, true) => Self::Hover,
+            _ => Self::Rest,
+        }
+    }
+
+    /// How strong the ring of an open box, its fill and the accent of a ticked one are.
+    fn strengths(self) -> (f32, f32, f32) {
+        match self {
+            Self::Rest => (0.7, 0.0, 1.0),
+            Self::Hover => (0.95, 0.08, 0.85),
+            Self::Pressed => (0.45, 0.14, 0.7),
+        }
+    }
+}
+
 /// The brushes of a to-do's check box: its ring, the fill under the pointer, the accent fill
 /// and the check mark.
 struct TodoBrushes {
@@ -6985,6 +7390,7 @@ struct TodoBrushes {
     check: Brush,
     ink: ColorF,
     accent_color: ColorF,
+    theme: Theme,
 }
 
 impl TodoBrushes {
@@ -7004,6 +7410,7 @@ impl TodoBrushes {
             })?,
             ink: theme.text_primary,
             accent_color: accent,
+            theme: *theme,
         })
     }
 
@@ -7025,11 +7432,7 @@ impl TodoBrushes {
         let edge = tt.box_edge();
         let top = px.snap(y + (line_h - edge) / 2.0);
         let r = Rect::from_xywh(px.snap(x), top, edge, edge);
-        let (ring_a, fill_a, accent_a) = match state {
-            TodoBoxState::Rest => (0.7, 0.0, 1.0),
-            TodoBoxState::Hover => (0.95, 0.08, 0.85),
-            TodoBoxState::Pressed => (0.45, 0.14, 0.7),
-        };
+        let (ring_a, fill_a, accent_a) = state.strengths();
         if done {
             self.accent
                 .set_color(with_alpha(self.accent_color, accent_a));
@@ -7044,6 +7447,120 @@ impl TodoBrushes {
             session.draw_rounded_rect(&px.ring(r, 4.0), &self.ring, px.hair());
         }
         r
+    }
+
+    /// The box of a cell in the place of [`Self::draw`]'s: a check box, a radio button or a
+    /// colour's swatch, as the pointer has it. A radio button answers as the check box does;
+    /// a swatch gets Fluent UI's rings inside its edge, the accent and a thin one that sets
+    /// it off from the colour.
+    fn draw_mark(
+        &self,
+        tt: &ToolText,
+        session: &DrawingSession<'_>,
+        px: Px,
+        at: (f32, f32),
+        line_h: f32,
+        (done, mark, state): (bool, CellMark, TodoBoxState),
+    ) {
+        let edge = tt.box_edge();
+        let top = px.snap(at.1 + (line_h - edge) / 2.0);
+        let r = Rect::from_xywh(px.snap(at.0), top, edge, edge);
+        let centre = Vector2::new(r.left + edge / 2.0, r.top + edge / 2.0);
+        let (ring_a, fill_a, accent_a) = state.strengths();
+        match mark {
+            CellMark::Check => {
+                self.draw(tt, session, px, at, line_h, done, state);
+            }
+            CellMark::Radio if done => {
+                self.accent
+                    .set_color(with_alpha(self.accent_color, accent_a));
+                session.fill_ellipse(&Ellipse::circle(centre, edge / 2.0), &self.accent);
+                session.fill_ellipse(&Ellipse::circle(centre, edge / 5.0), &self.check);
+            }
+            CellMark::Radio => {
+                if fill_a > 0.0 {
+                    self.fill.set_color(with_alpha(self.ink, fill_a));
+                    session.fill_ellipse(&Ellipse::circle(centre, edge / 2.0), &self.fill);
+                }
+                self.ring.set_color(with_alpha(self.ink, ring_a));
+                let ring = Ellipse::circle(centre, (edge - px.hair()) / 2.0);
+                session.draw_ellipse(&ring, &self.ring, px.hair());
+            }
+            CellMark::Switch { disabled } => {
+                let [w, h] = look::TOGGLE_SWITCH_SIZE.map(|v| (v * tt.k).round());
+                let top = px.snap(at.1 + (line_h - h) / 2.0);
+                let track = Rect::from_xywh(px.snap(at.0), top, w, h);
+                let state = (!disabled).then_some(state);
+                let (fill, edge, knob, size) = controls::switch_look(&self.theme, done, state);
+                self.fill.set_color(fill);
+                session.fill_rounded_rect(&RoundedRect::uniform(track, h / 2.0), &self.fill);
+                if let Some(edge) = edge {
+                    self.ring.set_color(edge);
+                    session.draw_rounded_rect(&px.ring(track, h / 2.0), &self.ring, px.hair());
+                }
+                // The knob stands in the middle of the track's first or last square; held, it
+                // is wider and stands a little off the track's end.
+                let [kw, kh] = size.map(|v| v * tt.k);
+                let off = match state {
+                    Some(TodoBoxState::Pressed) => {
+                        look::TOGGLE_SWITCH_KNOB_HELD_MARGIN * tt.k + kw / 2.0
+                    }
+                    _ => h / 2.0,
+                };
+                let mid = if done {
+                    track.right - off
+                } else {
+                    track.left + off
+                };
+                let spot = Rect::from_xywh(mid - kw / 2.0, top + (h - kh) / 2.0, kw, kh);
+                self.fill.set_color(knob);
+                session.fill_rounded_rect(&RoundedRect::uniform(spot, kh / 2.0), &self.fill);
+            }
+            CellMark::Swatch(color) => {
+                // A swatch in the colour, a square with round corners, in a neutral hairline
+                // (a white one shows on a white plate).
+                let wide = (look::COLOR_SWATCH_SIZE * tt.k).round();
+                let top = px.snap(at.1 + (line_h - wide) / 2.0);
+                let square = Rect::from_xywh(px.snap(at.0), top, wide, wide);
+                let corner = (look::BORDER_RADIUS_MEDIUM * tt.k).round();
+                self.fill.set_color(color);
+                session.fill_rounded_rect(&RoundedRect::uniform(square, corner), &self.fill);
+                let light_text = self.ink.r > 0.5;
+                // A ring from `from` to `to` DIPs inside the square's edge.
+                let ring = |from: f32, to: f32, color: ColorF| {
+                    let (mid, wide) = ((from + to) / 2.0, to - from);
+                    let on = Rect {
+                        left: square.left + mid,
+                        top: square.top + mid,
+                        right: square.right - mid,
+                        bottom: square.bottom - mid,
+                    };
+                    self.ring.set_color(color);
+                    let round = RoundedRect::uniform(on, (corner - mid).max(0.0));
+                    session.draw_rounded_rect(&round, &self.ring, wide);
+                };
+                let widths = match state {
+                    TodoBoxState::Rest => None,
+                    TodoBoxState::Hover => {
+                        Some((look::STROKE_WIDTH_THICK, look::STROKE_WIDTH_THICKER))
+                    }
+                    TodoBoxState::Pressed => {
+                        Some((look::STROKE_WIDTH_THICKER, look::STROKE_WIDTH_THICKEST))
+                    }
+                };
+                match widths {
+                    Some((brand, focus)) => {
+                        ring(0.0, brand, self.accent_color);
+                        ring(brand, focus, look::COLOR_STROKE_FOCUS1.of(light_text));
+                    }
+                    None => {
+                        self.ring
+                            .set_color(look::COLOR_NEUTRAL_STROKE1.of(light_text));
+                        session.draw_rounded_rect(&px.ring(square, corner), &self.ring, px.hair());
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -7197,36 +7714,20 @@ impl FenceChrome {
         let secondary = session.create_solid_brush(theme.text_secondary)?;
         // As wide as the sizes were fitted to, from the texts' left edge.
         let w = (width - 2.0 * CLOCK_FIT_PAD_X).max(1.0);
-        // On a fully transparent fence the text sits on the wallpaper: it gets the halo.
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
+        let halo = ToolEdge::of(theme, None);
         let layout = TextLayout::new(time, &fonts.time_format, w, f32::MAX)?;
         let time_h = layout.metrics().height;
         let time_at = Vector2::new(NOTE_PAD_X, 0.0);
-        draw_layout_halo(
-            session,
-            theme,
-            legible.as_ref(),
-            &layout,
-            time_at,
-            theme.text_primary,
-        );
+        if let Some(halo) = halo {
+            self.draw_edge(session, halo, &layout, time, &fonts.time_format, time_at);
+        }
         session.draw_text_layout(time_at, &layout, &primary);
         let top = time_h + 2.0 * time_dip / CLOCK_TIME_DIP;
-        if legible.is_some() {
+        if let Some(halo) = halo {
             let date_layout =
                 TextLayout::new(shown_date, &fonts.date_format, w, (height - top).max(0.0))?;
-            draw_layout_halo(
-                session,
-                theme,
-                legible.as_ref(),
-                &date_layout,
-                Vector2::new(NOTE_PAD_X, top),
-                theme.text_secondary,
-            );
+            let (format, at) = (&fonts.date_format, Vector2::new(NOTE_PAD_X, top));
+            self.draw_edge(session, halo, &date_layout, shown_date, format, at);
         }
         session.draw_text(
             shown_date,
@@ -7309,6 +7810,8 @@ impl FenceChrome {
             icon_y,
             content.icon_size,
             4.0,
+            cell.cloud,
+            px,
         )?;
         if content.label_lines == 0 {
             return Ok(false);
@@ -7316,6 +7819,60 @@ impl FenceChrome {
         Ok(self.draw_cell_name(
             session, theme, state, content, cell, label, label_dim, unfold, may_wait,
         ))
+    }
+
+    /// Makes the shadows the names in view still lack, all in one go.
+    fn prepare_name_shadows(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        content: &ContentDraw<'_>,
+        height: f32,
+    ) {
+        let edge = text_edge(theme, theme.text_primary, 1.0, false);
+        let Some(mut shadow) = edge.shadow.filter(|_| content.label_lines > 0) else {
+            return;
+        };
+        shadow.moving = content.gliding;
+        let fonts = self.label_font.borrow();
+        let names = (content.items.iter())
+            .filter(|c| c.y + c.h >= 0.0 && c.y <= height && c.full_label.is_none())
+            .map(|c| {
+                (
+                    Cow::Borrowed(c.label),
+                    &fonts.format,
+                    content.label_rect(c, 0),
+                )
+            });
+        self.prepare_shadows(session, shadow, names);
+    }
+
+    /// Makes the shadows `texts` (each with its format and box) still lack, all in one go.
+    fn prepare_shadows<'a>(
+        &self,
+        session: &DrawingSession<'_>,
+        shadow: TextShadow,
+        texts: impl Iterator<Item = (Cow<'a, str>, &'a TextFormat, Rect)>,
+    ) {
+        let texts: Vec<_> = texts
+            .filter_map(|(text, format, rect)| {
+                let layout = self.layout(&text, format, &rect).ok()?;
+                Some((layout, text, format, Vector2::new(rect.left, rect.top)))
+            })
+            .collect();
+        let captions: Vec<(NameText<'_>, Vector2)> = (texts.iter())
+            .map(|(layout, text, format, at)| {
+                let caption = NameText {
+                    layout,
+                    text,
+                    format,
+                };
+                (caption, *at)
+            })
+            .collect();
+        if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
+            shadows.prepare(session, &captions, shadow);
+        }
     }
 
     /// The name of an icon cell under its icon (`unfold` as for [`Self::draw_cell`], already
@@ -7337,14 +7894,7 @@ impl FenceChrome {
         may_wait: bool,
     ) -> bool {
         let alpha = cell.alpha.clamp(0.0, 1.0);
-        let base_lines = content.label_lines as f32;
-        let lines = unfold.map_or(base_lines, |(_, n)| (n as f32).max(base_lines));
-        let label_rect = Rect::from_xywh(
-            cell.x + cell.label_inset,
-            cell.y + content.icon_top + content.icon_size + content.label_gap,
-            (cell.w - cell.label_inset * 2.0).max(1.0),
-            content.line_h * lines,
-        );
+        let label_rect = content.label_rect(cell, unfold.map_or(0, |(_, n)| n));
         let text = unfold.map_or(cell.label, |(t, _)| t);
         let resting = if cell.dimmed { label_dim } else { label };
         // A fading cell recolours the scratch brush instead of allocating one per frame.
@@ -7358,13 +7908,13 @@ impl FenceChrome {
         } else {
             resting
         };
-        // A local halo protects labels over mixed light/dark wallpaper (Liquid Glass, a fully
-        // transparent plate). It does not frost or darken the glass between icons.
-        let fx = (theme.liquid_glass || theme.text_halo)
-            .then(|| state.legible.fx(theme, theme.text_primary, alpha, false));
+        let mut edge = text_edge(theme, theme.text_primary, alpha, false);
+        if let Some(shadow) = &mut edge.shadow {
+            shadow.moving = content.gliding;
+        }
         let fonts = self.label_font.borrow();
-        // Nothing under the name (no state plate, no drop wash), full strength and no soft
-        // shadow: the picture is the same pixels as the text drawn again.
+        // Nothing under the name (no state plate, no drop wash) and full strength: the picture is
+        // the same pixels as the text drawn again.
         let plain = alpha >= 1.0
             && unfold.is_none()
             && cell.hover <= 0.0
@@ -7373,8 +7923,7 @@ impl FenceChrome {
             && !cell.pressed
             && !cell.focused
             && content.drop_highlight <= 0.0
-            && !content.names_as_text
-            && fx.is_none_or(|f| f.shadow.is_none());
+            && !content.names_as_text;
         if plain
             && let Ok(layout) = self.layout(text, &fonts.format, &label_rect)
             && let Ok(mut names) = self.name_pictures.try_borrow_mut()
@@ -7384,22 +7933,26 @@ impl FenceChrome {
             } else {
                 theme.text_primary
             };
-            let halo = fx
-                .and_then(|f| f.halo)
-                .map(|(_, width)| (halo_color(theme, theme.text_primary, 1.0, false), width));
             let name = NameText {
                 layout: &layout,
                 text,
                 format: &fonts.format,
             };
             let origin = Vector2::new(label_rect.left, label_rect.top);
-            match names.draw(session, name, origin, ink, halo, may_wait) {
-                Drawn::Yes => return false,
+            match names.draw(session, name, origin, ink, edge, may_wait) {
+                Drawn::Yes => {
+                    if let (Some(shadow), Ok(mut shadows)) =
+                        (edge.shadow, self.text_shadows.try_borrow_mut())
+                    {
+                        shadows.touch(session, name, origin, shadow);
+                    }
+                    return false;
+                }
                 Drawn::Waits => return true,
                 Drawn::No => {}
             }
         }
-        self.draw_caption(session, text, &fonts.format, &label_rect, brush, fx);
+        self.draw_caption(session, text, &fonts.format, &label_rect, brush, edge);
         false
     }
 }
@@ -7600,7 +8153,19 @@ mod tests {
             chart: None,
             canvas: None,
             line: None,
+            dropdown: false,
+            calendar: false,
+            clock: false,
+            read_only: false,
+            edit: None,
+            insert: None,
+            scroll: None,
             hover: false,
+            parent: None,
+            container: false,
+            key: 0,
+            style: None,
+            check: false,
         }
     }
 
@@ -7629,6 +8194,28 @@ mod tests {
         offset: f32,
         follow_row: Option<usize>,
     ) -> (ScriptDrawn, Option<ScriptBand>) {
+        let (drawn, band, _) = drawn_pixels(width, height, rows, pinned_rows, offset, follow_row);
+        (drawn, band)
+    }
+
+    thread_local! {
+        /// The views drawn by this thread's test keep 0.5.6's sizes.
+        static OLD_SIZES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How strong the regions' thumbs show in the views this thread's test draws.
+        static THUMBS: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+        /// The row and cell the pointer is on in the views this thread's test draws.
+        static HOVER: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// [`drawn_scrolled`], and the pixels drawn (premultiplied BGRA, a pixel a DIP).
+    fn drawn_pixels(
+        width: f32,
+        height: f32,
+        rows: &[ScriptRowDraw<'_>],
+        pinned_rows: usize,
+        offset: f32,
+        follow_row: Option<usize>,
+    ) -> (ScriptDrawn, Option<ScriptBand>, Vec<u8>) {
         let _ole = pecofence_platform::com::OleGuard::init().unwrap();
         let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
         let target = gpu
@@ -7647,29 +8234,1347 @@ mod tests {
             offset,
             follow_row,
             bar: &bar,
+            old_sizes: OLD_SIZES.get(),
+            thumbs: THUMBS.get(),
         };
+        let hover: Vec<((usize, usize), f32)> =
+            HOVER.get().map(|at| (at, 1.0)).into_iter().collect();
         let mut drawn = None;
         target
             .draw(|s| {
                 drawn = Some(chrome.draw_script(
-                    s,
-                    &theme,
-                    1.0,
-                    width,
-                    height,
-                    1,
-                    rows,
-                    &[],
-                    None,
-                    &bitmaps,
-                    "",
-                    "",
-                    &scroll,
+                    s, &theme, 1.0, width, height, 1, rows, &hover, None, &bitmaps, "", "", &scroll,
                 )?);
                 Ok(())
             })
             .unwrap();
-        (drawn.unwrap(), seen.get())
+        (drawn.unwrap(), seen.get(), target.read_pixels().unwrap())
+    }
+
+    /// What the pixel proof of the recorded views rests on (scripts/wintest/pixels-diff.sh),
+    /// held against Direct2D without a graphics card, where the proof runs. A fence's rows
+    /// are drawn on a surface that DirectComposition puts at one of two places of an atlas
+    /// texture of one of several sizes. Rows of normal text are the same pixels at every
+    /// place and size, so their pictures are compared by a hash. A row whose text is sized
+    /// to the fence is drawn from the text's outlines, and a few of its edge pixels follow
+    /// the place and the texture's size: the proof allows such a view one level of 255 in at
+    /// most 32 pixels. On a graphics card the test says so and ends.
+    #[test]
+    fn a_fit_rows_pixels_follow_the_place_and_the_texture_by_one_level_in_a_few_pixels() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        // Microsoft's software adapter (WARP, the Basic Render Driver): PCI vendor 0x1414.
+        let software = {
+            use crate::gpu_bindings as b;
+            use windows_core::Interface;
+            let dxgi: b::IDXGIDevice = gpu.d3d_device().cast().unwrap();
+            let mut desc = b::DXGI_ADAPTER_DESC::default();
+            // SAFETY: plain DXGI queries on a live device; `desc` is a local of the stated type.
+            unsafe { dxgi.GetAdapter().unwrap().GetDesc(&mut desc).ok().unwrap() };
+            desc.VendorId == 0x1414
+        };
+        if !software {
+            println!("a graphics card draws here: not checked");
+            return;
+        }
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // The fence of legacy-pixels.ps1 at 100 %: its content is 420 x 524.
+        let (w, h) = (420usize, 524usize);
+        let mut fit = script_row("25:00", false);
+        fit.fit = Some("25");
+        let big = [script_row("Focus", false), fit, script_row("Start", true)];
+        let plain: Vec<ScriptRowDraw<'_>> = [
+            "Monday 15 December",
+            "The quick brown fox jumps over the lazy dog",
+            "0123456789 %",
+            "一行中文，后面跟着 English words",
+        ]
+        .iter()
+        .map(|t| script_row(t, false))
+        .collect();
+        // The atlas sizes seen for that fence on the boxes, and its two places in them.
+        let sizes = [
+            (864u32, 544u32),
+            (864, 576),
+            (928, 576),
+            (992, 576),
+            (1184, 640),
+        ];
+        let mut pictures: [Vec<Vec<u8>>; 2] = Default::default();
+        for (tw, th) in sizes {
+            let target = gpu.create_render_target(tw, th).unwrap();
+            for ox in [1usize, 423] {
+                for (kind, rows) in [&big[..], &plain[..]].into_iter().enumerate() {
+                    let bar = |_: ScriptBand| None;
+                    let scroll = ScriptScroll {
+                        pinned_rows: 0,
+                        offset: 0.0,
+                        follow_row: None,
+                        bar: &bar,
+                        old_sizes: false,
+                        thumbs: 1.0,
+                    };
+                    target
+                        .draw(|s| {
+                            s.clear(ColorF::TRANSPARENT);
+                            s.set_transform(&Matrix3x2::translation(ox as f32, 2.0));
+                            chrome.draw_script(
+                                s,
+                                &theme,
+                                1.0,
+                                w as f32,
+                                h as f32,
+                                1,
+                                rows,
+                                &[],
+                                None,
+                                &bitmaps,
+                                "",
+                                "",
+                                &scroll,
+                            )?;
+                            s.set_transform(&Matrix3x2::identity());
+                            Ok(())
+                        })
+                        .unwrap();
+                    let all = target.read_pixels().unwrap();
+                    let mut crop = Vec::with_capacity(w * h * 4);
+                    for y in 0..h {
+                        let at = ((y + 2) * tw as usize + ox) * 4;
+                        crop.extend_from_slice(&all[at..at + w * 4]);
+                    }
+                    pictures[kind].push(crop);
+                }
+            }
+        }
+        let [big, plain] = pictures;
+        assert!(
+            plain.iter().all(|p| *p == plain[0]),
+            "rows of normal text are the same pixels at every place and texture size"
+        );
+        // Two pictures of the fit row: the pixels that differ and the most levels between them.
+        let apart = |a: &[u8], b: &[u8]| {
+            let differ = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b);
+            let levels = (a.iter().zip(b)).map(|(a, b)| a.abs_diff(*b)).max();
+            (differ.count(), levels.unwrap_or(0))
+        };
+        let mut distinct: Vec<&Vec<u8>> = Vec::new();
+        let (mut most, mut levels) = (0, 0);
+        for (i, a) in big.iter().enumerate() {
+            if !distinct.contains(&a) {
+                distinct.push(a);
+            }
+            for b in &big[i + 1..] {
+                let (n, l) = apart(a, b);
+                (most, levels) = (most.max(n), levels.max(l));
+            }
+        }
+        println!(
+            "the fit row: {} pictures of {}, at most {most} pixels apart, by {levels}",
+            distinct.len(),
+            big.len()
+        );
+        assert!(
+            levels <= 1 && most <= 32,
+            "two pictures of a fit row are {most} pixels apart by up to {levels} levels: \
+             more than pixels-diff.sh allows (PIXELS_NEAR)"
+        );
+    }
+
+    /// A plugin's colour with alpha reaches the pixels: of a row's text, of a cell's text and
+    /// of a drawing step. A fill in a form that is not read leaves the step its outline.
+    #[test]
+    fn a_colour_with_alpha_is_drawn_translucent_in_a_row_a_cell_and_a_drawing() {
+        let pixels = |rows: &[ScriptRowDraw<'_>]| drawn_pixels(100.0, 60.0, rows, 0, 0.0, None).2;
+        // The most opaque pixel, and the pixel at (x, y) as blue, green, red, alpha.
+        let most = |p: &[u8]| p.chunks(4).map(|p| p[3]).max().unwrap_or(0);
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        let red = |a: u8| Some(ColorF::from_rgba8(255, 0, 0, a));
+        // A row's text.
+        let row = |a: u8| {
+            let mut r = script_row("MMMM", false);
+            r.color = red(a);
+            r
+        };
+        let (opaque, half) = (most(&pixels(&[row(255)])), most(&pixels(&[row(128)])));
+        assert!(
+            opaque > 240 && (100..=135).contains(&half),
+            "a row: {opaque} {half}"
+        );
+        // A cell's text.
+        let cell = |a: u8| ScriptCellDraw {
+            color: red(a),
+            ..text_cell("MMMM", false, false)
+        };
+        let cells = |a: u8| {
+            let cells = [cell(a)];
+            let mut r = script_row("", false);
+            r.cells = &cells;
+            most(&pixels(&[r]))
+        };
+        let (opaque, half) = (cells(255), cells(128));
+        assert!(
+            opaque > 240 && (100..=135).contains(&half),
+            "a cell: {opaque} {half}"
+        );
+        // A drawing: a square filled half opaque; the same with a fill that is not read.
+        let square = |fill: &str| {
+            let step = pecofence_plugin_host::view::Step {
+                rect: Some(vec![10.0, 5.0, 30.0, 30.0]),
+                fill: Some(fill.to_string()),
+                ..Default::default()
+            };
+            let canvas = Canvas {
+                height: 40.0,
+                draw: vec![step],
+                ..Canvas::default()
+            };
+            let mut r = script_row("", false);
+            r.canvas = Some((&canvas, &[]));
+            let p = pixels(&[r]);
+            // The row's top is the first line's (NOTE_PAD_TOP): the square's middle, and its
+            // left edge.
+            let y = NOTE_PAD_TOP as usize + 20;
+            (at(&p, 25, y), at(&p, 10, y))
+        };
+        let (middle, _) = square("#ff000080");
+        assert!(
+            (120..=136).contains(&middle[3]) && (120..=136).contains(&middle[2]) && middle[0] == 0,
+            "half a red: {middle:?}"
+        );
+        let (middle, edge) = square("#fff");
+        assert!(
+            middle[3] == 0 && edge[3] > 100,
+            "an outline: {middle:?} {edge:?}"
+        );
+    }
+
+    /// SVG's groups in a drawing (PecoFence 0.5.7): a group turns its steps, cuts them to its
+    /// `clipPath`, measured from the box round what it holds, and fades them as a whole; a step
+    /// in a group answers the pointer where it is drawn and inside the group's clip.
+    #[test]
+    fn a_drawings_groups_turn_cut_and_fade_their_steps() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // A canvas as the reader makes it: a group stands before the steps it holds.
+        let canvas = |steps: &str| {
+            let view = format!(r#"{{"rows":[{{"canvas":{{"height":60,"draw":{steps}}}}}]}}"#);
+            let mut view = pecofence_plugin_host::view::parse(&view).unwrap();
+            view.rows.remove(0).canvas.unwrap()
+        };
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+        // The steps on a surface of 100 by 60 pixels: blue, green, red, alpha of each pixel,
+        // and the records of the steps that take the pointer.
+        let draw = |steps: &str| {
+            let canvas = canvas(steps);
+            let target = gpu.create_render_target(100, 60).unwrap();
+            let mut records = Records::default();
+            let own = records.clip(PaintClip {
+                rect: area,
+                radius: 0.0,
+                region: None,
+                parent: None,
+            });
+            target
+                .draw(|s| {
+                    let to = Some((&mut records, 0, own, None));
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, to)
+                })
+                .unwrap();
+            (target.read_pixels().unwrap(), records)
+        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        // The box round what a group holds is the one a browser measures (getBBox of the same
+        // groups in Chromium 159): curves by their extremes, a turned rect, a group in a
+        // group, lines without their widths.
+        let boxes = [
+            (
+                r#"[{"circle":[40,30,15]},{"path":"M 10 50 C 20 10, 60 10, 70 50"}]"#,
+                [10.0, 15.0, 70.0, 50.0],
+            ),
+            (
+                r#"[{"rect":[0,0,20,10],"transform":"rotate(45 10 5)"}]"#,
+                [-0.6066, -5.6066, 20.6066, 15.6066],
+            ),
+            (
+                r#"[{"g":[{"ellipse":[50,30,30,10],"transform":"translate(5 5) scale(0.5)"}],"transform":"translate(10 0)"},
+                    {"polygon":"0,40 20,0 40,40"}]"#,
+                [0.0, 0.0, 55.0, 40.0],
+            ),
+            (
+                r#"[{"line":[5,40,25,10],"width":6},{"polyline":"30,5 50,25 70,5","fill":"none","stroke":"red"}]"#,
+                [5.0, 5.0, 70.0, 40.0],
+            ),
+        ];
+        let rig = gpu.create_render_target(8, 8).unwrap();
+        for (steps, want) in boxes {
+            let canvas = canvas(steps);
+            let mut got = None;
+            rig.draw(|s| {
+                got = chrome.group_box(s, &canvas.draw);
+                Ok(())
+            })
+            .unwrap();
+            let b = got.expect("a box");
+            let near = [b.x0, b.y0, b.x1, b.y1]
+                .iter()
+                .zip(want)
+                .all(|(a, w)| (a - w).abs() < 0.06);
+            assert!(near, "{steps}: {b:?}, a browser has {want:?}");
+        }
+        // A clip is measured from that box: the rect from 20,10 to 80,50 cut to a circle of
+        // radius 20 about its middle, and to its left half.
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[20,10,60,40],"fill":"#ff0000"}],"clipPath":"circle(20px at 50% 50%)"}]"##,
+        );
+        let red = |p: &[u8], x, y| at(p, x, y)[2] > 200 && at(p, x, y)[3] > 200;
+        assert!(
+            red(&p, 50, 30) && red(&p, 50, 12) && red(&p, 32, 30),
+            "inside the circle"
+        );
+        assert!(
+            !red(&p, 24, 14) && !red(&p, 76, 46) && !red(&p, 28, 30),
+            "outside it"
+        );
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[20,10,60,40],"fill":"#ff0000"}],"clipPath":"inset(0 50% 0 0)"}]"##,
+        );
+        assert!(red(&p, 30, 30) && red(&p, 48, 30) && !red(&p, 52, 30) && !red(&p, 70, 30));
+        // A group's transform moves all it holds, a step's own transform on top of it, and a
+        // group in a group adds its own.
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[0,0,10,10],"fill":"#ff0000"},
+                      {"rect":[0,0,10,10],"fill":"#ff0000","transform":"translate(0 20)"},
+                      {"g":[{"rect":[0,0,10,10],"fill":"#ff0000"}],"transform":"translate(20 40)"}],
+                 "transform":"translate(50 0)"},
+                {"rect":[0,50,10,10],"fill":"#ff0000"}]"##,
+        );
+        assert!(
+            red(&p, 55, 5) && red(&p, 55, 25) && red(&p, 75, 45),
+            "moved"
+        );
+        assert!(
+            !red(&p, 5, 5) && !red(&p, 25, 45) && !red(&p, 55, 45),
+            "not where it was"
+        );
+        // After the group the canvas' own units are back.
+        assert!(red(&p, 5, 55) && !red(&p, 55, 55));
+        // A faded group fades as a whole: where its two squares overlap it is as strong as
+        // where they do not.
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[10,10,40,40],"fill":"#ff0000"},{"rect":[30,10,40,40],"fill":"#ff0000"}],
+                 "opacity":0.5}]"##,
+        );
+        let (one, both) = (at(&p, 20, 30), at(&p, 40, 30));
+        assert!(
+            (118..=138).contains(&one[3]) && one[3].abs_diff(both[3]) <= 2,
+            "{one:?} {both:?}"
+        );
+        // A step with an id in a group that is moved and cut to its left half: it answers in
+        // the half that shows, where it is drawn.
+        let (_, records) = draw(
+            r##"[{"g":[{"circle":[0,0,15],"fill":"#808000","id":"in"}],
+                 "transform":"translate(60 30)","clipPath":"inset(0 50% 0 0)"}]"##,
+        );
+        assert_eq!(
+            records.at(52.0, 30.0).map(|i| records.items[i].part),
+            Some(Part::Shape(1))
+        );
+        assert_eq!(records.at(68.0, 30.0), None, "the half that is cut");
+        assert_eq!(
+            records.at(5.0, 5.0),
+            None,
+            "where it stood before the group moved it"
+        );
+    }
+
+    /// SVG's shapes, line ends, dashes and anchored text of a drawing reach the pixels, and a
+    /// drawing drawn again builds nothing.
+    #[test]
+    fn a_drawing_has_the_shapes_dashes_and_anchored_text_of_svg() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // The steps drawn twice on a surface of 100 by 60 pixels: the pixels (blue, green, red,
+        // alpha) and how much the second drawing built.
+        let draw = |steps: serde_json::Value| {
+            let canvas = Canvas {
+                height: 60.0,
+                draw: serde_json::from_value(steps).unwrap(),
+                ..Canvas::default()
+            };
+            let target = gpu.create_render_target(100, 60).unwrap();
+            let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+            let mut again = 0;
+            target
+                .draw(|s| {
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, None)?;
+                    let built = chrome.canvas_built();
+                    s.clear(ColorF::from_rgba8(0, 0, 0, 0));
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, None)?;
+                    again = chrome.canvas_built() - built;
+                    Ok(())
+                })
+                .unwrap();
+            (target.read_pixels().unwrap(), again)
+        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        // A polygon: filled in its colour, no outline; without `fill` in the fence's text
+        // colour; with `fill: "none"` and a stroke an outline alone.
+        let (p, again) = draw(json(
+            r##"[{"polygon":"10,50 30,10 50,50","fill":"#ff0000"},{"polygon":[60,50,80,10,100,50]}]"##,
+        ));
+        assert_eq!(
+            (at(&p, 30, 40), at(&p, 12, 15)[3]),
+            (vec![0, 0, 255, 255], 0)
+        );
+        assert!(
+            at(&p, 80, 40)[3] > 240 && at(&p, 80, 40)[0] > 200,
+            "the text colour"
+        );
+        assert_eq!(again, 0, "the second drawing builds nothing");
+        let (p, _) = draw(json(
+            r##"[{"polygon":"10,50 30,10 50,50","fill":"none","stroke":"#0000ff","strokeWidth":4}]"##,
+        ));
+        assert_eq!(
+            (at(&p, 30, 40)[3], at(&p, 30, 50)),
+            (0, vec![255, 0, 0, 255])
+        );
+        // A path with every command reads; one square inside another is filled through by the
+        // nonzero rule and has a hole by the even-odd rule.
+        let every = "M0 0 L1 1 H5 V5 C1 1 2 2 3 3 S4 4 5 5 Q1 1 2 2 T3 3 A5 5 0 0 1 9 9 Z \
+                     m1 1 l1 1 h1 v1 c1 1 2 2 3 3 s1 1 2 2 q1 1 2 2 t1 1 a5 5 0 1 0 3 3 z";
+        let step = |d: &str| pecofence_plugin_host::view::Step {
+            path: Some(d.to_string()),
+            ..Default::default()
+        };
+        let rig = gpu.create_render_target(8, 8).unwrap();
+        rig.draw(|s| {
+            assert!(chrome.canvas_path(s, &step(every), false).is_some());
+            assert!(chrome.canvas_path(s, &step("M 0 0 L"), false).is_none());
+            Ok(())
+        })
+        .unwrap();
+        let squares = "M 10 10 H 50 V 50 H 10 Z M 20 20 H 40 V 40 H 20 Z";
+        let hole = |rule: &str| {
+            let steps =
+                serde_json::json!([{ "path": squares, "fill": "#00ff00", "fillRule": rule }]);
+            let p = draw(steps).0;
+            (at(&p, 30, 30)[3], at(&p, 15, 30)[3])
+        };
+        assert_eq!((hole("nonzero"), hole("evenodd")), ((255, 255), (0, 255)));
+        // An ellipse, as wide and as tall as its two radii.
+        let p = draw(json(r#"[{"ellipse":[50,30,30,10]}]"#)).0;
+        let alpha = |x, y| at(&p, x, y)[3];
+        assert!(alpha(50, 30) > 240 && alpha(75, 30) > 240 && alpha(50, 45) == 0);
+        // Dashes are in the drawing's units, and the offset moves them toward the start.
+        let dashed = |offset: f32| {
+            let line = serde_json::json!([{ "line": [10, 30, 90, 30], "width": 4,
+                "strokeDasharray": "10 10", "strokeDashoffset": offset }]);
+            let p = draw(line).0;
+            (at(&p, 15, 30)[3] > 200, at(&p, 25, 30)[3] > 200)
+        };
+        assert_eq!((dashed(0.0), dashed(10.0)), ((true, false), (false, true)));
+        // A dashed circle starts at 3 o'clock and runs clockwise: a dash of a quarter of it
+        // covers the lower right.
+        let p = draw(json(
+            r#"[{"circle":[50,30,20],"width":4,"strokeDasharray":"31.4 1000"}]"#,
+        ))
+        .0;
+        assert!(at(&p, 64, 44)[3] > 200 && at(&p, 64, 16)[3] == 0);
+        // A round end reaches half the width past the line's end.
+        let end = |cap: &str| {
+            let line = serde_json::json!([{ "line": [20, 30, 60, 30], "width": 10, "strokeLinecap": cap }]);
+            at(&draw(line).0, 17, 30)[3]
+        };
+        assert!(end("round") > 200 && end("butt") == 0);
+        // A text with its middle at its point: its ink is around the point; without the two
+        // fields it hangs from the point.
+        let ink = |anchored: bool| {
+            let mut text = serde_json::json!({ "text": "MM", "at": [50, 30], "size": 16 });
+            if anchored {
+                text["textAnchor"] = "middle".into();
+                text["dominantBaseline"] = "central".into();
+            }
+            let p = draw(serde_json::json!([text])).0;
+            let inked = (0..6000)
+                .filter(|i| p[i * 4 + 3] > 128)
+                .map(|i| (i % 100, i / 100));
+            let (xs, ys): (Vec<usize>, Vec<usize>) = inked.unzip();
+            let mid = |v: &[usize]| (v.iter().min().unwrap() + v.iter().max().unwrap()) / 2;
+            (mid(&xs), mid(&ys), *xs.iter().min().unwrap())
+        };
+        let (x, y, _) = ink(true);
+        assert!((47..=53).contains(&x) && (26..=34).contains(&y), "{x} {y}");
+        let (_, y, left) = ink(false);
+        assert!(left >= 50 && y > 34, "{left} {y}");
+    }
+
+    /// CSS gradients in a drawing's fills and behind a container, and SVG's transforms of a
+    /// drawing's steps, reach the pixels.
+    #[test]
+    fn a_gradient_fills_a_shape_and_a_container_and_a_transform_moves_a_step() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // The steps on a surface of 100 by 60 pixels: blue, green, red, alpha of each pixel.
+        let draw = |steps: serde_json::Value| {
+            let canvas = Canvas {
+                height: 60.0,
+                draw: serde_json::from_value(steps).unwrap(),
+                ..Canvas::default()
+            };
+            let target = gpu.create_render_target(100, 60).unwrap();
+            let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+            (target.draw(|s| chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, None)))
+                .unwrap();
+            target.read_pixels().unwrap()
+        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        // From red on the left to blue on the right; a fade to transparent stays red.
+        let p = draw(serde_json::json!([
+            { "rect": [0, 0, 100, 20], "fill": "linear-gradient(90deg, #ff0000, #0000ff)" },
+            { "rect": [0, 30, 100, 10], "fill": "linear-gradient(to right, #ff0000, transparent)" },
+        ]));
+        let (left, middle, right) = (at(&p, 5, 10), at(&p, 50, 10), at(&p, 95, 10));
+        assert!(
+            left[2] > 220 && left[0] < 40 && right[0] > 220 && right[2] < 40,
+            "{left:?} {right:?}"
+        );
+        assert!(
+            (100..160).contains(&middle[0]) && (100..160).contains(&middle[2]),
+            "{middle:?}"
+        );
+        let fade = at(&p, 75, 35);
+        assert!(
+            (40..90).contains(&fade[3]) && fade[2].abs_diff(fade[3]) < 12 && fade[0] == 0,
+            "{fade:?}"
+        );
+        // A radial gradient: its first colour in the middle, its last at the corner.
+        let p = draw(serde_json::json!([
+            { "rect": [0, 0, 100, 60], "fill": "radial-gradient(circle, #00ff00, #0000ff)" },
+        ]));
+        assert!(
+            at(&p, 50, 30)[1] > 220 && at(&p, 2, 2)[0] > 200,
+            "{:?} {:?}",
+            at(&p, 50, 30),
+            at(&p, 2, 2)
+        );
+        // A step moved, a step turned about a point, and two transforms in a row (the first
+        // is the outermost: the square is made twice as large, then moved).
+        let p = draw(serde_json::json!([
+            { "rect": [10, 5, 10, 10], "fill": "#00ff00", "transform": "translate(50 0)" },
+            { "rect": [75, 48, 10, 4], "fill": "#00ff00", "transform": "rotate(90 80 50)" },
+            { "rect": [0, 0, 5, 5], "fill": "#00ff00", "transform": "translate(10, 30) scale(2)" },
+            { "rect": [0, 0, 5, 5], "fill": "#00ff00", "transform": "skewX(30)" },
+        ]));
+        let on = |x, y| at(&p, x, y)[1] > 200;
+        assert!(on(65, 10) && !on(15, 10), "moved");
+        assert!(on(80, 53) && !on(76, 49), "turned");
+        assert!(
+            on(18, 38) && !on(22, 38) && !on(8, 38),
+            "scaled, then moved"
+        );
+        // A transform that is not read leaves the step where it is.
+        assert!(on(2, 2));
+        // A container with a gradient behind it.
+        let blend = css(
+            serde_json::json!({ "backgroundImage": "linear-gradient(90deg, #ff0000, #0000ff)", "height": 30 }),
+        );
+        let rows = [
+            container(None, false, Some(&blend)),
+            in_container("", false, Some(0), None),
+        ];
+        let p = drawn_pixels(100.0, 60.0, &rows, 0, 0.0, None).2;
+        let y = NOTE_PAD_TOP as usize + 12;
+        let (left, right) = (at(&p, 20, y), at(&p, 80, y));
+        assert!(
+            left[2] > left[0] + 60 && right[0] > right[2] + 60,
+            "{left:?} {right:?}"
+        );
+    }
+
+    /// A row placed by hand that is written first among its container's rows is painted after
+    /// them and is the one the pointer finds where it lies over another.
+    #[test]
+    fn a_row_placed_by_hand_lies_over_the_rows_in_the_flow() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let badge = css(serde_json::json!({ "position": "absolute", "top": 0, "left": 0 }));
+        let rows = [
+            container(None, false, Some(&column)),
+            in_container("3", true, Some(0), Some(&badge)),
+            in_container("the first row of the flow", true, Some(0), None),
+        ];
+        let drawn = drawn_pixels(240.0, 80.0, &rows, 0, 0.0, None).0;
+        let of = |row: usize| {
+            let at = drawn
+                .painted
+                .items
+                .iter()
+                .position(|p| p.row == row)
+                .expect("a record");
+            (at, drawn.painted.items[at].rect)
+        };
+        let ((badge_at, over), (flow_at, under)) = (of(1), of(2));
+        assert!(badge_at > flow_at, "painted last: {badge_at} {flow_at}");
+        // The middle of the badge is inside the first row too: the badge is found there.
+        let (x, y) = (
+            (over.left + over.right) / 2.0,
+            (over.top + over.bottom) / 2.0,
+        );
+        assert!(x > under.left && x < under.right && y > under.top && y < under.bottom);
+        assert_eq!(drawn.painted.at(x, y), Some(badge_at));
+    }
+
+    /// A region that scrolls by itself: its rows stand where its content is moved to, what is
+    /// outside its box takes no click, its content cannot be moved past its end, and one that
+    /// follows stands at its end. A container that hides what overflows it cuts the click too;
+    /// one that does not lets it through.
+    #[test]
+    fn a_region_scrolls_its_rows_and_a_container_cuts_what_it_hides() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let style = |overflow: &str| {
+            css(
+                serde_json::json!({ "flexDirection": "column", "height": 50, "overflowY": overflow }),
+            )
+        };
+        let lines = ["one", "two", "three", "four", "five", "six"];
+        let draw = |overflow: &str, scroll: Option<(f32, bool)>| {
+            let inner = style(overflow);
+            let mut rows = vec![container(None, false, Some(&column))];
+            rows.push(ScriptRowDraw {
+                scroll: scroll.map(|(up, follows)| ([0.0, up], follows)),
+                ..container(Some(0), false, Some(&inner))
+            });
+            rows.extend(lines.iter().map(|t| in_container(t, true, Some(1), None)));
+            drawn_pixels(200.0, 220.0, &rows, 0, 0.0, None).0
+        };
+        // The part of row `row`'s area that shows, if any.
+        let shown = |d: &ScriptDrawn, row: usize| {
+            let at = d.painted.items.iter().position(|p| p.row == row)?;
+            d.painted.shown(at)
+        };
+        // Not moved: the first rows show, the sixth is below the region's 50 DIPs and takes
+        // no click; the region can be moved by what does not fit.
+        let d = draw("auto", Some((0.0, false)));
+        let r = d.regions[0];
+        let line = shown(&d, 2).expect("the first row").height();
+        assert!(
+            (r.row, r.offset) == (1, [0.0, 0.0]) && (r.max[1] - (6.0 * line - 50.0)).abs() < 0.6,
+            "{r:?}"
+        );
+        assert!(shown(&d, 7).is_none() && r.thumb.is_some());
+        assert!(r.max[0] == 0.0 && r.thumb_x.is_none() && r.parent.is_none());
+        let first_top = shown(&d, 2).unwrap().top;
+        assert!((first_top - r.view.top).abs() < 0.6);
+        // Moved by two lines: the third row stands at the region's top, the first is gone.
+        let d = draw("auto", Some((2.0 * line, false)));
+        assert!(shown(&d, 2).is_none());
+        assert!(
+            (shown(&d, 4).unwrap().top - first_top).abs() < 1.0,
+            "{:?}",
+            shown(&d, 4)
+        );
+        // Asked for more than there is: held at the end; a region that follows stands there.
+        let end = draw("auto", Some((10_000.0, false))).regions[0];
+        let follows = draw("auto", Some((0.0, true))).regions[0];
+        let at_end = |r: RegionDrawn| (r.offset[1] - r.max[1]).abs() < 1.0;
+        assert!(at_end(end) && at_end(follows));
+        let d = draw("auto", Some((0.0, true)));
+        assert!((shown(&d, 7).unwrap().bottom - r.view.bottom).abs() < 1.0);
+        // `hidden` cuts the sixth row for the pointer and has nothing to scroll; `visible`
+        // leaves it whole.
+        let d = draw("hidden", None);
+        assert!(d.regions.is_empty() && shown(&d, 7).is_none());
+        let d = draw("visible", None);
+        assert!((shown(&d, 7).expect("the sixth row").height() - line).abs() < 0.6);
+    }
+
+    /// A region's thumb shows as strongly as the fence's own scrollbar: with the pointer away
+    /// from the fence it is not drawn, and nothing else of the picture changes.
+    #[test]
+    fn a_regions_thumb_shows_with_the_fences_own_scrollbar() {
+        let strip = css(serde_json::json!({ "flexDirection": "row", "overflowX": "auto" }));
+        let cell = css(serde_json::json!({ "width": 150, "flexShrink": 0 }));
+        let rows = [
+            ScriptRowDraw {
+                scroll: Some(([0.0, 0.0], false)),
+                ..container(None, false, Some(&strip))
+            },
+            in_container("a", true, Some(0), Some(&cell)),
+            in_container("b", true, Some(0), Some(&cell)),
+        ];
+        let (w, h) = (200usize, 80usize);
+        let (drawn, _, shown) = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None);
+        THUMBS.set(0.0);
+        let hidden = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None).2;
+        THUMBS.set(1.0);
+        let thumb = drawn.regions[0]
+            .thumb_x
+            .expect("a thumb for what does not fit");
+        let differ = |x: usize, y: usize| {
+            let at = (y * w + x) * 4;
+            shown[at..at + 4] != hidden[at..at + 4]
+        };
+        let cells = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+        let other: Vec<(usize, usize)> = cells.filter(|(x, y)| differ(*x, *y)).collect();
+        let inside = |(x, y): &(usize, usize)| {
+            let (x, y) = (*x as f32, *y as f32);
+            x + 1.0 > thumb.left && x < thumb.right && y + 1.0 > thumb.top && y < thumb.bottom
+        };
+        assert!(
+            !other.is_empty() && other.iter().all(inside),
+            "{thumb:?} {other:?}"
+        );
+    }
+
+    /// A region inside a region, and one that scrolls sideways: the inner one's rows are
+    /// moved by both, what the outer one hides of the inner one takes no click, and each has
+    /// its thumbs.
+    #[test]
+    fn a_region_in_a_region_moves_its_rows_by_both_and_one_scrolls_sideways() {
+        let outer = css(
+            serde_json::json!({ "flexDirection": "column", "height": 60, "overflowY": "auto" }),
+        );
+        let inner = css(
+            serde_json::json!({ "flexDirection": "row", "overflowX": "auto", "flexShrink": 0 }),
+        );
+        let cell = css(serde_json::json!({ "width": 150, "flexShrink": 0 }));
+        let tall = css(serde_json::json!({ "height": 80, "flexShrink": 0 }));
+        // 0 the outer region, 1 the inner one, 2 and 3 its two cells, 4 a tall row under it.
+        let draw = |up: f32, left: f32| {
+            let rows = [
+                ScriptRowDraw {
+                    scroll: Some(([0.0, up], false)),
+                    ..container(None, false, Some(&outer))
+                },
+                ScriptRowDraw {
+                    scroll: Some(([left, 0.0], false)),
+                    ..container(Some(0), false, Some(&inner))
+                },
+                in_container("a", true, Some(1), Some(&cell)),
+                in_container("b", true, Some(1), Some(&cell)),
+                in_container("under", true, Some(0), Some(&tall)),
+            ];
+            drawn_pixels(200.0, 220.0, &rows, 0, 0.0, None).0
+        };
+        let shown = |d: &ScriptDrawn, row: usize| {
+            let at = d.painted.items.iter().position(|p| p.row == row)?;
+            d.painted.shown(at)
+        };
+        // Not moved: the first cell shows whole, the second in part (300 of cells in less
+        // than 200), and the inner region can move by what does not fit.
+        let d = draw(0.0, 0.0);
+        let (out, inn) = (d.regions[0], d.regions[1]);
+        assert_eq!(
+            (out.row, inn.row, out.parent, inn.parent),
+            (0, 1, None, Some(0))
+        );
+        assert!(
+            inn.max[0] > 99.0 && inn.max[1] == 0.0 && inn.thumb_x.is_some(),
+            "{inn:?}"
+        );
+        assert!(
+            out.max[1] > 30.0 && out.max[0] == 0.0 && out.thumb.is_some(),
+            "{out:?}"
+        );
+        let (a, b) = (shown(&d, 2).unwrap(), shown(&d, 3).unwrap());
+        assert!(
+            (a.width() - 150.0).abs() < 0.6 && b.width() < 60.0,
+            "{a:?} {b:?}"
+        );
+        // The inner one moved sideways to its end: the first cell shows what is left of it,
+        // the second is whole; nothing moved up or down.
+        let end = inn.max[0];
+        let d = draw(0.0, end);
+        let (a2, b2) = (shown(&d, 2).unwrap(), shown(&d, 3).unwrap());
+        assert!(
+            (a2.width() - (150.0 - end)).abs() < 1.0 && (b2.width() - 150.0).abs() < 1.0,
+            "{a2:?} {b2:?}"
+        );
+        assert!((a2.top - a.top).abs() < 0.6 && (d.regions[1].offset[0] - end).abs() < 1.0);
+        // The outer one moved up by 10 as well: the cells stand 10 higher, moved by both.
+        let d = draw(10.0, end);
+        let b3 = shown(&d, 3).unwrap();
+        assert!((b3.left - b2.left).abs() < 0.6, "{b3:?} {b2:?}");
+        assert!((d.regions[1].view.top - (inn.view.top - 10.0)).abs() < 1.0);
+        // The outer one moved past the inner one: its cells take no click, the row under
+        // them shows.
+        let d = draw(out.max[1], 0.0);
+        assert!(shown(&d, 2).is_none() && shown(&d, 3).is_none() && shown(&d, 4).is_some());
+    }
+
+    /// A style as a plugin writes it.
+    fn css(json: serde_json::Value) -> pecofence_plugin_host::view::Style {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// A row inside the container at `parent` (None: a container itself, or a top-level row).
+    fn in_container<'a>(
+        text: &'a str,
+        clickable: bool,
+        parent: Option<usize>,
+        style: Option<&'a pecofence_plugin_host::view::Style>,
+    ) -> ScriptRowDraw<'a> {
+        ScriptRowDraw {
+            parent,
+            style,
+            ..script_row(text, clickable)
+        }
+    }
+
+    fn container<'a>(
+        parent: Option<usize>,
+        clickable: bool,
+        style: Option<&'a pecofence_plugin_host::view::Style>,
+    ) -> ScriptRowDraw<'a> {
+        ScriptRowDraw {
+            container: true,
+            key: 7,
+            ..in_container("", clickable, parent, style)
+        }
+    }
+
+    /// The row whose area holds the point, as the app finds it: the record painted last there.
+    fn row_at(drawn: &ScriptDrawn, x: f32, y: f32) -> Option<usize> {
+        let at = drawn.painted.at(x, y)?;
+        Some(drawn.painted.items[at].row)
+    }
+
+    fn area(drawn: &ScriptDrawn, row: usize) -> Rect {
+        drawn
+            .hits()
+            .iter()
+            .find(|h| h.0 == row)
+            .map(|h| h.2)
+            .unwrap()
+    }
+
+    #[test]
+    fn rows_in_a_column_container_are_their_own_boxes_with_only_the_gap_between_them() {
+        // A row's box in a container is its content's: no plate's inset round it. With a gap of
+        // 6 the rows stand at the pitch of top-level rows.
+        let column = css(serde_json::json!({ "flexDirection": "column", "gap": 6 }));
+        let long = "a long text that wraps onto several lines in a fence that is this narrow, as a row does";
+        let texts = ["one", long, "three"];
+        // And a to-do, a text with a bar under it, pieces of one line and a blurred text.
+        let pieces = [
+            Span {
+                text: "CPU ".into(),
+                ..Span::default()
+            },
+            Span {
+                text: "23%".into(),
+                bold: true,
+                ..Span::default()
+            },
+        ];
+        let more = |parent: Option<usize>| {
+            let row = |text: &'static str| in_container(text, true, parent, None);
+            [
+                ScriptRowDraw {
+                    todo: Some(false),
+                    ..row("a to-do")
+                },
+                ScriptRowDraw {
+                    progress: Some(0.4),
+                    ..row("a bar under it")
+                },
+                ScriptRowDraw {
+                    spans: &pieces,
+                    ..row("")
+                },
+                ScriptRowDraw {
+                    blur: true,
+                    ..row("a secret")
+                },
+            ]
+        };
+        let mut plain = vec![script_row("first", false)];
+        plain.extend(texts.iter().map(|t| script_row(t, true)));
+        plain.extend(more(None));
+        let mut boxed = vec![
+            script_row("first", false),
+            container(None, false, Some(&column)),
+        ];
+        boxed.extend(texts.iter().map(|t| in_container(t, true, Some(1), None)));
+        boxed.extend(more(Some(1)));
+        let (a, _) = drawn_scrolled(300.0, 400.0, &plain, 0, 0.0, None);
+        let (b, _) = drawn_scrolled(300.0, 400.0, &boxed, 0, 0.0, None);
+        // A top-level row's area is its plate, 6 past its text at the sides and 3 over and
+        // under it; the container (a control) stands 2 further under the row before it.
+        let further = SCRIPT_CONTROL_GAP;
+        for i in 1..=7 {
+            let (top, inside) = (area(&a, i), area(&b, i + 1));
+            let same = |x: f32, y: f32| (x - y).abs() < 0.01;
+            assert!(
+                same(top.left + SCRIPT_ROW_PAD_X, inside.left)
+                    && same(top.right - SCRIPT_ROW_PAD_X, inside.right),
+                "row {i}: {top:?} at top level, {inside:?} in the container"
+            );
+            assert!(
+                same(top.top + SCRIPT_ROW_PAD_Y + further, inside.top)
+                    && same(top.bottom - SCRIPT_ROW_PAD_Y + further, inside.bottom),
+                "row {i}: {top:?}, {inside:?}"
+            );
+        }
+        assert!((a.band.content + further - b.band.content).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_plugins_to_do_rows_are_as_tall_as_a_control_and_touch_and_a_script_fences_keep_their_distances()
+     {
+        let todo = |text: &'static str, check: bool| ScriptRowDraw {
+            todo: Some(false),
+            check,
+            ..script_row(text, true)
+        };
+        let rows = |check: bool| {
+            [
+                script_row("first", true),
+                todo("a", check),
+                todo("b", check),
+                todo("c", check),
+            ]
+        };
+        let (plugin, _) = drawn_scrolled(300.0, 400.0, &rows(true), 0, 0.0, None);
+        let (script, _) = drawn_scrolled(300.0, 400.0, &rows(false), 0, 0.0, None);
+        let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+        // A to-do row's area is the row, as tall as a control, and the next one touches it.
+        for i in 1..=3 {
+            let row = area(&plugin, i);
+            assert!(near(row.bottom - row.top, CONTROL_H), "{row:?}");
+        }
+        for i in 2..=3 {
+            let (above, row) = (area(&plugin, i - 1), area(&plugin, i));
+            assert!(near(row.top, above.bottom), "{above:?}, {row:?}");
+        }
+        // The first one is a control under a text row: 8 from the text row's own height.
+        let (text, first) = (area(&plugin, 0), area(&plugin, 1));
+        let gap = 2.0 * SCRIPT_ROW_PAD_Y + SCRIPT_CONTROL_GAP;
+        assert!(
+            near(first.top, text.bottom - SCRIPT_ROW_PAD_Y + gap),
+            "{text:?}, {first:?}"
+        );
+        // A script fence's to-do rows are text rows: one after the other, as tall as a row
+        // (the first row's area is cut at the content's top edge).
+        let step = area(&script, 1).bottom - area(&script, 1).top;
+        assert!(step < CONTROL_H, "{step}");
+        for i in 2..=3 {
+            let (above, row) = (area(&script, i - 1), area(&script, i));
+            assert!(
+                near(row.top, above.bottom) && near(row.bottom - row.top, step),
+                "{above:?}, {row:?}"
+            );
+        }
+    }
+
+    /// A text in a container whose blur a later view turns on shows as a smudge. The boxes of a
+    /// container are kept for its content, and a view that only turns a row's blur on has
+    /// the same content: the kept box holds the text a blur draws for every text. (It held
+    /// it only for a row that was blurred when the box was made, and the row drew nothing.)
+    #[test]
+    fn a_text_in_a_container_that_a_later_view_blurs_is_drawn_blurred() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let target = gpu.create_render_target(200, 60).unwrap();
+        let (chrome, theme) = (FenceChrome::new().unwrap(), Theme::dark());
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let rows = |blur: bool| {
+            [
+                container(None, false, Some(&column)),
+                ScriptRowDraw {
+                    blur,
+                    ..in_container("a secret text", false, Some(0), None)
+                },
+            ]
+        };
+        let draw = |rows: &[ScriptRowDraw<'_>]| {
+            let bar = |_: ScriptBand| None;
+            let scroll = ScriptScroll {
+                pinned_rows: 0,
+                offset: 0.0,
+                follow_row: None,
+                bar: &bar,
+                old_sizes: false,
+                thumbs: 1.0,
+            };
+            target
+                .draw(|s| {
+                    s.clear(ColorF::TRANSPARENT);
+                    chrome.draw_script(
+                        s,
+                        &theme,
+                        1.0,
+                        200.0,
+                        60.0,
+                        1,
+                        rows,
+                        &[],
+                        None,
+                        &bitmaps,
+                        "",
+                        "",
+                        &scroll,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            target.read_pixels().unwrap()
+        };
+        let (sharp, smudge) = (draw(&rows(false)), draw(&rows(true)));
+        let most = |pixels: &[u8]| pixels.chunks(4).map(|p| p[3]).max().unwrap();
+        // Something is drawn, and it is fainter at its strongest than the sharp text.
+        assert!(most(&smudge) > 0, "the blurred text drew nothing");
+        assert!(
+            most(&smudge) < most(&sharp),
+            "{} {}",
+            most(&smudge),
+            most(&sharp)
+        );
+    }
+
+    /// A to-do row under the pointer: its box answers (it fills), as a check box, and no
+    /// plate lies behind the row, in a plugin's view and in a script fence's.
+    #[test]
+    fn a_to_do_row_answers_the_pointer_with_its_box_alone() {
+        let (w, h) = (200usize, 60usize);
+        let changed = |check: bool| {
+            let rows = [ScriptRowDraw {
+                todo: Some(false),
+                check,
+                ..script_row("task", true)
+            }];
+            let rest = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None).2;
+            HOVER.set(Some((0, 0)));
+            let over = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None).2;
+            HOVER.set(None);
+            let differ = |x: usize, y: usize| {
+                let at = (y * w + x) * 4;
+                rest[at..at + 4] != over[at..at + 4]
+            };
+            let columns = (0..w).filter(|x| (0..h).any(|y| differ(*x, y)));
+            columns.collect::<Vec<usize>>()
+        };
+        // The box is 16 across and starts at the content's left edge.
+        for check in [true, false] {
+            let columns = changed(check);
+            let (first, last) = (columns[0] as f32, columns[columns.len() - 1] as f32);
+            assert!(
+                first >= NOTE_PAD_X - 1.0 && last <= NOTE_PAD_X + 17.0,
+                "{check} {columns:?}"
+            );
+        }
+    }
+
+    /// A view with 0.5.6's sizes (a plugin that declares less than 0.5.7): a box is its text
+    /// with 4 DIPs over and under it whatever its lines, and every row starts 6 under the one
+    /// before it, a box too. The rows end higher than with today's sizes.
+    #[test]
+    fn a_view_with_the_old_sizes_keeps_what_0_5_6_measured() {
+        let boxed = |lines: usize| {
+            let mut row = script_row("", true);
+            row.line = Some(("text", "", lines));
+            row
+        };
+        let rows = [
+            script_row("first", true),
+            boxed(1),
+            boxed(3),
+            script_row("last", true),
+        ];
+        let new = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None).0;
+        OLD_SIZES.set(true);
+        let old = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None).0;
+        OLD_SIZES.set(false);
+        let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+        let at = |i: usize| area(&old, i);
+        // (A text row's area reaches half the distance to its neighbours; a box's is its frame.)
+        let line = at(3).height() - 2.0 * SCRIPT_ROW_PAD_Y;
+        let pads = 2.0 * controls::OLD_FIELD_PAD_Y;
+        assert!(near(at(1).height(), line + pads), "{:?}", at(1));
+        assert!(near(at(2).height(), 3.0 * line + pads), "{:?}", at(2));
+        assert!(near(at(1).top, at(0).bottom + SCRIPT_ROW_PAD_Y));
+        assert!(near(at(2).top, at(1).bottom + 2.0 * SCRIPT_ROW_PAD_Y));
+        assert!(near(at(3).top, at(2).bottom + SCRIPT_ROW_PAD_Y));
+        assert!(near(old.rows_end, at(3).bottom - SCRIPT_ROW_PAD_Y));
+        assert!(
+            old.rows_end < new.rows_end,
+            "{} {}",
+            old.rows_end,
+            new.rows_end
+        );
+    }
+
+    #[test]
+    fn a_containers_areas_are_cut_to_the_boxes_above_and_the_last_painted_is_found_first() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let short = css(serde_json::json!(
+            { "height": 40, "flexDirection": "column", "padding": 8, "overflow": "hidden" }
+        ));
+        let open =
+            css(serde_json::json!({ "height": 40, "flexDirection": "column", "padding": 8 }));
+        let tall = css(serde_json::json!({ "width": 60, "flexShrink": 0 }));
+        let side = css(serde_json::json!({ "flex": 1 }));
+        // A card that does not say `overflow: "hidden"` cuts nothing: its text can be clicked
+        // as far as it is painted.
+        let loose = [
+            container(None, false, Some(&column)),
+            container(Some(0), true, Some(&open)),
+            in_container("aaaa bbbb cccc dddd eeee", true, Some(1), Some(&tall)),
+        ];
+        let (d, _) = drawn_scrolled(300.0, 400.0, &loose, 0, 0.0, None);
+        assert!(area(&d, 2).bottom > area(&d, 1).bottom + 20.0);
+        // 0: the top-level column; 1: a card 40 tall with 8 of padding that hides what overflows
+        // it; 2: a text of several lines in it, taller than the card; 3: a row under the card;
+        // 4: a line of two.
+        let rows = [
+            container(None, false, Some(&column)),
+            container(Some(0), true, Some(&short)),
+            in_container("aaaa bbbb cccc dddd eeee", true, Some(1), Some(&tall)),
+            in_container("under", true, Some(0), None),
+            container(Some(0), false, None),
+            in_container("left", true, Some(4), Some(&side)),
+            in_container("right", true, Some(4), Some(&side)),
+        ];
+        let (d, _) = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None);
+        let (card, text, under) = (area(&d, 1), area(&d, 2), area(&d, 3));
+        // The text is taller than the card; what is painted and can be clicked of it ends there.
+        assert!((card.bottom - card.top - 40.0).abs() < 0.01, "{card:?}");
+        assert!(
+            (text.bottom - card.bottom).abs() < 0.01,
+            "{text:?} in {card:?}"
+        );
+        assert!((under.top - card.bottom).abs() < 0.01);
+        // In the card: over the text the text is found, beside it the card.
+        assert_eq!(row_at(&d, text.left + 5.0, text.top + 5.0), Some(2));
+        assert_eq!(row_at(&d, text.right + 20.0, card.top + 20.0), Some(1));
+        // Under the card, where the text's lines would be: the row.
+        assert_eq!(row_at(&d, text.left + 5.0, under.top + 5.0), Some(3));
+        // Two side by side share an edge and no pixel.
+        let (left, right) = (area(&d, 5), area(&d, 6));
+        assert!((left.right - right.left).abs() < 0.01 && left.left < right.left);
+        assert_eq!(row_at(&d, left.right - 0.5, left.top + 5.0), Some(5));
+        assert_eq!(row_at(&d, right.left + 0.5, left.top + 5.0), Some(6));
+    }
+
+    #[test]
+    fn a_container_scrolls_with_the_rows_and_gives_the_wheel_its_stops() {
+        // (Its rows a row's pitch apart: the gap of top-level rows of text.)
+        let column = css(serde_json::json!({ "flexDirection": "column", "gap": 6 }));
+        let names: Vec<String> = (0..30).map(|i| format!("Day {i}")).collect();
+        // Two pinned rows, the pane (row 2) and a container of thirty rows under it, a row after.
+        let mut rows = vec![
+            script_row("pinned", true),
+            script_row("pinned too", true),
+            script_row("pane", true),
+        ];
+        rows.push(container(None, false, Some(&column)));
+        rows.extend(names.iter().map(|n| in_container(n, true, Some(3), None)));
+        rows.push(script_row("after", true));
+        let (top, band) = drawn_scrolled(320.0, 300.0, &rows, 2, 0.0, None);
+        let band = band.unwrap();
+        // The band starts at the pane row and holds the container: 30 rows of 22 and two more.
+        let step = top.row_step;
+        // (The band ends on a line's top: less than a row more.)
+        assert!(
+            (band.content - 32.0 * step).abs() < step,
+            "{band:?}, a row is {step}"
+        );
+        // A stop for each row of the container, a row apart, in order.
+        let inside: Vec<f32> = top
+            .tops
+            .iter()
+            .copied()
+            .filter(|t| *t >= step - 0.5)
+            .collect();
+        assert!(inside.len() >= 31, "{:?}", top.tops);
+        assert!(inside.windows(2).all(|w| w[1] > w[0]));
+        assert!((inside[1] - inside[0] - step).abs() < 0.01, "{inside:?}");
+        // Scrolled by five rows: the rows of the container moved up by that, the pinned stayed,
+        // and only what shows in the band can be clicked.
+        let (moved, _) = drawn_scrolled(320.0, 300.0, &rows, 2, 5.0 * step, None);
+        assert_eq!(area(&moved, 0), area(&top, 0));
+        assert!((area(&moved, 9).top - (area(&top, 9).top - 5.0 * step)).abs() < 0.01);
+        assert!(
+            moved
+                .hits()
+                .iter()
+                .all(|h| h.0 < 2 || h.2.top >= band.top - 0.01)
+        );
+        assert!(
+            !moved.hits().iter().any(|h| h.0 == 5),
+            "a row scrolled out has no area"
+        );
+        // The row after a follow marker is the whole container: its place is reported.
+        let (followed, _) = drawn_scrolled(320.0, 300.0, &rows, 2, 0.0, Some(3));
+        let (at, h) = followed.follow.unwrap();
+        // (A container is a control: it stands 2 further under the pane row.)
+        assert!(
+            (at - step - SCRIPT_CONTROL_GAP).abs() < 0.01 && (h - 30.0 * step).abs() < 0.01,
+            "{at} {h}"
+        );
+    }
+
+    #[test]
+    fn a_containers_boxes_are_computed_once_for_the_same_content_and_width() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let target = gpu.create_render_target(300, 300).unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let (theme, bitmaps) = (
+            Theme::dark(),
+            RefCell::new(crate::bitmaps::BitmapCache::new()),
+        );
+        let wrap = css(serde_json::json!({ "flexWrap": "wrap", "gap": 8 }));
+        let card = css(
+            serde_json::json!({ "flex": "1 1 120px", "padding": 6, "border": "1px solid ButtonBorder" }),
+        );
+        let one_line = css(
+            serde_json::json!({ "overflow": "hidden", "whiteSpace": "nowrap", "textOverflow": "ellipsis" }),
+        );
+        let rows = [
+            container(None, false, Some(&wrap)),
+            in_container(
+                "a card's text that is longer than its card",
+                true,
+                Some(0),
+                Some(&card),
+            ),
+            in_container(
+                "a name that does not fit its room at all",
+                false,
+                Some(0),
+                Some(&one_line),
+            ),
+        ];
+        let draw = |width: f32, offset: f32, hover: &[((usize, usize), f32)]| {
+            let bar = |_: ScriptBand| None;
+            let scroll = ScriptScroll {
+                pinned_rows: 0,
+                offset,
+                follow_row: None,
+                bar: &bar,
+                old_sizes: false,
+                thumbs: 1.0,
+            };
+            target
+                .draw(|s| {
+                    chrome.draw_script(
+                        s, &theme, 1.0, width, 300.0, 1, &rows, hover, None, &bitmaps, "", "",
+                        &scroll,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            chrome.flex_computed()
+        };
+        assert_eq!(draw(300.0, 0.0, &[]), 1);
+        // A hover frame and a scrolled frame: nothing is computed.
+        assert_eq!(draw(300.0, 0.0, &[((1, 0), 0.5)]), 1);
+        assert_eq!(draw(300.0, 12.0, &[]), 1);
+        // Another width: once more; back at the first: kept.
+        assert_eq!(draw(260.0, 0.0, &[]), 2);
+        assert_eq!(draw(300.0, 0.0, &[]), 2);
+    }
+
+    /// One `FenceChrome` draws every fence. A form of twelve lines (twelve containers, more
+    /// than the eight whose boxes were kept before) lays its boxes out once, also while
+    /// another fence's view is drawn in between; and what is kept has a bound: of views drawn
+    /// one after the other the boxes used longest ago go.
+    #[test]
+    fn the_boxes_of_every_container_in_view_are_kept_and_the_oldest_go_past_the_bound() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let target = gpu.create_render_target(300, 300).unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let (theme, bitmaps) = (
+            Theme::dark(),
+            RefCell::new(crate::bitmaps::BitmapCache::new()),
+        );
+        let draw = |rows: &[ScriptRowDraw<'_>]| {
+            let bar = |_: ScriptBand| None;
+            let scroll = ScriptScroll {
+                pinned_rows: 0,
+                offset: 0.0,
+                follow_row: None,
+                bar: &bar,
+                old_sizes: false,
+                thumbs: 1.0,
+            };
+            target
+                .draw(|s| {
+                    chrome.draw_script(
+                        s,
+                        &theme,
+                        1.0,
+                        300.0,
+                        300.0,
+                        1,
+                        rows,
+                        &[],
+                        None,
+                        &bitmaps,
+                        "",
+                        "",
+                        &scroll,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            chrome.flex_computed()
+        };
+        let line = css(serde_json::json!({ "flexDirection": "row", "gap": 6 }));
+        // A view of `lines` containers (their keys from `key` on), each a label and a value.
+        let labels: Vec<String> = (0..12).map(|i| format!("label {i}")).collect();
+        let form = |key: u64, lines: usize| {
+            let mut rows = Vec::new();
+            for (i, label) in labels.iter().take(lines).enumerate() {
+                let at = rows.len();
+                rows.push(ScriptRowDraw {
+                    key: key + i as u64,
+                    ..container(None, false, Some(&line))
+                });
+                rows.push(in_container(label, false, Some(at), None));
+                rows.push(in_container("value", false, Some(at), None));
+            }
+            rows
+        };
+        let (twelve, other) = (form(100, 12), form(200, 5));
+        assert_eq!(draw(&twelve), 12);
+        assert_eq!(draw(&twelve), 12, "the second frame lays out nothing");
+        // Another fence's view, and both in turn.
+        assert_eq!(draw(&other), 17);
+        assert_eq!(draw(&twelve), 17);
+        assert_eq!(draw(&other), 17);
+        // Nine views of one container of 500 rows each: 4,509 rows of boxes, more than are
+        // kept. The latest view's boxes are there, the first one's went.
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let texts: Vec<String> = (0..500).map(|i| format!("row {i}")).collect();
+        let tall = |key: u64| {
+            let mut rows = vec![ScriptRowDraw {
+                key,
+                ..container(None, false, Some(&column))
+            }];
+            rows.extend(texts.iter().map(|t| in_container(t, false, Some(0), None)));
+            rows
+        };
+        for key in 300..309 {
+            assert_eq!(draw(&tall(key)), 18 + (key - 300));
+        }
+        assert_eq!(draw(&tall(308)), 26);
+        assert_eq!(draw(&tall(300)), 27, "the boxes used longest ago went");
     }
 
     /// A clickable text cell, as a script writes `text | action=x`.
@@ -7690,15 +9595,162 @@ mod tests {
             under,
             blur: false,
             hover: false,
-            field: None,
+            mark: CellMark::Check,
+            button: None,
+            line: 0.0,
+            radius: None,
+            glyph: 0.0,
+            shape: CellShape::Plain,
         }
     }
 
+    /// A command cell wears its quiet plate at rest, inside the cell's own area; a cell of one
+    /// glyph has nothing at rest and a square of at most 28 round it under the pointer.
+    #[test]
+    fn a_command_cell_has_its_plate_at_rest_and_a_glyph_its_square_under_the_pointer() {
+        let (w, h) = (200usize, 60usize);
+        let picture = |shape: CellShape, text: &'static str, over: bool| {
+            let cells = [
+                ScriptCellDraw {
+                    shape,
+                    ..text_cell(text, false, false)
+                },
+                ScriptCellDraw {
+                    clickable: false,
+                    ..text_cell("beside", false, false)
+                },
+            ];
+            let rows = [ScriptRowDraw {
+                cells: &cells,
+                ..script_row("", false)
+            }];
+            HOVER.set(over.then_some((0, 0)));
+            let (drawn, _, pixels) = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None);
+            HOVER.set(None);
+            let area = drawn.hits().iter().find(|h| h.1 == 0).unwrap().2;
+            (area, pixels)
+        };
+        // The box round the pixels in which two pictures differ.
+        let differ = |a: &[u8], b: &[u8]| {
+            let at = |x: usize, y: usize| (y * w + x) * 4;
+            let cells = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+            let other: Vec<(usize, usize)> = cells
+                .filter(|(x, y)| a[at(*x, *y)..at(*x, *y) + 4] != b[at(*x, *y)..at(*x, *y) + 4])
+                .collect();
+            let xs = other.iter().map(|p| p.0 as f32);
+            let ys = other.iter().map(|p| p.1 as f32);
+            (!other.is_empty()).then(|| Rect {
+                left: xs.clone().fold(f32::MAX, f32::min),
+                top: ys.clone().fold(f32::MAX, f32::min),
+                right: xs.fold(0.0, f32::max) + 1.0,
+                bottom: ys.fold(0.0, f32::max) + 1.0,
+            })
+        };
+        let (area, plain) = picture(CellShape::Plain, "Copy", false);
+        let (_, command) = picture(CellShape::Command, "Copy", false);
+        let plate = differ(&plain, &command).expect("a command has a plate at rest");
+        assert!(
+            plate.left >= area.left - 0.5
+                && plate.right <= area.right + 0.5
+                && plate.top >= area.top
+                && plate.bottom <= area.bottom
+                && plate.width() > area.width() - 2.0,
+            "{plate:?} in {area:?}"
+        );
+        let (_, plain) = picture(CellShape::Plain, "+", false);
+        let (_, rest) = picture(CellShape::Glyph, "+", false);
+        let (_, over) = picture(CellShape::Glyph, "+", true);
+        assert!(differ(&plain, &rest).is_none());
+        let square = differ(&rest, &over).expect("a glyph has a square under the pointer");
+        assert!(
+            square.width() <= 28.0 && square.height() <= 28.0 && square.width() > 12.0,
+            "{square:?}"
+        );
+    }
+
+    /// A row of cells inside a column container stands where the same row stands at top level:
+    /// every cell's area, and where the row after it begins, in a wide fence and in one so
+    /// narrow that the cells go on to a second line.
+    #[test]
+    fn a_row_of_cells_in_a_container_stands_where_a_top_level_one_stands() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let cells = [
+            text_cell("Play", false, false),
+            text_cell("a longer button", false, false),
+            ScriptCellDraw {
+                checkbox: Some(true),
+                ..text_cell("Check", false, false)
+            },
+        ];
+        let with_slider = [
+            text_cell("Vol", false, false),
+            ScriptCellDraw {
+                slider: Some(0.4),
+                ..text_cell("", false, false)
+            },
+            text_cell("40%", false, false),
+        ];
+        let mut tall = Vec::new();
+        for (width, cells) in [(320.0, &cells), (150.0, &cells), (320.0, &with_slider)] {
+            let top = ScriptRowDraw {
+                cells,
+                ..script_row("", false)
+            };
+            let flat = [script_row("first", true), top, script_row("after", true)];
+            let inner = ScriptRowDraw {
+                cells,
+                ..in_container("", false, Some(1), None)
+            };
+            let boxed = [
+                script_row("first", true),
+                container(None, false, Some(&column)),
+                inner,
+                script_row("after", true),
+            ];
+            let (flat, boxed) = (rows_drawn(width, &flat), rows_drawn(width, &boxed));
+            // As painted: a plate may reach a DIP out of its container's box, which cuts only
+            // where the pointer finds it.
+            let part = |drawn: &ScriptDrawn, row: usize, part: Part| {
+                let found = (drawn.painted.items.iter()).find(|p| p.row == row && p.part == part);
+                found
+                    .map(|p| p.rect)
+                    .unwrap_or_else(|| panic!("no record of {row}, {part:?}"))
+            };
+            for c in 0..cells.len() {
+                let (a, b) = (
+                    part(&flat, 1, Part::Cell(c)),
+                    part(&boxed, 2, Part::Cell(c)),
+                );
+                // (A container is a control: it stands 2 further under the row before it,
+                // and so does the row after it.)
+                let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+                assert!(
+                    near(a.left, b.left)
+                        && near(a.top + SCRIPT_CONTROL_GAP, b.top)
+                        && near(a.right, b.right)
+                        && near(a.bottom + SCRIPT_CONTROL_GAP, b.bottom),
+                    "width {width}, cell {c}: {a:?} at top level, {b:?} in the container"
+                );
+            }
+            let after = part(&flat, 2, Part::Row).top;
+            let after_boxed = part(&boxed, 3, Part::Row).top;
+            assert!(
+                (after + 2.0 * SCRIPT_CONTROL_GAP - after_boxed).abs() < 0.01,
+                "width {width}: {after} {after_boxed}"
+            );
+            tall.push(after);
+        }
+        assert!(
+            tall[1] > tall[0] + 10.0,
+            "the cells wrap in the narrow fence: {tall:?}"
+        );
+    }
+
     /// The areas of the clickable cells of one row of `cells` in a fence `width` DIPs wide.
-    fn cells_hits(width: f32, cells: &[ScriptCellDraw<'_>]) -> Vec<ScriptHit> {
+    fn cells_hits(width: f32, cells: &[ScriptCellDraw<'_>]) -> Vec<(usize, usize, Rect)> {
         let mut row = script_row("", false);
         row.cells = cells;
-        rows_drawn(width, &[row]).hits
+        rows_drawn(width, &[row]).hits()
     }
 
     /// `rows` drawn in a fence `width` x 400 DIPs.
@@ -7713,12 +9765,12 @@ mod tests {
     fn plugin_rows_take_their_heights_and_report_the_pointer() {
         let chart = Chart {
             values: vec![1.0, 3.0, 2.0],
-            color: None,
             height: Some(50.0),
+            ..Chart::default()
         };
         let canvas = Canvas {
             height: 70.0,
-            draw: Vec::new(),
+            ..Canvas::default()
         };
         let mut rows = vec![
             script_row("secret", false),
@@ -7733,7 +9785,7 @@ mod tests {
         rows[2].canvas = Some((&canvas, &[]));
         rows[2].hover = true;
         rows[3].line = Some(("", "Type here", 1));
-        let hits = rows_drawn(320.0, &rows).hits;
+        let hits = rows_drawn(320.0, &rows).hits();
         let size = |i: usize| {
             hits.iter()
                 .find(|h| h.0 == i)
@@ -7751,13 +9803,64 @@ mod tests {
         let tall = |lines: usize| {
             let mut boxed = script_row("", true);
             boxed.line = Some((&long, "", lines));
-            rows_drawn(320.0, &[boxed]).hits[0].2.height()
+            rows_drawn(320.0, &[boxed]).hits()[0].2.height()
         };
+        // One line is as tall as a control; more lines stand in a frame of 6 DIPs over
+        // them and 7 under them.
         let (one, two, four) = (field.height(), tall(2), tall(4));
+        let line = (four - two) / 2.0;
         assert!(
-            ((four - one) - 3.0 * (two - one)).abs() < 0.5 && two > one,
+            one == CONTROL_H && two > one && (two - 2.0 * line - 13.0).abs() < 0.5,
             "{one} {two} {four}"
         );
+    }
+
+    /// HTML's button: its plate is its cell, as tall as a control, with the text 12 DIPs in
+    /// from its sides, starting where a text box's frame starts. A plain button's plate
+    /// reaches 7 DIPs past its text and is as tall as a row. A button with an icon alone is
+    /// a square.
+    #[test]
+    fn a_button_is_a_plate_as_tall_as_a_control() {
+        let button = [ScriptCellDraw {
+            button: Some(ButtonKind::Accent),
+            line: CONTROL_H,
+            align: 0.5,
+            ..text_cell("Save and close", false, false)
+        }];
+        let plain = [text_cell("Save and close", false, false)];
+        let short = [ScriptCellDraw {
+            button: Some(ButtonKind::Standard),
+            line: CONTROL_H,
+            ..text_cell("OK", false, false)
+        }];
+        let tool = [ScriptCellDraw {
+            button: Some(ButtonKind::Quiet),
+            line: 32.0,
+            ..text_cell("\u{E768}", false, false)
+        }];
+        let plate = |cells: &[ScriptCellDraw<'_>]| {
+            let row = ScriptRowDraw {
+                cells,
+                ..script_row("", false)
+            };
+            let drawn = rows_drawn(320.0, &[row]);
+            let cell = (drawn.painted.items.iter()).find(|p| p.part == Part::Cell(0));
+            cell.map(|p| p.rect).expect("the cell's record")
+        };
+        let (plain, button) = (plate(&plain), plate(&button));
+        assert_eq!((button.left, button.height()), (NOTE_PAD_X, CONTROL_H));
+        let text = plain.width() - 14.0;
+        assert!(
+            (button.width() - text - 24.0).abs() < 0.01 && plain.height() < CONTROL_H,
+            "{plain:?} {button:?}"
+        );
+        // A short label makes a short button: its text and the padding, no least width.
+        let (short, tool) = (plate(&short), plate(&tool));
+        assert!(
+            short.height() == CONTROL_H && short.width() > 24.0 && short.width() < 64.0,
+            "{short:?}"
+        );
+        assert_eq!((tool.width(), tool.height()), (32.0, 32.0));
     }
 
     #[test]
@@ -7837,14 +9940,14 @@ mod tests {
         assert_eq!(band.top + band.height, 300.0);
         assert!(band.content > band.height, "40 rows do not fit: {band:?}");
         // Only what shows can be clicked: the pinned rows, then the band's first rows.
-        let rows_at = |d: &ScriptDrawn| d.hits.iter().map(|h| h.0).collect::<Vec<_>>();
+        let rows_at = |d: &ScriptDrawn| d.hits().iter().map(|h| h.0).collect::<Vec<_>>();
         let top_rows = rows_at(&still);
         assert_eq!(&top_rows[..3], &[0, 1, 2]);
         assert!(
             top_rows.contains(&4) && !top_rows.contains(&42),
             "{top_rows:?}"
         );
-        for (_, _, r) in &still.hits {
+        for (_, _, r) in &still.hits() {
             assert!(r.bottom <= 300.0, "nothing past the fence's bottom");
         }
         // Scrolled by 200: the pinned rows are where they were, the band's rows moved up.
@@ -7854,7 +9957,7 @@ mod tests {
             moved.band.content, band.content,
             "the rows' height is the same"
         );
-        let first_pinned = |d: &ScriptDrawn| d.hits.iter().find(|h| h.0 == 0).map(|h| h.2.top);
+        let first_pinned = |d: &ScriptDrawn| d.hits().iter().find(|h| h.0 == 0).map(|h| h.2.top);
         assert_eq!(first_pinned(&moved), first_pinned(&still));
         let moved_rows = rows_at(&moved);
         assert!(
@@ -7862,7 +9965,7 @@ mod tests {
             "row 4 scrolled out: {moved_rows:?}"
         );
         assert!(moved_rows.len() > 3);
-        for (row, _, r) in moved.hits.iter().filter(|h| h.0 >= 3) {
+        for (row, _, r) in moved.hits().iter().filter(|h| h.0 >= 3) {
             assert!(
                 r.top >= band.top - 0.01,
                 "row {row} under the pinned rows: {r:?}"
@@ -7879,7 +9982,7 @@ mod tests {
         let (plain, _) = script_drawn(300.0, 0.0, 0, None);
         assert_eq!(plain.band.top, 0.0);
         let (scrolled, _) = script_drawn(300.0, 60.0, 0, None);
-        let top_of = |d: &ScriptDrawn| d.hits.iter().find(|h| h.0 == 0).map(|h| h.2.top);
+        let top_of = |d: &ScriptDrawn| d.hits().iter().find(|h| h.0 == 0).map(|h| h.2.top);
         assert!(top_of(&plain).is_some());
         assert!(top_of(&scrolled).is_none(), "row 0 is 60 DIPs out of sight");
     }
@@ -8038,6 +10141,7 @@ mod tests {
             search_glyph: false,
             desktop_icon: true,
             locked: false,
+            view: false,
         };
         assert_eq!(both.title_x(), 16.0 + 2.0 * TitleDeco::ICON_W);
         let glyph = chrome.lone_desktop_box("2026", None, None, 1, Left, 300.0, both, 0.0, 36.0);
@@ -8053,7 +10157,7 @@ mod tests {
             (14.0, 16.0 + TitleDeco::ICON_W)
         );
         // The lone up button keeps its glyph's place with the Task View glyph after it.
-        let up = chrome.lone_up_box("2026", None, 1, Left, 300.0, (true, false), 0.0, 36.0);
+        let up = chrome.lone_up_box("2026", None, 1, Left, 300.0, both, 0.0, 36.0);
         assert_eq!(up.left, 14.0);
     }
 
@@ -8120,6 +10224,56 @@ mod tests {
         );
     }
 
+    /// A rolled title row as wide as its name (`rollUp.compactRolled`) has room for the tag.
+    #[test]
+    fn a_row_with_room_for_the_tag_shows_all_of_it_and_the_title() {
+        use pecofence_core::TitleAlign::Left;
+        let chrome = FenceChrome::new().unwrap();
+        for tag in [
+            ("", "rep", "2 / 11"),
+            ("类型：PDF", "季度报告", "3 / 40"),
+            ("", "a", ""),
+        ] {
+            for title in ["Work", "Files and documents"] {
+                let deco = TitleDeco::default();
+                let row = chrome.lone_title_width(title, None, 1, deco);
+                let w = chrome.row_with_tag(row, deco.end_w(), tag);
+                let fit = chrome
+                    .filter_tag_fit(w - deco.end_w(), 36.0, tag, None)
+                    .unwrap();
+                assert!(fit.whole(tag), "{title} {tag:?} at {w}: {fit:?}");
+                let (_, shown, _) =
+                    chrome.lone_title_place(title, None, Some(tag), 1, Left, w, deco, 0.0);
+                assert_eq!(shown, title, "{tag:?} at {w}");
+            }
+        }
+    }
+
+    /// Beside a left tab column the tag stands in the row above the content: right of the
+    /// column, and at the row's end, where a title row has its chevron.
+    #[test]
+    fn the_tag_beside_a_left_tab_column_stays_right_of_it() {
+        let chrome = FenceChrome::new().unwrap();
+        for width in [200.0, 250.0, 560.0, 1200.0] {
+            for rail in [96.0, 160.0] {
+                let Some(f) = chrome.rail_tag_fit(width, rail, ("", "rep", "2 / 11")) else {
+                    assert!(width - rail < 80.0, "{width} with {rail}: no tag");
+                    continue;
+                };
+                assert!(f.rect.left >= rail, "{width} with {rail}: {f:?}");
+                assert_eq!(f.rect.right, width - 6.0, "{width} with {rail}: {f:?}");
+                let middle = (f.rect.top + f.rect.bottom) / 2.0;
+                assert_eq!(
+                    middle,
+                    RAIL_TOP + RAIL_ROW_H / 2.0,
+                    "the first tab's: {f:?}"
+                );
+            }
+        }
+        let whole = chrome.rail_tag_fit(560.0, 96.0, ("", "rep", "2 / 11"));
+        assert!(whole.unwrap().whole(("", "rep", "2 / 11")));
+    }
+
     /// At the minimum width a fence may be sized to, the title shows the start of its name:
     /// two characters and the ellipsis, never the ellipsis alone; a narrower row loses them.
     #[test]
@@ -8151,6 +10305,48 @@ mod tests {
             chrome.lone_title_place("工作", None, None, 1, Left, w, TitleDeco::default(), 0.0);
         assert_eq!(fitted, "工作");
         assert!(w < 16.0 + 40.0 + TITLE_RIGHT_RESERVE);
+    }
+
+    /// GitHub #185: the three marks of a cloud file are whole pictures at every size a mark is
+    /// drawn in (12 DIPs at 100 % to a third of the largest icon at 200 %): nothing in the
+    /// corners, the kept one mostly green, the one for "on this PC" white with green, the cloud
+    /// white with blue and no green.
+    #[test]
+    fn the_marks_of_cloud_files_are_whole_pictures_at_every_size() {
+        for px in [12u32, 15, 16, 18, 24, 32, 48, 64] {
+            let inks = |mark| {
+                let img = cloud_mark_image(mark, px);
+                assert_eq!((img.width, img.height), (px, px));
+                let pixels = img.bgra.as_chunks::<4>().0;
+                assert_eq!(pixels.len() as u32, px * px);
+                // Colours multiplied by their alpha, and an empty corner.
+                assert!(pixels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+                assert_eq!(pixels[0][3], 0, "{mark:?} at {px}");
+                let count =
+                    |is: fn(&[u8; 4]) -> bool| pixels.iter().filter(|p| is(p)).count() as u32;
+                (
+                    count(|p| p[1] > p[2].saturating_add(50) && p[1] > p[0].saturating_add(50)),
+                    count(|p| p[0] > p[2].saturating_add(60) && p[0] > p[1].saturating_add(30)),
+                    count(|p| p[..3].iter().all(|c| *c > 235)),
+                )
+            };
+            let (green, blue, white) = inks(CloudMark::Kept);
+            assert!(
+                green > px * px / 3 && blue == 0,
+                "kept at {px}: {green} {blue} {white}"
+            );
+            let kept_white = white;
+            let (green, blue, white) = inks(CloudMark::Here);
+            assert!(
+                green > px && blue == 0 && white > px * px / 12 && white > kept_white,
+                "here at {px}: {green} {blue} {white}"
+            );
+            let (green, blue, white) = inks(CloudMark::Online);
+            assert!(
+                green == 0 && blue > px && white > px * px / 12,
+                "online at {px}: {green} {blue} {white}"
+            );
+        }
     }
 
     /// The narrowest width counts what sits at the right end of the title row: a smart fence's
@@ -8220,6 +10416,75 @@ mod tests {
         );
     }
 
+    /// A fence of icons keeps the view button's 28 DIP place before the lock glyph's slot (or
+    /// the chevron's box) free: the name, a capsule and a filter tag end before it, and the
+    /// rolled count takes that place, so the name loses the larger of the two.
+    #[test]
+    fn a_fence_of_icons_keeps_the_view_buttons_place() {
+        use pecofence_core::TitleAlign::Left;
+        let chrome = FenceChrome::new().unwrap();
+        let chevron = TitleDeco::chevron_box(300.0, 36.0);
+        let lock = TitleDeco::lock_box(300.0, 36.0);
+        let icons = TitleDeco {
+            view: true,
+            ..TitleDeco::default()
+        };
+        let locked = TitleDeco {
+            locked: true,
+            ..icons
+        };
+        let long = "A long title that does not fit the row of this fence at all";
+        for (deco, right) in [(icons, chevron.left), (locked, lock.left)] {
+            let r = deco.view_box(300.0, 36.0);
+            assert_eq!((r.right, r.width(), r.height()), (right, 28.0, 28.0));
+            assert_eq!(r.top, TitleDeco::up_box(36.0).top);
+            let place = |tag, count, reserve| {
+                let (x, _, w) =
+                    chrome.lone_title_place(long, count, tag, 1, Left, 300.0, deco, reserve);
+                x + w
+            };
+            assert!(place(None, None, 0.0) <= r.left);
+            let capsule = chrome.count_capsule_box("128", 300.0 - deco.end_w(), 36.0);
+            assert!(capsule.right <= r.left && place(None, Some("128"), 0.0) <= capsule.left);
+            let tag = ("", "pdf", "3 / 31");
+            let fit = chrome.filter_tag_fit(300.0 - deco.end_w(), 36.0, tag, None);
+            let tag_r = fit.unwrap().rect;
+            assert!(tag_r.right <= r.left && place(Some(tag), None, 0.0) <= tag_r.left);
+            // The rolled count: narrower than the place it costs nothing more, wider the rest.
+            assert_eq!(place(None, None, 20.0), place(None, None, 0.0));
+            assert_eq!(place(None, None, 64.0), place(None, None, 0.0) - 36.0);
+        }
+    }
+
+    /// In a fence too narrow for the name's first two characters beside it the view button's
+    /// place gives way first, then the lock glyph's.
+    #[test]
+    fn the_view_buttons_place_gives_way_to_the_name() {
+        let chrome = FenceChrome::new().unwrap();
+        let title = "季度报告与工作计划";
+        let both = TitleDeco {
+            locked: true,
+            view: true,
+            ..TitleDeco::default()
+        };
+        let bare = chrome.lone_title_min_width(title, None, 1, TitleDeco::default());
+        for (width, want) in [
+            (bare, (false, false)),
+            (bare + 16.0, (true, false)),
+            (bare + 43.0, (true, false)),
+            (bare + 44.0, (true, true)),
+        ] {
+            let deco = chrome.lone_deco_in(title, None, 1, width, both);
+            assert_eq!((deco.locked, deco.view), want, "{width}");
+        }
+        // The left tab column: beside its chevron, none in a column too narrow for both.
+        let chevron = TitleDeco::rail_chevron_box(120.0, 300.0, 100.0, None);
+        let r = TitleDeco::rail_view_box(120.0, 300.0, 100.0, None).unwrap();
+        assert_eq!((r.left, r.top), (chevron.right, chevron.top + 2.0));
+        assert!(TitleDeco::rail_view_box(96.0, 300.0, 100.0, None).is_some());
+        assert!(TitleDeco::rail_view_box(80.0, 300.0, 100.0, None).is_none());
+    }
+
     /// A locked fence keeps the lock glyph's 16 DIP slot before the chevron's box free: the
     /// title, a smart fence's capsule and a filter tag end that much earlier; an unlocked fence
     /// gives its title the room.
@@ -8284,39 +10549,22 @@ mod tests {
             search_glyph: false,
             desktop_icon: false,
             locked: false,
+            view: false,
         };
         assert_eq!(up.title_x(), 16.0 + TitleDeco::ICON_W);
-        let left = chrome.lone_up_box("2026", None, 1, Left, 300.0, (false, false), 0.0, 36.0);
+        let left = chrome.lone_up_box("2026", None, 1, Left, 300.0, up, 0.0, 36.0);
         assert_eq!(
             (left.left, left.top, left.right, left.bottom),
             (14.0, 8.0, 34.0, 28.0)
         );
         // It moves with the title, which keeps clear of the rolled count.
-        let right = chrome.lone_up_box(
-            "2026",
-            None,
-            1,
-            Right,
-            300.0,
-            (false, false),
-            ROLLED_COUNT_W,
-            36.0,
-        );
+        let right = chrome.lone_up_box("2026", None, 1, Right, 300.0, up, ROLLED_COUNT_W, 36.0);
         assert!(right.left > left.left);
         assert!(right.right <= 300.0 - TITLE_RIGHT_RESERVE - ROLLED_COUNT_W);
         // And of a filter tag, as drawn (one layout for both).
         let tag = ("", "pdf", "3 / 31");
         let tag_r = chrome.filter_tag_fit(300.0, 36.0, tag, None).unwrap().rect;
-        let tagged = chrome.lone_up_box(
-            "2026",
-            Some(tag),
-            1,
-            Right,
-            300.0,
-            (false, false),
-            0.0,
-            36.0,
-        );
+        let tagged = chrome.lone_up_box("2026", Some(tag), 1, Right, 300.0, up, 0.0, 36.0);
         assert!(tagged.right <= tag_r.left, "{tagged:?} {tag_r:?}");
         // With the glyph hidden, the button stays at the far left.
         let hidden = TitleDeco {
@@ -8325,6 +10573,7 @@ mod tests {
             search_glyph: false,
             desktop_icon: false,
             locked: false,
+            view: false,
         };
         assert!(hidden.up_at_left());
         assert_eq!(hidden.title_x(), 16.0 + TitleDeco::UP_W);
@@ -8620,6 +10869,20 @@ mod tests {
         assert_eq!((r.left, r.top, r.right, r.bottom), (0.5, 0.5, 9.5, 9.5));
         assert_eq!(Px::new(0.0).hair(), 1.0);
         assert_eq!(Px::new(f32::NAN).scale, 1.0);
+    }
+
+    #[test]
+    fn a_typed_text_starts_on_a_whole_pixel_at_every_scale() {
+        // A box's text stands 27 DIPs in: 40.5 px at 150 %, where it starts at 41.
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            let at = typed_origin(Px::new(scale), 27.0, 35.6875);
+            for (v, from) in [(at.x, 27.0), (at.y, 35.6875)] {
+                let px = v * scale;
+                assert!((px - px.round()).abs() < 1e-3, "{scale}: {px}");
+                assert!((v - from).abs() <= 0.5 / scale + 1e-4, "{scale}: {v}");
+            }
+        }
+        assert_eq!(typed_origin(Px::new(1.5), 27.0, 0.0).x * 1.5, 41.0);
     }
 
     #[test]

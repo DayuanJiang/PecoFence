@@ -245,10 +245,260 @@ pub fn drive_kind(path: &Path) -> &'static str {
     }
 }
 
+windows_core::link!("advapi32.dll" "system" fn GetNamedSecurityInfoW(name: PCWSTR, kind: u32, info: u32, owner: *mut *mut core::ffi::c_void, group: *mut *mut core::ffi::c_void, dacl: *mut *mut core::ffi::c_void, sacl: *mut *mut u8, descriptor: *mut *mut core::ffi::c_void) -> u32);
+windows_core::link!("kernel32.dll" "system" fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void);
+const SE_FILE_OBJECT: u32 = 1;
+
+/// The integrity label on the folder `dir` itself, in fixed words: `low`, `medium`, `high`,
+/// `none` (no label, which counts as medium) or `unreadable`. Windows takes the files of a
+/// folder labelled low for files from the internet: every open from it asks ("打开文件 -
+/// 安全警告") or is refused ("Internet 安全设置阻止打开文件"), in File Explorer as in a fence
+/// (GitHub #282, feedback #363). Asks the disk: not for the UI thread.
+pub fn integrity_label(dir: &Path) -> &'static str {
+    const LABEL_SECURITY_INFORMATION: u32 = 0x10;
+    const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+    let name = to_wide(&dir.to_string_lossy());
+    let (mut sacl, mut descriptor) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut());
+    // SAFETY: the name is a terminated string; Windows writes a pointer into the descriptor
+    // it allocates, which is freed below.
+    let error = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(name.as_ptr()),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sacl,
+            &mut descriptor,
+        )
+    };
+    if error != 0 {
+        return "unreadable";
+    }
+    // SAFETY: `sacl` points into `descriptor` (or is null): an ACL header (8 bytes, the count
+    // of its entries at offset 4), then the entries; a label entry is header (4 bytes: type,
+    // flags, size), mask (4), then the SID: revision, count of sub-authorities, authority
+    // (6 bytes), the sub-authorities (4 bytes each), the last of which is the level.
+    unsafe {
+        let mut label = "none";
+        if !sacl.is_null() {
+            let count = sacl.add(4).cast::<u16>().read_unaligned();
+            let mut entry = sacl.add(8);
+            for _ in 0..count {
+                let size = entry.add(2).cast::<u16>().read_unaligned() as usize;
+                if *entry == SYSTEM_MANDATORY_LABEL_ACE_TYPE && size >= 20 {
+                    let sid = entry.add(8);
+                    let last = (*sid.add(1) as usize).max(1) - 1;
+                    label = match sid.add(8 + 4 * last).cast::<u32>().read_unaligned() {
+                        0..0x2000 => "low",
+                        0x2000..0x3000 => "medium",
+                        _ => "high",
+                    };
+                }
+                if size == 0 {
+                    break;
+                }
+                entry = entry.add(size);
+            }
+        }
+        LocalFree(descriptor);
+        label
+    }
+}
+
+/// What Windows makes of a file at an open that did not end in a program ([`open_facts`]),
+/// as numbers and booleans for the log (feedback #363: Windows' box about the Internet
+/// security settings; feedback #161: the kind's program).
+pub struct OpenFacts {
+    /// The security zone Windows counts the file to: 0 this computer, 1 local intranet,
+    /// 2 trusted sites, 3 internet, 4 restricted sites; -1 when Windows did not say.
+    pub zone: i32,
+    /// Windows' setting 「启动应用程序和不安全文件」 as it applies to the file: 0 allow, 1 ask,
+    /// 3 disable; -1 when Windows did not say. In zone 3 or 4, "ask" brings the security
+    /// warning or SmartScreen and "disable" the box that the file cannot be opened, for
+    /// programs and shortcuts, in File Explorer as in a fence.
+    pub launch: i32,
+    /// The file carries a `Zone.Identifier` stream (a download, or unpacked from one).
+    /// Without one, a zone other than 0 comes from where the file is: a network place, or a
+    /// low integrity label.
+    pub marked: bool,
+    /// The file's own integrity label is low ([`integrity_label`]).
+    pub low_label: bool,
+    /// The kind's verb has a command line (a program file and its arguments).
+    pub command: bool,
+    /// The program file of that command line is not there ([`kind_program_gone`]).
+    pub program_gone: bool,
+    /// The kind opens with an app of a package (a Store app).
+    pub app: bool,
+    /// The kind's verb is a handler object (`DelegateExecute`) and no command line.
+    pub handler_object: bool,
+}
+
+/// [`OpenFacts`] of `path`; `kind_of` is the file whose kind decides the program (a
+/// shortcut's target, else the file itself). Asks the disk, the registry and urlmon: for the
+/// thread of the open, after it failed.
+pub fn open_facts(path: &Path, kind_of: &Path) -> OpenFacts {
+    type Create = unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        u32,
+    ) -> HRESULT;
+    type MapUrlToZone =
+        unsafe extern "system" fn(*mut core::ffi::c_void, PCWSTR, *mut u32, u32) -> HRESULT;
+    type ProcessUrlAction = unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        PCWSTR,
+        u32,
+        *mut u32,
+        u32,
+        *const u8,
+        u32,
+        u32,
+        u32,
+    ) -> HRESULT;
+    type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
+    // IInternetSecurityManager's methods after IUnknown's three: SetSecuritySite,
+    // GetSecuritySite, MapUrlToZone, GetSecurityId, ProcessUrlAction.
+    const RELEASE: usize = 2;
+    const MAP_URL_TO_ZONE: usize = 5;
+    const PROCESS_URL_ACTION: usize = 7;
+    // "Launching applications and unsafe files"; no box of its own, the name is a file's.
+    const URLACTION_SHELL_EXECUTE_HIGHRISK: u32 = 0x1806;
+    const PUAF_NOUI_ISFILE: u32 = 0x1 | 0x2;
+    let (mut zone, mut launch) = (-1, -1);
+    let file = path_wide(path);
+    let urlmon = to_wide("urlmon.dll");
+    // SAFETY: a system library loaded by name from System32 (Windows' own open has loaded it
+    // already) and its documented export; the manager's table has the methods of
+    // IInternetSecurityManager in the order Windows fixes; the strings and the out values
+    // outlive the calls, and the manager is released once.
+    unsafe {
+        let dll = LoadLibraryExW(
+            PCWSTR(urlmon.as_ptr()),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32 as u32,
+        );
+        let create = (!dll.0.is_null())
+            .then(|| {
+                GetProcAddress(
+                    dll,
+                    windows_core::PCSTR(c"CoInternetCreateSecurityManager".as_ptr().cast()),
+                )
+            })
+            .flatten()
+            .map(|p| std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(p));
+        let mut manager = std::ptr::null_mut();
+        if let Some(create) = create
+            && create(std::ptr::null_mut(), &mut manager, 0).is_ok()
+            && !manager.is_null()
+        {
+            let table = *(manager as *const *const usize);
+            let map: MapUrlToZone = std::mem::transmute(*table.add(MAP_URL_TO_ZONE));
+            let action: ProcessUrlAction = std::mem::transmute(*table.add(PROCESS_URL_ACTION));
+            let release: Release = std::mem::transmute(*table.add(RELEASE));
+            let mut z = 0u32;
+            if map(manager, PCWSTR(file.as_ptr()), &mut z, 0).is_ok() {
+                zone = z as i32;
+            }
+            let mut policy = 0u32;
+            // S_OK allows, S_FALSE asks or refuses: the policy says which.
+            if action(
+                manager,
+                PCWSTR(file.as_ptr()),
+                URLACTION_SHELL_EXECUTE_HIGHRISK,
+                &mut policy,
+                size_of::<u32>() as u32,
+                std::ptr::null(),
+                0,
+                PUAF_NOUI_ISFILE,
+                0,
+            )
+            .is_ok()
+            {
+                launch = (policy & 0xF) as i32;
+            }
+            release(manager);
+        }
+    }
+
+    let query = |what: ASSOCSTR| kind_string(kind_of, what);
+    OpenFacts {
+        zone,
+        launch,
+        marked: std::fs::metadata(format!("{}:Zone.Identifier", path.display())).is_ok(),
+        low_label: integrity_label(path) == "low",
+        command: query(ASSOCSTR_COMMAND).is_ok(),
+        program_gone: kind_program_gone(kind_of),
+        app: query(ASSOCSTR_PROGID).is_ok_and(|id| id.starts_with("AppX")),
+        handler_object: query(ASSOCSTR_DELEGATEEXECUTE).is_ok(),
+    }
+}
+
+/// Whether `path` carries Windows' mark of a downloaded file (its `Zone.Identifier` stream,
+/// `folder_write::marked_as_download`). False without the stream and on a drive that has none
+/// (FAT). An online-only file of a cloud folder is not fetched for it.
+pub fn marked_as_download(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+    let mut text = Vec::new();
+    let read = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL)
+        .open(format!("{}:Zone.Identifier", path.display()))
+        .and_then(|stream| stream.take(4096).read_to_end(&mut text));
+    read.is_ok()
+        && pecofence_core::folder_write::marked_as_download(&String::from_utf8_lossy(&text))
+}
+
+// Not in the generated bindings.
+const ASSOCSTR_COMMAND: ASSOCSTR = 1;
+const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
+const ASSOCSTR_DELEGATEEXECUTE: ASSOCSTR = 18;
+const ASSOCSTR_PROGID: ASSOCSTR = 20;
+
+/// One string of the registration that opens files of `path`'s kind (its default verb), as
+/// Windows resolves it for this user: the user's pick first, then the classes.
+fn kind_string(path: &Path, what: ASSOCSTR) -> Result<String> {
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    let assoc = to_wide(&format!(".{ext}"));
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: COM calls on a live object; the string and the buffer outlive the calls, and
+    // `len` is the buffer's length.
+    unsafe {
+        let qa = AssocCreate::<IQueryAssociations>(CLSID_QueryAssociations)?;
+        qa.Init(ASSOCF::default(), PCWSTR(assoc.as_ptr()), None, None)
+            .ok()?;
+        qa.GetString(
+            ASSOCF::default(),
+            what,
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+        .ok()?;
+    }
+    Ok(crate::wide::from_wide(&buf))
+}
+
+/// Whether the program registered for files of `path`'s kind is gone: the kind has a command
+/// line and Windows answers the question for its program file with "application not found"
+/// (`CO_E_APPNOTFOUND`), as after an uninstall or an update into another folder that left the
+/// registration behind. ShellExecute then ends in Windows' box 「找不到应用程序」; File
+/// Explorer's own double-click brings Windows' "Open with" window instead (feedback #161).
+/// COM must be initialized on the calling thread; reads the registry and asks the disk.
+pub fn kind_program_gone(path: &Path) -> bool {
+    const CO_E_APPNOTFOUND: HRESULT = HRESULT(0x800401F5_u32 as i32);
+    kind_string(path, ASSOCSTR_EXECUTABLE).is_err_and(|e| e.code() == CO_E_APPNOTFOUND)
+}
+
 /// Where `path` is, as fixed words for the log (the path itself may name the user): its
 /// [`drive_kind`], then `+system` on the Windows drive, `+cloud` in a OneDrive folder,
-/// `+package` in a Store package's own folders, `+long` past 259 characters
-/// (`fixed+system+cloud`).
+/// `+public` in the folders all accounts share (the Public Desktop: a change there asks
+/// for an administrator), `+package` in a Store package's own folders, `+long` past 259
+/// characters (`fixed+system+cloud`).
 pub fn path_place(path: &Path) -> String {
     let text = path.to_string_lossy().to_lowercase();
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
@@ -271,6 +521,7 @@ pub fn path_place(path: &Path) -> String {
                 .iter()
                 .any(|v| under(v)),
         ),
+        ("+public", under("PUBLIC")),
         ("+package", text.contains(r"\appdata\local\packages\")),
         ("+long", text.chars().count() > 259),
     ] {
@@ -600,11 +851,29 @@ fn ask_recycle_bin() {
     }
 }
 
+/// Whether the user's own folder in the Recycle Bin of the drive `root` ("C:\") holds a deleted
+/// file: the record of one (`$I…`, first by name) with the file itself (`$R…`) beside it.
+/// False says nothing (no such folder, a drive without folders per user): Windows is asked.
+fn bin_folder_holds_a_file(root: &str, sid: &str) -> bool {
+    let bin = Path::new(root).join("$Recycle.Bin").join(sid);
+    let Ok(entries) = std::fs::read_dir(&bin) else {
+        return false;
+    };
+    let file_of = |record: std::fs::DirEntry| {
+        let name = record.file_name();
+        Some(bin.join(format!("$R{}", name.to_str()?.strip_prefix("$I")?)))
+    };
+    (entries.flatten().take(32).filter_map(file_of)).any(|file| file.symlink_metadata().is_ok())
+}
+
 /// Whether any fixed drive's Recycle Bin holds anything; `None` when no drive answered (the
 /// last answer then stays rather than flipping to "empty"). Each fixed drive is asked on its
 /// own: the all-drives form fails as a whole when one volume (card reader without media,
-/// offline mapped drive) cannot answer.
+/// offline mapped drive) cannot answer. Windows counts every item for its answer (8 to 13 s
+/// with 100,000 files, GitHub #355), so a look into the bin's folder comes first: one deleted
+/// file in it is enough.
 fn query_recycle_bin() -> Option<bool> {
+    let sid = crate::process::user_sid();
     // SAFETY: no arguments; returns a bitmask.
     let drives = unsafe { GetLogicalDrives() };
     let mut answered = false;
@@ -613,10 +882,14 @@ fn query_recycle_bin() -> Option<bool> {
         if drives & (1 << i) == 0 {
             continue;
         }
-        let root = to_wide(&format!("{}:\\", (b'A' + i as u8) as char));
+        let drive = format!("{}:\\", (b'A' + i as u8) as char);
+        let root = to_wide(&drive);
         // SAFETY: the string is NUL-terminated and outlives the call.
         if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } != DRIVE_FIXED as u32 {
             continue;
+        }
+        if (sid.as_deref()).is_some_and(|sid| bin_folder_holds_a_file(&drive, sid)) {
+            return Some(true);
         }
         let mut info = SHQUERYRBINFO {
             cbSize: size_of::<SHQUERYRBINFO>() as u32,
@@ -699,6 +972,7 @@ pub fn enumerate_folder(dir: &Path) -> Vec<DesktopEntry> {
 
 /// False when `dir` could not be read in full.
 fn enumerate_dir_into(dir: &Path, origin: EntryOrigin, out: &mut Vec<DesktopEntry>) -> bool {
+    let shown = PlaceholdersShown::in_cloud_folder(dir);
     let Ok(rd) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -711,7 +985,13 @@ fn enumerate_dir_into(dir: &Path, origin: EntryOrigin, out: &mut Vec<DesktopEntr
             complete = false;
             continue;
         };
-        let attrs = meta.file_attributes();
+        // A symbolic link in a cloud folder is no file of the cloud folder's.
+        let attrs = match &shown {
+            Some(_) if !meta.file_type().is_symlink() => {
+                PlaceholdersShown::noted(meta.file_attributes())
+            }
+            _ => meta.file_attributes(),
+        };
         if attrs & (FILE_ATTRIBUTE_HIDDEN as u32 | FILE_ATTRIBUTE_SYSTEM as u32) != 0 {
             continue;
         }
@@ -735,8 +1015,12 @@ fn enumerate_dir_into(dir: &Path, origin: EntryOrigin, out: &mut Vec<DesktopEntr
 
 /// Reads one entry (for watcher events). `None` if it vanished or is hidden/system.
 pub fn stat_entry(path: &Path, origin: EntryOrigin) -> Option<DesktopEntry> {
+    let shown = path.parent().and_then(PlaceholdersShown::in_cloud_folder);
     let meta = std::fs::metadata(path).ok()?;
-    let attrs = meta.file_attributes();
+    let attrs = match shown {
+        Some(_) => PlaceholdersShown::noted(meta.file_attributes()),
+        None => meta.file_attributes(),
+    };
     if attrs & (FILE_ATTRIBUTE_HIDDEN as u32 | FILE_ATTRIBUTE_SYSTEM as u32) != 0 {
         return None;
     }
@@ -983,9 +1267,13 @@ fn url_icon_source(path: &Path) -> Option<(PathBuf, i32)> {
 
 /// The text of an Internet shortcut (`.url`).
 fn url_file_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    Some(url_text(std::fs::read(path).ok()?, CP_ACP as u32))
+}
+
+/// The text of a `.url` file's bytes; `ansi` is the code page of bytes that are not UTF-8.
+fn url_text(bytes: Vec<u8>, ansi: u32) -> String {
     // .url files are ANSI or UTF-8 in practice; a UTF-16 one starts with a BOM.
-    Some(if bytes.starts_with(&[0xFF, 0xFE]) {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
             .as_chunks::<2>()
             .0
@@ -996,28 +1284,10 @@ fn url_file_text(path: &Path) -> Option<String> {
     } else {
         match String::from_utf8(bytes) {
             Ok(text) => text,
-            // Not UTF-8: the system ANSI code page (GBK on a Chinese Windows).
-            Err(e) => ansi_to_string(e.as_bytes()),
+            // Not UTF-8: the system ANSI code page (GBK on a Chinese Windows), as Windows
+            // itself reads the file.
+            Err(e) => crate::wide::from_code_page(e.as_bytes(), ansi),
         }
-    })
-}
-
-/// Decodes `bytes` in the system ANSI code page.
-fn ansi_to_string(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-    // SAFETY: the first call only measures; the second writes at most `n` units into `w`.
-    unsafe {
-        let text = bytes.as_ptr().cast();
-        let len = bytes.len() as i32;
-        let n = MultiByteToWideChar(CP_ACP as u32, 0, text, len, None, 0);
-        if n <= 0 {
-            return String::from_utf8_lossy(bytes).into_owned();
-        }
-        let mut w = vec![0u16; n as usize];
-        let n = MultiByteToWideChar(CP_ACP as u32, 0, text, len, Some(PWSTR(w.as_mut_ptr())), n);
-        String::from_utf16_lossy(&w[..n.max(0) as usize])
     }
 }
 
@@ -1226,9 +1496,76 @@ pub fn icon_source(path: &Path) -> Option<IconSource> {
 /// the window is answered (feedback #296; File Explorer gets the same window).
 pub fn kind_has_user_choice(path: &Path) -> Option<bool> {
     let ext = path.extension()?.to_string_lossy().to_string();
-    let key =
-        format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice");
-    Some(reg_string(HKEY_CURRENT_USER, &key, "ProgId").is_some())
+    let kind = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}");
+    // Newer builds of Windows 11 keep the pick in a second key as well, `UserChoiceLatest`, with
+    // its ProgId one key further down (feedback #338, build 26300: Word opened a kind whose
+    // `UserChoice` was empty).
+    let picked = |key: &str| reg_string(HKEY_CURRENT_USER, &format!(r"{kind}\{key}"), "ProgId");
+    Some(picked("UserChoice").is_some() || picked(r"UserChoiceLatest\ProgId").is_some())
+}
+
+/// The program Windows starts for files of `path`'s kind, for the log of an open: the file name
+/// of its executable in lower case (`winword.exe`) when that is 1 to 40 ASCII letters, digits,
+/// `.`, `_`, `-` and `+`; `other` for any other name, `itself` for a program or a batch file,
+/// `none` when Windows has no program for the kind, when several can open it and the user
+/// picked none (Windows then asks in its "Open with" window) or when `path` has no extension.
+/// Windows picks it, by the user's pick first and the kind's class next; a kind that goes to a
+/// program that cannot read it (feedback #338: Google Docs pointer files, `.gdoc`, went to
+/// Word) shows here. Read from the registry: no shell extension is loaded for it.
+pub fn log_program(path: &Path) -> String {
+    // Not in the generated bindings.
+    const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
+    const ASSOCF_INIT_IGNOREUNKNOWN: ASSOCF = ASSOCF(0x400);
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return "none".to_string();
+    };
+    let assoc = to_wide(&format!(".{ext}"));
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: COM calls on a live object; the string and the buffer outlive the calls, and
+    // `len` is the buffer's length.
+    let found = unsafe {
+        AssocCreate::<IQueryAssociations>(CLSID_QueryAssociations).is_ok_and(|qa| {
+            qa.Init(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                PCWSTR(assoc.as_ptr()),
+                None,
+                None,
+            )
+            .is_ok()
+                && qa
+                    .GetString(
+                        ASSOCF::default(),
+                        ASSOCSTR_EXECUTABLE,
+                        PCWSTR::null(),
+                        Some(PWSTR(buf.as_mut_ptr())),
+                        &mut len,
+                    )
+                    .is_ok()
+        })
+    };
+    if !found {
+        return "none".to_string();
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    program_for_log(&String::from_utf16_lossy(&buf[..end]))
+}
+
+/// [`log_program`]'s word for the executable at `exe`; `itself` for a kind that is its own
+/// program (Windows answers `%1` for a program and a batch file).
+fn program_for_log(exe: &str) -> String {
+    if exe == "%1" {
+        return "itself".to_string();
+    }
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let plain = (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
+    match plain {
+        true => name,
+        false => "other".to_string(),
+    }
 }
 
 /// Icon `index` of `file` at `size_px`, extracted the way Explorer does (`SHDefExtractIcon`
@@ -1387,6 +1724,92 @@ pub fn attrs_online_only(attrs: u32) -> bool {
     attrs & ATTRS_RECALL != 0
 }
 
+/// In the attributes of a listing ([`DesktopEntry::attributes`]): the file or folder is one a
+/// cloud folder has taken as its own (OneDrive's Files On-Demand). Windows shows such a file
+/// to a program like this one as a plain file: one that is on this disk has the attributes
+/// of a file the cloud folder has not taken. The listings read a cloud folder with the reparse
+/// points of its files shown ([`PlaceholdersShown`]) and note what they saw here, in the bit
+/// of `FILE_ATTRIBUTE_VIRTUAL`, which no listing returns; the other bits stay as this program
+/// sees them everywhere else.
+pub const ATTR_IN_CLOUD: u32 = 0x1_0000;
+const ATTR_REPARSE_POINT: u32 = 0x400;
+/// What a cloud file shows more with its reparse point shown: that, `OFFLINE` and `SPARSE`.
+const ATTRS_OF_PLACEHOLDER: u32 = ATTR_REPARSE_POINT | 0x1000 | 0x200;
+
+/// Where a cloud file is, as File Explorer marks it on the icon (GitHub #185).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CloudMark {
+    /// Only online (a cloud): opening it downloads it.
+    Online,
+    /// On this PC (a green tick).
+    Here,
+    /// Always kept on this PC (a white tick on green).
+    Kept,
+}
+
+/// The mark for the attributes of a listing; None for a file no cloud folder has taken. A
+/// folder's attributes do not say whether everything in it is on this PC, so a folder has a
+/// mark only where they do say something: not here at all, or always kept.
+pub fn cloud_mark(attrs: u32, is_folder: bool) -> Option<CloudMark> {
+    const PINNED: u32 = 0x8_0000;
+    match attrs {
+        a if a & ATTR_IN_CLOUD == 0 => None,
+        a if a & ATTRS_RECALL != 0 => Some(CloudMark::Online),
+        a if a & PINNED != 0 => Some(CloudMark::Kept),
+        _ => (!is_folder).then_some(CloudMark::Here),
+    }
+}
+
+/// While it lives, the calling thread sees the reparse points of cloud files; made for a
+/// listing of a cloud folder only, so every other listing is as it was.
+struct PlaceholdersShown(i8);
+
+windows_core::link!("ntdll.dll" "system" fn RtlSetThreadPlaceholderCompatibilityMode(mode: i8) -> i8);
+windows_core::link!("kernel32.dll" "system" fn FindFirstFileW(name: PCWSTR, data: *mut WIN32_FIND_DATAW) -> HANDLE);
+windows_core::link!("kernel32.dll" "system" fn FindClose(find: HANDLE) -> windows_core::BOOL);
+
+impl PlaceholdersShown {
+    /// For a listing of `dir`: None when `dir` is not a cloud folder's (its own reparse
+    /// point is not a cloud file's, `IO_REPARSE_TAG_CLOUD` to `_CLOUD_F`).
+    fn in_cloud_folder(dir: &Path) -> Option<Self> {
+        const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
+        let wide = path_wide(dir);
+        let mut data = WIN32_FIND_DATAW::default();
+        // SAFETY: the mode is the calling thread's own and `Drop` puts the old one back;
+        // `wide` ends with a NUL and `data` is a find record for the call to fill.
+        unsafe {
+            let shown = Self(RtlSetThreadPlaceholderCompatibilityMode(
+                PHCM_EXPOSE_PLACEHOLDERS,
+            ));
+            let find = FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data);
+            if find.0 as isize == -1 {
+                return None;
+            }
+            let _ = FindClose(find);
+            (data.dwFileAttributes & ATTR_REPARSE_POINT != 0
+                && data.dwReserved0 & 0xFFFF_0FFF == 0x9000_001A)
+                .then_some(shown)
+        }
+    }
+
+    /// The attributes of one of the folder's files as the listings keep them.
+    fn noted(attrs: u32) -> u32 {
+        if attrs & ATTR_REPARSE_POINT == 0 {
+            return attrs;
+        }
+        attrs & !ATTRS_OF_PLACEHOLDER | ATTR_IN_CLOUD
+    }
+}
+
+impl Drop for PlaceholdersShown {
+    fn drop(&mut self) {
+        // SAFETY: the calling thread's own mode, as it was before.
+        unsafe {
+            RtlSetThreadPlaceholderCompatibilityMode(self.0);
+        }
+    }
+}
+
 /// The file attributes of `path` (of a link itself, not of what it points to); 0 when they
 /// cannot be read.
 pub fn file_attributes(path: &Path) -> u32 {
@@ -1444,17 +1867,106 @@ pub fn shortcut_icon(path: &Path, size_px: u32) -> Option<ShellImage> {
         unsafe { link.GetIconLocation(PWSTR(buf.as_mut_ptr()), buf.len() as i32, &mut index) }
             .is_ok()
             .then(|| PathBuf::from(expand_env(&crate::wide::from_wide(&buf))))
-            .filter(|file| here(file));
-    if let Some(image) = named.and_then(|file| icon_file_image(&file, index, size_px)) {
+            .filter(|file| !file.as_os_str().is_empty());
+    if let Some(image) = named
+        .as_deref()
+        .filter(|file| here(file))
+        .and_then(|file| icon_file_image(file, index, size_px))
+    {
         return Some(image);
     }
     let target = PathBuf::from(shortcut_path(&link, 0)?);
-    if !here(&target) {
-        return None;
+    if here(&target) {
+        return shell_image(&target, size_px, true)
+            .ok()
+            .filter(|image| dull_icon(image).is_none());
     }
-    shell_image(&target, size_px, true)
+    // GitHub #244: neither file is seen. In the Store edition installed on another drive that
+    // is also so for a file that is there (`hidden_in_package_view`): its icon is read from a
+    // copy that a process outside the package makes.
+    [(named, index), (Some(target), 0)]
+        .into_iter()
+        .filter_map(|(file, index)| file.map(|file| (file, index)))
+        .find(|(file, _)| hidden_in_package_view(file))
+        .and_then(|(file, index)| icon_through_outside_copy(&file, index, size_px))
+}
+
+/// Whether `file`, a program or an icon file, lies where this process cannot see it although
+/// it may be there: the Store edition installed on another drive, and a file under that
+/// drive's `Users\<name>\AppData` ([`under_package_view_of_appdata`]). False in every other
+/// edition and for every other place, before the disk is asked.
+fn hidden_in_package_view(file: &Path) -> bool {
+    crate::process::is_packaged()
+        && under_package_view_of_appdata(file)
+        && file.extension().is_some_and(|e| {
+            ["exe", "dll", "ico", "icl", "scr", "cpl"]
+                .iter()
+                .any(|kind| e.eq_ignore_ascii_case(kind))
+        })
+        && !file.exists()
+}
+
+/// The icon `index` of `file`, which this process cannot see ([`hidden_in_package_view`]),
+/// read from a copy: `robocopy`, a child process and as such outside the package, copies that
+/// one file into a folder of its own under the temporary folder, which a packaged process
+/// reads as it is (measured on a Store package installed on D:, GitHub #244); the copy and
+/// its folder are removed again. A file over 512 MB is left alone (`/MAX`). Blocks for the
+/// child's run: the caller is the icon worker.
+fn icon_through_outside_copy(file: &Path, index: i32, size_px: u32) -> Option<ShellImage> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let (from, name) = (file.parent()?, file.file_name()?);
+    let to = std::env::temp_dir().join(format!(
+        "PecoFence-icon-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let windows =
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let started = std::time::Instant::now();
+    // robocopy's exit codes below 8 are kinds of success; 1 is "one file copied".
+    let code = Command::new(windows.join("System32").join("robocopy.exe"))
+        .arg(from)
+        .arg(&to)
+        .arg(name)
+        .args([
+            "/R:0",
+            "/W:0",
+            "/MAX:536870912",
+            "/NP",
+            "/NJH",
+            "/NJS",
+            "/NFL",
+            "/NDL",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
         .ok()
-        .filter(|image| dull_icon(image).is_none())
+        .and_then(|status| status.code());
+    let copy = to.join(name);
+    let image = copy
+        .exists()
+        .then(|| icon_file_image(&copy, index, size_px))
+        .flatten();
+    let _ = std::fs::remove_file(&copy);
+    let removed = std::fs::remove_dir(&to).is_ok() || !to.exists();
+    // The extension as `log_ext` gives it: letters and digits or "other", never a name.
+    let ext = log_ext(file);
+    tracing::info!(
+        file_ext = ext.as_str(),
+        code,
+        read = image.is_some(),
+        removed,
+        size_px,
+        ms = started.elapsed().as_millis() as u64,
+        "icon read from a copy that a process outside the package made"
+    );
+    image
 }
 
 /// The icon file and index of one of the shell's stock icons.
@@ -1714,7 +2226,11 @@ pub fn run_files(request: &FilesRequest, owner: HWND) -> FilesDone {
         ),
         "delete" => delete_items(&sources, Some(owner), request.flag, &recycled),
         "recycle" => recycle_only(first, request.record_undo).map(|()| true),
-        "rename" => rename_with_prompt(first, &request.to, Some(owner)),
+        "rename" => {
+            let to = |(from, name): (&PathBuf, &str)| (from.clone(), from.with_file_name(name));
+            let files: Vec<_> = sources.iter().zip(request.to.split('|')).map(to).collect();
+            rename_with_prompt(&files, request.record_undo, Some(owner))
+        }
         "empty" => empty_recycle_bin(Some(owner)),
         _ => Err(E_FAIL.into()),
     };
@@ -2159,14 +2675,51 @@ pub fn delete_items(
     permanent: bool,
     recycled: &std::sync::Arc<AtomicBool>,
 ) -> Result<bool> {
-    const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
-    // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
-    const FOF_WANTNUKEWARNING: u32 = 0x4000;
     let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     if let Some(done) = files_outside("delete", &sources, "", permanent, !permanent, owner) {
         recycled.store(done.recycled, Ordering::Relaxed);
         return done.result;
     }
+    let started = std::time::Instant::now();
+    // The Store edition: an item this process may not delete is deleted by File Explorer,
+    // which asks for the administrator's permission as it does on its own desktop.
+    let refused = match crate::process::is_packaged() {
+        true => paths
+            .iter()
+            .find(|path| delete_refusal(path) == Some(ERROR_ACCESS_DENIED)),
+        false => None,
+    };
+    if let Some(path) = refused {
+        return in_explorer("delete", path, "this process may not", started, || {
+            delete_in_explorer(paths, permanent)
+        });
+    }
+    let done = delete_here(paths, owner, permanent, recycled);
+    if let (Err(error), Some(path)) = (&done, paths.first()) {
+        log_refused("delete", path, error, started);
+        if admin_step_failed(error) {
+            return in_explorer(
+                "delete",
+                path,
+                "the administrator step failed",
+                started,
+                || delete_in_explorer(paths, permanent),
+            );
+        }
+    }
+    done
+}
+
+/// [`delete_items`] by Windows' file operation in this process.
+fn delete_here(
+    paths: &[PathBuf],
+    owner: Option<HWND>,
+    permanent: bool,
+    recycled: &std::sync::Arc<AtomicBool>,
+) -> Result<bool> {
+    const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
+    // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
+    const FOF_WANTNUKEWARNING: u32 = 0x4000;
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
@@ -2209,6 +2762,135 @@ pub fn delete_items(
         performed.ok()?;
         Ok(true)
     }
+}
+
+const ERROR_ACCESS_DENIED: u32 = 5;
+
+/// Windows' step for an administrator's permission could not be made in this process: after
+/// its question and the UAC prompt the operation ends with "Class not registered". Seen in a
+/// process with a Store package's identity, never in the portable edition (feedback #380).
+fn admin_step_failed(error: &windows_core::Error) -> bool {
+    const REGDB_E_CLASSNOTREG: HRESULT = HRESULT(0x8004_0154_u32 as i32);
+    error.code() == REGDB_E_CLASSNOTREG
+}
+
+/// The error of this process's own open of `path` for deleting it; `None` when it opens.
+/// Windows' file operation meets the same refusal: at ERROR_ACCESS_DENIED it asks for an
+/// administrator's permission, at a sharing violation it names the program that has the file.
+fn delete_refusal(path: &Path) -> Option<u32> {
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let wide = long_path_wide(path);
+    // SAFETY: the path is NUL-terminated and outlives the call; the handle is closed here.
+    unsafe {
+        let handle = CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            DELETE,
+            (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) as u32,
+            None,
+            OPEN_EXISTING as u32,
+            FILE_FLAG_BACKUP_SEMANTICS as u32 | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        );
+        if handle == INVALID_HANDLE_VALUE || handle.0.is_null() {
+            return Some(GetLastError());
+        }
+        let _ = CloseHandle(handle);
+        None
+    }
+}
+
+/// Who owns `path`, in fixed words for the log: `user` (the account this process runs as),
+/// `administrators`, `system`, `service` (Windows' installer service among them), `other`
+/// or `unreadable`.
+fn owned_by(path: &Path) -> &'static str {
+    const OWNER_SECURITY_INFORMATION: u32 = 1;
+    let name = long_path_wide(path);
+    let (mut owner, mut descriptor) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: the name is a terminated string; Windows writes a pointer into the descriptor
+    // it allocates, which is freed below, and the SID's text is freed here too.
+    let sid = unsafe {
+        let error = GetNamedSecurityInfoW(
+            PCWSTR(name.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if error != 0 {
+            return "unreadable";
+        }
+        let mut text = PWSTR::null();
+        let read = ConvertSidToStringSidW(PSID(owner), &mut text).as_bool();
+        let sid = read.then(|| text.to_string().unwrap_or_default());
+        LocalFree(text.0.cast());
+        LocalFree(descriptor);
+        sid
+    };
+    match sid.as_deref() {
+        None => "unreadable",
+        Some(sid) if crate::pipe::current_user_sid().is_ok_and(|user| user == sid) => "user",
+        Some("S-1-5-32-544") => "administrators",
+        Some("S-1-5-18") => "system",
+        Some(sid) if sid.starts_with("S-1-5-80-") => "service",
+        Some(_) => "other",
+    }
+}
+
+/// One line for a delete or rename that Windows' file operation did not make (feedback
+/// #380): `error` is the operation's, `direct` what this process's own open of the item for
+/// deleting it answers now (0: it opens; 5: access denied, where Windows asks for an
+/// administrator's permission; 32: another program has it open), `owned_by` who owns it
+/// ([`owned_by`]), `window_shown` whether Windows showed a window of the operation (its
+/// question or its progress). An item its user owns that answers 5 is refused by something
+/// else than its rights: a security program, for one.
+fn log_refused(
+    verb: &'static str,
+    path: &Path,
+    error: &windows_core::Error,
+    started: std::time::Instant,
+) {
+    tracing::warn!(
+        verb,
+        error = %error,
+        direct = delete_refusal(path).unwrap_or(0),
+        owned_by = owned_by(path),
+        window_shown = crate::progress_front::window_shown_since(started),
+        packaged = crate::process::is_packaged(),
+        place = path_place(path),
+        ms = started.elapsed().as_millis() as u64,
+        "file operation refused: Windows did not make it (direct: this process's own open of the item for deleting it; window_shown: Windows showed its question or progress)"
+    );
+}
+
+/// `run` has File Explorer make the operation `verb` ([`delete_in_explorer`],
+/// [`rename_in_explorer`]), with one log line of why and how it went.
+fn in_explorer(
+    verb: &'static str,
+    path: &Path,
+    reason: &'static str,
+    started: std::time::Instant,
+    run: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    let (direct, owned_by, place) = (delete_refusal(path), owned_by(path), path_place(path));
+    let asked = std::time::Instant::now();
+    let done = run();
+    tracing::info!(
+        verb,
+        reason,
+        direct = direct.unwrap_or(0),
+        owned_by,
+        place,
+        changed = done.as_ref().is_ok_and(|changed| *changed),
+        error = ?done.as_ref().err().map(|e| e.to_string()),
+        before_ms = asked.duration_since(started).as_millis() as u64,
+        ms = asked.elapsed().as_millis() as u64,
+        "file operation handed to File Explorer, which is outside the package (reason: why; changed: the files went or have the new name; ms: until Explorer came back)"
+    );
+    done
 }
 
 /// The name `path` gets in the folder [`transfer_to_folder`] moves or copies it to.
@@ -2270,26 +2952,93 @@ const COPYENGINE_E_USER_CANCELLED: windows_core::HRESULT =
 /// HRESULT_FROM_WIN32(ERROR_CANCELLED).
 const E_CANCELLED: windows_core::HRESULT = windows_core::HRESULT(0x8007_04C7_u32 as i32);
 
-/// Renames `path` to `new_name` (the complete file name) with the shell's file operation, so
-/// a folder the user may not write to (the Public Desktop) gets Explorer's own
-/// administrator-permission prompt. Blocks like [`transfer_to_folder`]; returns false when
-/// the user cancelled.
-pub fn rename_with_prompt(path: &Path, new_name: &str, owner: Option<HWND>) -> Result<bool> {
-    if let Some(done) = files_outside("rename", &[path], new_name, false, true, owner) {
+/// Renames each file to its new path (another name in the same folder) with the shell's file
+/// operation, so a folder the user may not write to (the Public Desktop) gets Explorer's own
+/// administrator-permission prompt, one for all of them. Blocks like [`transfer_to_folder`];
+/// returns false when the user cancelled. `record_undo`: as there.
+pub fn rename_with_prompt(
+    files: &[(PathBuf, PathBuf)],
+    record_undo: bool,
+    owner: Option<HWND>,
+) -> Result<bool> {
+    let name_of = |p: &Path| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let sources: Vec<&Path> = files.iter().map(|(from, _)| from.as_path()).collect();
+    let names: Vec<String> = files.iter().map(|(_, to)| name_of(to)).collect();
+    // No file name holds a `|`.
+    let to = names.join("|");
+    if let Some(done) = files_outside("rename", &sources, &to, false, record_undo, owner) {
         return done.result;
     }
-    let name = to_wide(new_name);
+    let started = std::time::Instant::now();
+    // The Store edition: a rename this process is refused is made by File Explorer, which
+    // asks for the administrator's permission as it does on its own desktop (for each file).
+    // The rename is tried once more here, since the caller's try: what refuses it may have
+    // let go.
+    let by_explorer = |files: &[(PathBuf, PathBuf)], reason: &'static str| {
+        for (path, new) in files {
+            let run = || rename_in_explorer(path, &name_of(new));
+            if !in_explorer("rename", path, reason, started, run)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let mut files = files.to_vec();
+    if crate::process::is_packaged() {
+        let mut refused = Vec::new();
+        files.retain(|(path, new)| match rename_no_replace(path, new) {
+            Ok(()) => false,
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                refused.push((path.clone(), new.clone()));
+                false
+            }
+            Err(_) => true,
+        });
+        if !by_explorer(&refused, "this process may not")? {
+            return Ok(false);
+        }
+        if files.is_empty() {
+            return Ok(true);
+        }
+    }
+    let done = rename_here(&files, record_undo, owner);
+    if let Err(error) = &done {
+        log_refused("rename", &files[0].0, error, started);
+        if admin_step_failed(error) {
+            return by_explorer(&files, "the administrator step failed");
+        }
+    }
+    done
+}
+
+/// [`rename_with_prompt`] by Windows' file operation in this process.
+fn rename_here(
+    files: &[(PathBuf, PathBuf)],
+    record_undo: bool,
+    owner: Option<HWND>,
+) -> Result<bool> {
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized and
-    // `name` outlives the operation.
+    // each `name` outlives its call, which copies it.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
-        op.SetOperationFlags((FOF_ALLOWUNDO | FOFX_ADDUNDORECORD) as u32)
-            .ok()?;
+        let flags = match record_undo {
+            true => FOF_ALLOWUNDO | FOFX_ADDUNDORECORD,
+            false => 0,
+        };
+        op.SetOperationFlags(flags as u32).ok()?;
         if let Some(h) = owner {
             let _ = op.SetOwnerWindow(h);
         }
-        op.RenameItem(&shell_item(path)?, PCWSTR(name.as_ptr()), None)
-            .ok()?;
+        for (path, new) in files {
+            let name = path_wide(Path::new(new.file_name().unwrap_or_default()));
+            op.RenameItem(&shell_item(path)?, PCWSTR(name.as_ptr()), None)
+                .ok()?;
+        }
         // Declining the prompt fails the operation too: report that as a cancel, not an error.
         let performed = op.PerformOperations();
         if op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()) {
@@ -2358,6 +3107,31 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 /// path, one without an extension (a folder `Foo`, a file `README`) was completed with `.com`,
 /// `.exe`, `.bat`, `.lnk`… first, so a `Foo.lnk` beside it opened instead (feedback #51).
 pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Result<()> {
+    // Feedback #384: the Store edition is a package's process, and to such a process Windows
+    // refuses a program that asks for administrator rights together with uiAccess (Lenovo
+    // Legion Toolkit 2.36 and later): its box "The request is not supported", then the open
+    // ends as cancelled. Explorer's own process opens it: the UAC prompt comes to the front
+    // then, while the prompt of a rundll32 child waits in the taskbar (measured with UAC
+    // asking), which is left for when Explorer cannot be asked.
+    if verb.is_none()
+        && crate::process::is_packaged()
+        && let Some((program, asks)) = program_asks(path)
+        && asks.refused_to_a_package()
+    {
+        let asked = run_verb_in_explorer(path, "open");
+        let by_explorer = asked.is_ok();
+        let outcome =
+            asked.or_else(|_| shell_execute_outside(path).map_err(windows_core::Error::from));
+        let place = path_place(&program);
+        tracing::info!(
+            place,
+            by_explorer,
+            started = outcome.is_ok(),
+            error = outcome.as_ref().err().map(|e| e.to_string()),
+            "open: the program asks for administrator rights with uiAccess; Windows refuses that to the Store edition, a package's process (its box: The request is not supported), so Explorer's own process opens it (by_explorer: false, Explorer could not be asked and a rundll32 child opens it)"
+        );
+        return outcome;
+    }
     let file = path_wide(path);
     let verb_w = verb.map(to_wide);
     let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
@@ -2382,10 +3156,41 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         in_its_folder = dir_w.is_some(),
         "shell_execute"
     );
+    // The monitor the open is asked from is named to Windows, as its own desktop names the
+    // monitor of the icon: the owner's (a fence, or the hidden window made at the place the
+    // open comes from), else the pointer's. File Explorer opens a folder's window on the
+    // monitor named and on the primary monitor when none is named; the owner, the pointer
+    // and the window's last place do not count (measured on Windows Server 2022, the
+    // Windows 10 desktop, feedback #164: with a small primary monitor beside a big one,
+    // every folder opened from a fence on the big one came up on the small one, each time
+    // anew). A program's first window already follows the owner's monitor.
+    const SEE_MASK_HMONITOR: u32 = 0x0020_0000; // not in the generated bindings
+    let monitor = match owner {
+        Some(owner) => crate::monitors::monitor_from_window(owner),
+        None => {
+            let at = crate::window::cursor_pos();
+            crate::monitors::monitor_from_point(at.x, at.y)
+        }
+    };
+    if let Some(on) = crate::monitors::query(monitor) {
+        tracing::info!(
+            by_owner = owner.is_some(),
+            primary = on.primary,
+            left = on.bounds.left,
+            top = on.bounds.top,
+            width = on.bounds.right - on.bounds.left,
+            height = on.bounds.bottom - on.bounds.top,
+            dpi = on.dpi,
+            "open: the monitor named to Windows for the window that opens (by_owner: the monitor of the window the open is asked from, else the pointer's); a folder's window opens on it"
+        );
+    }
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32,
+        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32 | SEE_MASK_HMONITOR,
         hwnd: owner.unwrap_or_default(),
+        Anonymous: SHELLEXECUTEINFOW_0 {
+            hMonitor: HANDLE(monitor.0),
+        },
         lpVerb: verb_w
             .as_ref()
             .map(|v| PCWSTR(v.as_ptr()))
@@ -2411,13 +3216,118 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
     result
 }
 
+/// What a program's manifest asks Windows for when the program starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramAsks {
+    /// Administrator rights (`requireAdministrator`, or `highestAvailable`, which is the
+    /// same for an administrator).
+    pub admin: bool,
+    /// `uiAccess="true"`: it may drive the windows of programs with more rights.
+    pub ui_access: bool,
+}
+
+impl ProgramAsks {
+    fn of(manifest: &str) -> Self {
+        let level = manifest.find("requestedExecutionLevel").map(|at| {
+            let element = &manifest[at..];
+            &element[..element.find('>').unwrap_or(element.len())]
+        });
+        let asks = |name: &str, values: &[&str]| {
+            level
+                .and_then(|element| attribute(element, name))
+                .is_some_and(|v| values.iter().any(|w| v.eq_ignore_ascii_case(w)))
+        };
+        Self {
+            admin: asks("level", &["requireAdministrator", "highestAvailable"]),
+            ui_access: asks("uiAccess", &["true"]),
+        }
+    }
+
+    /// Windows refuses to start the program for a process that has a package identity, with
+    /// its box "The request is not supported". Measured (feedback #384, Windows Server 2025
+    /// build 26100 and Windows 11 build 26300) with a process that has the Store edition's
+    /// package identity: Lenovo Legion Toolkit 2.38 and test programs that ask for
+    /// `requireAdministrator` or `highestAvailable` with uiAccess are refused, whether
+    /// they name a package of their own or not; a program that asks for administrator rights
+    /// without uiAccess starts, and so does one with uiAccess and no administrator rights
+    /// (Windows' On-Screen Keyboard), which is refused in its turn when the "runas" verb
+    /// elevates it ([`run_as_admin_file`]). A process without a package identity, a child of
+    /// the packaged one included, starts every one of them.
+    pub fn refused_to_a_package(&self) -> bool {
+        self.admin && self.ui_access
+    }
+}
+
+/// The value of the attribute `name` in the text of one XML element.
+fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = element;
+    while let Some(at) = rest.find(name) {
+        rest = &rest[at + name.len()..];
+        if let Some(value) = rest.trim_start().strip_prefix('=') {
+            let value = value.trim_start();
+            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let value = &value[1..];
+            return value.find(quote).map(|end| &value[..end]);
+        }
+    }
+    None
+}
+
+/// The program that `path` (a program, or a shortcut to one) starts, and what its manifest
+/// asks for. None for every other file and for a program without a manifest. The program's
+/// file is opened for it: call it off the UI thread.
+pub fn program_asks(path: &Path) -> Option<(PathBuf, ProgramAsks)> {
+    let is = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let program = match path {
+        p if is(p, "exe") => p.to_path_buf(),
+        p if is(p, "lnk") => shortcut_target_expanded(p).filter(|t| is(t, "exe"))?,
+        _ => return None,
+    };
+    let asks = ProgramAsks::of(&program_manifest(&program)?);
+    Some((program, asks))
+}
+
+/// The manifest in the resources of the program at `exe` (the one Windows reads when it
+/// starts the program), as text. The file is mapped as data: nothing of it runs.
+fn program_manifest(exe: &Path) -> Option<String> {
+    windows_core::link!("kernel32.dll" "system" fn FreeLibrary(module: HMODULE) -> windows_core::BOOL);
+    // LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE; the manifest's resource type
+    // (RT_MANIFEST) and the id a program's own manifest has.
+    const AS_DATA: u32 = 0x2 | 0x20;
+    const MANIFEST: usize = 24;
+    const OF_PROGRAM: usize = 1;
+    let file = path_wide(exe);
+    // SAFETY: the file is mapped for its resources only; the resource's bytes are copied
+    // before the mapping is given back.
+    unsafe {
+        let module = LoadLibraryExW(PCWSTR(file.as_ptr()), None, AS_DATA);
+        if module.0.is_null() {
+            return None;
+        }
+        let found = FindResourceW(
+            Some(module),
+            PCWSTR(OF_PROGRAM as *const u16),
+            PCWSTR(MANIFEST as *const u16),
+        );
+        let text = (!found.0.is_null())
+            .then(|| {
+                let size = SizeofResource(Some(module), found) as usize;
+                let data = LockResource(LoadResource(Some(module), found)) as *const u8;
+                (!data.is_null() && size > 0).then(|| {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(data, size)).into_owned()
+                })
+            })
+            .flatten();
+        let _ = FreeLibrary(module);
+        text
+    }
+}
+
 /// Whether Windows has the "runas" verb for files of `path`'s type: programs, batch files and
 /// management consoles (`.exe`, `.bat`, `.cmd`, `.msc`, …), the types Explorer's own menu
 /// shows "Run as administrator" for; an installer package (`.msi`), a document and a folder have
 /// none. Read from the file association in the registry: no shell extension is loaded for it.
 fn has_runas_verb(path: &Path) -> bool {
-    // Not in the generated bindings.
-    const ASSOCSTR_COMMAND: ASSOCSTR = 1;
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -2514,8 +3424,16 @@ pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
 /// way than that menu, so the shell helper starts it in a process of its own
 /// ([`run_app_shortcut_as_admin`]).
 ///
-/// `Ok` names the way taken, for the log: `shortcut target` or `file`.
+/// The Store edition and a program with uiAccess (feedback #384): to a process that has a
+/// package identity Windows starts no such program elevated, with its box "The request is not
+/// supported", whether the program's manifest asks for administrator rights or the verb does.
+/// Explorer's own process runs the verb then ([`run_verb_in_explorer`]).
+///
+/// `Ok` names the way taken, for the log: `shortcut target`, `file` or `Explorer`.
 pub fn run_as_admin_file(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
+    if crate::process::is_packaged() && program_asks(path).is_some_and(|(_, asks)| asks.ui_access) {
+        return run_verb_in_explorer(path, "runas").map(|()| "Explorer");
+    }
     if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
         return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
             .map(|()| "shortcut target");
@@ -2676,6 +3594,185 @@ pub fn shell_execute_outside(path: &Path) -> std::io::Result<()> {
         .arg(path)
         .spawn()
         .map(drop)
+}
+
+/// Has Explorer's own process run `verb` (`"properties"`, `"opencontaining"`) on `path`, as if the user had chosen
+/// it on Explorer's desktop: the desktop's shell view hands out Explorer's `Shell.Application`,
+/// whose `ShellExecute` runs there. For an item the Store edition cannot see itself
+/// ([`under_package_view_of_appdata`], GitHub #244): Explorer is outside the package, and
+/// what it shows is its own window. COM must be initialized on the calling thread; the calls
+/// wait for Explorer, so not on the UI thread.
+pub fn run_verb_in_explorer(path: &Path, verb: &str) -> Result<()> {
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let explorer = explorer_application()?;
+        // What Explorer shows for it (a window, the UAC prompt) may come to the front as
+        // after a click here.
+        crate::window::allow_foreground(crate::desktop::window_pid(crate::desktop::shell_window()));
+        let run = |directory: &VARIANT| {
+            with_text(verb, |operation| {
+                explorer.ShellExecute(
+                    &windows_core::BSTR::from(path.to_string_lossy().as_ref()),
+                    &VARIANT::default(),
+                    directory,
+                    operation,
+                    &VARIANT::default(),
+                )
+            })
+        };
+        // The file's folder is where a program starts, as from a double-click (a shortcut's
+        // own "Start in" wins).
+        match path.parent() {
+            Some(dir) if path.is_absolute() => with_text(&dir.to_string_lossy(), run),
+            _ => run(&VARIANT::default()),
+        }
+        .ok()
+    }
+}
+
+/// File Explorer's own `Shell.Application`: the desktop's shell view hands it out, and what
+/// is asked of it runs in Explorer's process, outside the Store edition's package. COM must be
+/// initialized on the calling thread; the calls wait for Explorer, so not on the UI thread.
+unsafe fn explorer_application() -> Result<IShellDispatch2> {
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL as u32)?;
+        // CSIDL_DESKTOP is 0: an integer VARIANT of 0, and an empty one for the root.
+        let mut desktop = VARIANT::default();
+        (*desktop.Anonymous.Anonymous).vt = VARTYPE(VT_I4 as u16);
+        let mut hwnd = 0i32;
+        let view = windows
+            .FindWindowSW(
+                &desktop,
+                &VARIANT::default(),
+                SWC_DESKTOP,
+                &mut hwnd,
+                SWFO_NEEDDISPATCH,
+            )?
+            .cast::<IServiceProvider>()?
+            .QueryService::<IShellBrowser>(&SID_STopLevelBrowser)?
+            .QueryActiveShellView()?;
+        view.GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?
+            .cast::<IShellFolderViewDual>()?
+            .Application()?
+            .cast()
+    }
+}
+
+/// `call` with `text` as a string VARIANT, which is freed afterwards.
+unsafe fn with_text<R>(text: &str, call: impl FnOnce(&VARIANT) -> R) -> R {
+    let mut variant = VARIANT::default();
+    // SAFETY: the VARIANT owns the one string it is given, and VariantClear frees it.
+    unsafe {
+        (*variant.Anonymous.Anonymous).vt = VARTYPE(VT_BSTR as u16);
+        (*variant.Anonymous.Anonymous).Anonymous.bstrVal =
+            std::mem::ManuallyDrop::new(windows_core::BSTR::from(text));
+        let result = call(&variant);
+        let _ = VariantClear(&mut variant);
+        result
+    }
+}
+
+/// Has File Explorer delete `paths` as its own Delete key does (to the Recycle Bin, with its
+/// questions), one operation per folder, and returns when Explorer is done. A delete for good
+/// (`permanent`) is Explorer's to decide by the Shift key, and the log says so. For the Store
+/// edition: Windows' step for an administrator's permission ends with "Class not registered"
+/// in a process with a package's identity (feedback #380, #345), and Explorer has none.
+fn delete_in_explorer(paths: &[PathBuf], permanent: bool) -> Result<bool> {
+    if permanent {
+        // Explorer's Delete cannot be told "for good": Explorer goes by the Shift key at the
+        // moment it gets the operation, as on its own desktop. Held, it asks whether to
+        // delete for good; let go by then, the items go to the Recycle Bin.
+        const VK_SHIFT: i32 = 0x10;
+        // SAFETY: plain FFI call.
+        let shift_held = unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
+        tracing::info!(
+            count = paths.len(),
+            shift_held,
+            "delete for good handed to File Explorer: with Shift still held it asks and deletes for good, else the items go to the Recycle Bin (shift_held: at this moment; Explorer reads the key a moment later)"
+        );
+    }
+    // SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHCONTF_INCLUDEHIDDEN.
+    const EVERY_ITEM: i32 = 0x20 | 0x40 | 0x80;
+    let mut folders: Vec<(&Path, Vec<String>)> = Vec::new();
+    for path in paths {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let name = name.to_string_lossy().into_owned();
+        match folders.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((dir, vec![name])),
+        }
+    }
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let explorer = explorer_application()?;
+        // Explorer's question comes to the front when this process had it.
+        crate::process::allow_foreground_handoff();
+        for (dir, names) in folders {
+            let folder = with_text(&dir.to_string_lossy(), |dir| explorer.NameSpace(dir))?;
+            // One operation for the folder's items, so that Windows asks once for all of
+            // them: the folder's list narrowed to their names. A name with `;` would split
+            // the filter, and a list that came out shorter would leave an item behind: those
+            // go item by item.
+            let list: FolderItems3 = folder.Items()?.cast()?;
+            let one_list = names.len() > 1
+                && !names.iter().any(|name| name.contains(';'))
+                && list
+                    .Filter(EVERY_ITEM, &windows_core::BSTR::from(names.join(";")))
+                    .is_ok()
+                && list.Count().is_ok_and(|n| n as usize == names.len());
+            if one_list {
+                with_text("delete", |verb| {
+                    list.InvokeVerbEx(verb, &VARIANT::default())
+                })
+                .ok()?;
+                continue;
+            }
+            for name in &names {
+                let item = folder.ParseName(&windows_core::BSTR::from(name.as_str()))?;
+                with_text("delete", |verb| item.InvokeVerb(verb)).ok()?;
+            }
+        }
+    }
+    Ok(paths.iter().any(|path| !path.exists()))
+}
+
+/// Has File Explorer rename `path` to `new_name` (the complete file name), with its
+/// questions, and returns when Explorer is done: see [`delete_in_explorer`]. False when the
+/// file still has its name (the person said no).
+fn rename_in_explorer(path: &Path, new_name: &str) -> Result<bool> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(E_INVALIDARG.into());
+    };
+    let name = name.to_string_lossy();
+    // Explorer takes a name as its own name box does: without the extension it hides for
+    // this item, which it then keeps. A new name that changes a hidden extension cannot be
+    // said that way.
+    let hidden = display_name(path)
+        .and_then(|shown| name.strip_prefix(shown.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    let cut = new_name.len().saturating_sub(hidden.len());
+    let keeps_hidden = new_name
+        .get(cut..)
+        .is_some_and(|end| end.eq_ignore_ascii_case(&hidden));
+    if !keeps_hidden {
+        return Err(E_INVALIDARG.into());
+    }
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let explorer = explorer_application()?;
+        crate::process::allow_foreground_handoff();
+        let folder = with_text(&dir.to_string_lossy(), |dir| explorer.NameSpace(dir))?;
+        folder
+            .ParseName(&windows_core::BSTR::from(&*name))?
+            .SetName(&windows_core::BSTR::from(&new_name[..cut]))
+            .ok()?;
+    }
+    // The same name in another case: the old path still answers.
+    let renamed = path.with_file_name(new_name).exists();
+    Ok(renamed && (!path.exists() || name.eq_ignore_ascii_case(new_name)))
 }
 
 #[link(name = "shlwapi")]
@@ -2886,10 +3983,14 @@ pub fn create_shortcut(target: &Path, dir: &Path) -> Result<PathBuf> {
     if !target.is_absolute() && !is_namespace_path(target) {
         return Err(windows_core::Error::from_hresult(E_INVALIDARG));
     }
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    // A drive's root has no file name: Explorer names its shortcut by the drive's display name
+    // without the colon ("Windows (C) - Shortcut").
+    let name = match target.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => normal_display_name(target)
+            .unwrap_or_default()
+            .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], ""),
+    };
     let base = if target.is_dir() {
         name
     } else {
@@ -3008,7 +4109,7 @@ mod app_data_tests {
 
 #[cfg(test)]
 mod url_tests {
-    use super::url_shortcut_target;
+    use super::{url_shortcut_target, url_text};
 
     /// PowerShell 5.1 writes UTF-16 with a BOM; an ANSI file may hold bytes that are not UTF-8.
     #[test]
@@ -3021,21 +4122,24 @@ mod url_tests {
             bytes.extend(unit.to_le_bytes());
         }
         std::fs::write(&utf16, bytes).unwrap();
-        // The URL ends in 桌面 in GBK: decoded in the system code page, whichever it is, not
-        // as broken UTF-8.
+        // The URL ends in 桌面 in GBK. The bytes are read with a Chinese Windows' code page (936)
+        // whatever this PC's is: where the system code page is UTF-8 (65001, "Beta: Use Unicode
+        // UTF-8") they are not text, for Windows' own reading of the file too (GitHub #333).
+        let gbk = b"[InternetShortcut]\r\nURL=https://example.com/\xd7\xc0\xc3\xe6\r\nIconFile=C:\\a.ico\r\n";
+        let text = url_text(gbk.to_vec(), 936);
+        assert!(
+            text.contains("URL=https://example.com/桌面\r\n"),
+            "{text:?}"
+        );
+        // The file itself goes through the system's code page: the URL is found in any.
         let ansi = dir.join("ansi.url");
-        std::fs::write(
-            &ansi,
-            b"[InternetShortcut]\r\nURL=https://example.com/\xd7\xc0\xc3\xe6\r\nIconFile=C:\\a.ico\r\n",
-        )
-        .unwrap();
+        std::fs::write(&ansi, gbk).unwrap();
         assert_eq!(
             url_shortcut_target(&utf16).as_deref(),
             Some("https://github.com/")
         );
         let target = url_shortcut_target(&ansi).unwrap();
-        let tail = target.strip_prefix("https://example.com/").unwrap();
-        assert!(!tail.is_empty() && !tail.contains('\u{FFFD}'), "{target:?}");
+        assert!(target.starts_with("https://example.com/"), "{target:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -3109,6 +4213,14 @@ mod place_tests {
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let packaged = format!(r"{system}\Users\jane\AppData\Local\Packages\x\LocalCache\a.json");
         assert_eq!(path_place(Path::new(&packaged)), "fixed+system+package");
+        // The Public Desktop, where a delete asks for an administrator.
+        if let Ok(public) = std::env::var("PUBLIC") {
+            let shared = format!(r"{public}\Desktop\a.lnk");
+            assert!(
+                path_place(Path::new(&shared)).ends_with("+public"),
+                "{shared}"
+            );
+        }
         assert_eq!(path_place(Path::new("relative")), "unknown");
     }
 
@@ -3393,6 +4505,30 @@ mod move_tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// The log names a program by its executable's file name, never by a path or by a name
+    /// that could say anything.
+    #[test]
+    fn program_for_log_keeps_plain_file_names_only() {
+        for (exe, word) in [
+            (
+                r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+                "winword.exe",
+            ),
+            (
+                r"C:\Program Files\Google\Drive File Stream\135.0.1.0\GoogleDriveFS.exe",
+                "googledrivefs.exe",
+            ),
+            (r"C:\Users\jane.doe\Tools\my own tool.exe", "other"),
+            (r"C:\Users\jane.doe\Tools\报告.exe", "other"),
+            ("notepad++.exe", "notepad++.exe"),
+            ("%1", "itself"),
+            ("a name of more than forty letters and digits.exe", "other"),
+            ("", "other"),
+        ] {
+            assert_eq!(program_for_log(exe), word, "{exe}");
+        }
+    }
+
     /// The log keeps a file's type, never a word a user put after the last dot.
     #[test]
     fn log_ext_keeps_plain_extensions_only() {
@@ -3474,8 +4610,9 @@ mod move_tests {
         let file = base.join("probe.txt");
         std::fs::write(&file, b"x").unwrap();
         let lnk = create_shortcut(&file, &base).expect("shortcut");
-        assert!(rename_with_prompt(&file, "renamed.txt", None).expect("rename file"));
-        assert!(rename_with_prompt(&lnk, "renamed.lnk", None).expect("rename link"));
+        let to = |from: &Path, name: &str| (from.to_path_buf(), from.with_file_name(name));
+        let files = [to(&file, "renamed.txt"), to(&lnk, "renamed.lnk")];
+        assert!(rename_with_prompt(&files, true, None).expect("rename file and link"));
         let mut names: Vec<String> = std::fs::read_dir(&base)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -3483,6 +4620,41 @@ mod move_tests {
         names.sort();
         assert_eq!(names, ["renamed.lnk", "renamed.txt"]);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// GitHub #185. The attributes are the ones a cloud folder made without an account had on a
+    /// test PC, read with the reparse points shown (0x420 on this PC, 0x80420 always kept,
+    /// 0x401620 only online; OneDrive's own only-online file has 0x501620), as a listing notes
+    /// them.
+    #[test]
+    fn the_mark_of_a_cloud_file_follows_its_attributes() {
+        let noted = PlaceholdersShown::noted;
+        assert_eq!(noted(0x0040_1620), 0x0040_0020 | ATTR_IN_CLOUD);
+        assert_eq!(
+            cloud_mark(noted(0x0040_1620), false),
+            Some(CloudMark::Online)
+        );
+        assert_eq!(
+            cloud_mark(noted(0x0050_1620), false),
+            Some(CloudMark::Online)
+        );
+        assert_eq!(cloud_mark(noted(0x0000_0420), false), Some(CloudMark::Here));
+        assert_eq!(cloud_mark(noted(0x0008_0420), false), Some(CloudMark::Kept));
+        // A file the cloud folder has not taken keeps its attributes and has no mark.
+        assert_eq!(noted(0x20), 0x20);
+        assert_eq!(cloud_mark(0x20, false), None);
+        // Outside a cloud folder nothing is noted: a symbolic link (0x420 as any program sees
+        // it), a file with `attrib +P`, a file on offline storage.
+        for attrs in [0x420, 0x0008_0020, 0x1020] {
+            assert_eq!(cloud_mark(attrs, false), None, "{attrs:#x}");
+        }
+        // A folder: only what its attributes say.
+        assert_eq!(cloud_mark(noted(0x410), true), None);
+        assert_eq!(cloud_mark(noted(0x0008_0410), true), Some(CloudMark::Kept));
+        assert_eq!(
+            cloud_mark(noted(0x0040_0410), true),
+            Some(CloudMark::Online)
+        );
     }
 
     #[test]
@@ -3552,6 +4724,26 @@ mod namespace_tests {
             Some(false),
             "the shell names the bin's type"
         );
+    }
+
+    /// A deleted file is a record and the file itself: a record alone, which Windows leaves
+    /// behind now and then and does not count, and `desktop.ini` are none.
+    #[test]
+    fn a_bin_folder_with_one_deleted_file_is_full() {
+        let root = std::env::temp_dir().join(format!("pf-bin-{}", std::process::id()));
+        let sid = crate::process::user_sid().expect("the user's SID");
+        assert!(sid.starts_with("S-1-"), "{sid}");
+        let bin = root.join("$Recycle.Bin").join(&sid);
+        let drive = root.to_string_lossy().into_owned();
+        assert!(!bin_folder_holds_a_file(&drive, &sid));
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["desktop.ini", "$IAAAAAA.txt", "$RBBBBBB.txt"] {
+            std::fs::write(bin.join(name), "x").unwrap();
+            assert!(!bin_folder_holds_a_file(&drive, &sid), "{name}");
+        }
+        std::fs::write(bin.join("$IBBBBBB.txt"), "x").unwrap();
+        assert!(bin_folder_holds_a_file(&drive, &sid));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -3709,6 +4901,45 @@ mod recycle_tests {
 #[cfg(test)]
 mod admin_tests {
     use super::*;
+
+    /// Feedback #384: which programs the Store edition has a process outside its package
+    /// start. Lenovo Legion Toolkit 2.38's manifest asks for administrator rights with
+    /// uiAccess; a program that asks for one of the two starts from the Store edition itself.
+    /// A system program's manifest is read from its file.
+    #[test]
+    fn a_program_that_asks_for_administrator_rights_with_ui_access() {
+        for (rights, ui_access, outside) in [
+            ("requireAdministrator", "true", true),
+            ("highestAvailable", "true", true),
+            ("requireAdministrator", "false", false),
+            ("asInvoker", "true", false),
+        ] {
+            let manifest = format!(
+                r#"<assembly><requestedExecutionLevel level="{rights}" uiAccess="{ui_access}" /></assembly>"#
+            );
+            let asks = ProgramAsks::of(&manifest);
+            assert_eq!(asks.refused_to_a_package(), outside, "{manifest}");
+        }
+        // As Lenovo Legion Toolkit 2.38 writes it, and with the other quotes and a prefix.
+        let asks = ProgramAsks::of(
+            r#"<requestedExecutionLevel  level="requireAdministrator" uiAccess="true" /> <msix xmlns="urn:schemas-microsoft-com:msix.v1"   publisher="CN=LenovoLegionToolkit" />"#,
+        );
+        assert!(asks.admin && asks.ui_access);
+        let asks =
+            ProgramAsks::of("<v3:requestedExecutionLevel uiAccess = 'TRUE' level='asInvoker'/>");
+        assert!(!asks.admin && asks.ui_access);
+        assert!(!ProgramAsks::of("<assembly/>").refused_to_a_package());
+        let windows = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let regedit =
+            program_manifest(&windows.join("regedit.exe")).expect("regedit.exe has a manifest");
+        let asks = ProgramAsks::of(&regedit);
+        assert!(asks.admin && !asks.ui_access, "{regedit}");
+        let (osk, asks) = program_asks(&windows.join("System32").join("osk.exe")).unwrap();
+        assert!(osk.ends_with("osk.exe") && !asks.admin && asks.ui_access);
+        assert!(program_manifest(&windows.join("win.ini")).is_none());
+        assert!(program_asks(&windows.join("win.ini")).is_none());
+    }
 
     /// A shortcut keeps the target, arguments and working directory that "Run as
     /// administrator" must pass on; only programs and shortcuts to programs are offered.

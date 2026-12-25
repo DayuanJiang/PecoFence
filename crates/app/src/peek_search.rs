@@ -1,7 +1,8 @@
-//! The Peek search box: typing during a Peek (or pressing Ctrl twice, when that is on) opens
-//! it in the upper middle of the pointer's screen, or beside a fence it would cover there (it
-//! takes its place as it opens and once more when the first matches are in, see [`place`]).
-//! The fences dim every icon that does not
+//! The Peek search box: it opens empty with every Peek (打开速览时显示搜索框; switched off, with
+//! the first letter typed, or with the Peek when that is by pressing Ctrl twice), in the upper
+//! middle of the pointer's screen, or beside a fence it would cover there (it takes its place as
+//! it opens, see [`open_place`], and once more when the first matches are in, see
+//! [`keep_clear`]). The fences dim every icon that does not
 //! match and highlight the matches (`App::update_peek_search`); a list under the box shows the
 //! best matches, the fences' first and then what Everything finds on the whole computer, as
 //! Listary's launcher does. Up / Down (or Ctrl+N / Ctrl+P) move through the list, which scrolls
@@ -11,7 +12,8 @@
 //! A right-click on a row highlights it and shows its actions at the pointer, as in Explorer;
 //! a right-click on the typed text gives the text box's own menu. The row or type tab under
 //! the pointer gets a hover fill (it fades in and out as a fence item's), a row also the hand:
-//! a click opens it as Enter does. The highlighted row stays where the keys put it. A
+//! a click opens it as Enter does, and a drag takes its file along, to a fence or to the window
+//! under the box, which fades away meanwhile. The highlighted row stays where the keys put it. A
 //! whole-computer row whose folder is too long for the line keeps the drive and the last
 //! folders (the middle gives way to "…"); the pointer resting on such a row shows the full
 //! path in a tip, as Explorer's infotips.
@@ -28,11 +30,13 @@
 //! search glyph, the match count and the list itself (GDI). Everything's answers come to this
 //! window as `WM_COPYDATA`. A row shows its type's icon at once; its own icon (a program's, a
 //! shortcut target's) is read on a worker thread and swapped in, since reading a cold file
-//! (another drive, a sleeping disk) took from a tenth of a second to seconds.
+//! (another drive, a sleeping disk) took from a tenth of a second to seconds. The type's icon
+//! comes from a thread too, and the list is drawn without it when Windows is slow to give it.
 
 use crate::commands::{Command, CommandQueue};
 use pecofence_core::rules::TypeCategory;
 use pecofence_core::type_filter;
+use pecofence_core::{FenceId, ItemId};
 use pecofence_platform::com::{StaGuard, StaSender, sta_channel};
 use pecofence_platform::fileinfo::{self, FileIcon};
 use pecofence_platform::paint::{self, Align, Font};
@@ -47,8 +51,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 pub const SEARCH_CLASS: &str = "PecoFence.PeekSearch";
 /// A row's own icon is ready: the worker posts it to the box.
@@ -100,7 +104,10 @@ const GLIDE_MS: f32 = 83.0;
 const WA_INACTIVE: usize = 0;
 const VK_UP: u32 = 0x26;
 const VK_DOWN: u32 = 0x28;
+const VK_LEFT: u32 = 0x25;
 const VK_RIGHT: u32 = 0x27;
+const VK_TAB: u32 = 0x09;
+const VK_F6: u32 = 0x75;
 const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
 const VK_END: u32 = 0x23;
@@ -154,6 +161,26 @@ pub struct Row {
     pub shortcut: Option<u8>,
     /// An action row's glyph (Segoe Fluent), drawn in the accent where a file has its icon.
     pub glyph: Option<&'static str>,
+    /// What a drag of the row carries; None for a row without a file (an action, This PC).
+    pub file: Option<FoundFile>,
+}
+
+/// The file of a row, as a drag out of the list carries it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundFile {
+    pub path: PathBuf,
+    /// The icon of a fence's row and the fence it is in: dragged like that icon itself.
+    pub icon: Option<(FenceId, ItemId)>,
+}
+
+/// A left button held on a row: let go over it, it opens; past the drag threshold its file is
+/// dragged (feedback #306).
+struct RowPress {
+    at: (i32, i32),
+    row: usize,
+    /// The row's own: results that come in while the button is down can move it.
+    name: String,
+    file: Option<FoundFile>,
 }
 
 /// What the pointer can be over: a result row or a type tab (their indices).
@@ -191,12 +218,57 @@ thread_local! {
     static CHANGED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
+/// How long a paint of the list waits in all for icons of types it asks for the first time. They
+/// take a few ms as a rule, so the list shows with them. For a type that is not in its icon
+/// cache Windows opens its own icon files, and the first program to open shell32.dll.mun waited
+/// 0.6 to 0.9 s there on a new PC (the open itself, most likely the virus scanner's look).
+const TYPE_ICON_WAIT: Duration = Duration::from_millis(20);
+
+/// A type's icon: as Windows gave it, or still on its way from the thread that asked.
+enum TypeIcon {
+    Known(Option<FileIcon>),
+    Asked(mpsc::Receiver<Option<FileIcon>>),
+}
+
+type TypeRequest = (PathBuf, bool, isize, mpsc::Sender<Option<FileIcon>>);
+
+/// The icon of `path`'s type out of `known`, asked for on its first use. None while it is on
+/// its way: the thread posts `WM_ROW_ICON`, and the paint that follows has it.
+fn type_icon<'a>(
+    known: &'a mut HashMap<String, TypeIcon>,
+    path: &Path,
+    is_folder: bool,
+    hwnd: HWND,
+    wait: Duration,
+) -> Option<&'a FileIcon> {
+    let mut wait_now = Duration::ZERO;
+    let icon = known.entry(type_key(path, is_folder)).or_insert_with(|| {
+        wait_now = wait;
+        let (tx, rx) = mpsc::channel();
+        ICON_WORKER.with(|w| w.ask_type((path.to_path_buf(), is_folder, hwnd.0 as isize, tx)));
+        TypeIcon::Asked(rx)
+    });
+    if let TypeIcon::Asked(rx) = icon {
+        match rx.recv_timeout(wait_now) {
+            Ok(got) => *icon = TypeIcon::Known(got),
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => *icon = TypeIcon::Known(None),
+        }
+    }
+    match icon {
+        TypeIcon::Known(got) => got.as_ref(),
+        TypeIcon::Asked(_) => None,
+    }
+}
+
 /// Reads rows' own icons off the UI thread, one thread per drive (its own STA, as Explorer reads
 /// icons): a drive spinning up for seconds holds only its own rows, which keep their type's icon
 /// meanwhile. Each icon read is posted to the box.
 struct IconWorker {
     /// The thread of each drive ("C:", "network", "other").
     threads: RefCell<HashMap<String, StaSender<(PathBuf, bool, isize)>>>,
+    /// The thread that asks Windows for types' icons.
+    types: RefCell<Option<StaSender<TypeRequest>>>,
     /// The paths the rows show now: a request for a row gone meanwhile is skipped.
     wanted: Arc<Mutex<HashSet<PathBuf>>>,
     /// Icons read, waiting for the box to take them.
@@ -207,8 +279,46 @@ impl IconWorker {
     fn new() -> Self {
         Self {
             threads: RefCell::new(HashMap::new()),
+            types: RefCell::new(None),
             wanted: Arc::default(),
             done: Arc::default(),
+        }
+    }
+
+    /// Asks the thread for types' icons (made on first use). Without the thread the request goes
+    /// away here, and the type has no icon.
+    fn ask_type(&self, request: TypeRequest) {
+        let mut types = self.types.borrow_mut();
+        if types.is_none() {
+            let (tx, rx) = sta_channel::<TypeRequest>();
+            let spawned = std::thread::Builder::new()
+                .name("pecofence-peek-types".into())
+                .spawn(move || {
+                    let _sta = StaGuard::init();
+                    loop {
+                        let (path, is_folder, hwnd, reply) = rx.recv();
+                        let started = Instant::now();
+                        test_slow("PECOFENCE_TEST_SLOW_TYPE_ICON_MS");
+                        let icon = fileinfo::small_icon(&path, is_folder, false);
+                        slow_stage("type_icon", started);
+                        let _ = reply.send(icon);
+                        window::post_message(
+                            HWND(hwnd as *mut core::ffi::c_void),
+                            WM_ROW_ICON,
+                            0,
+                            0,
+                        );
+                    }
+                });
+            match spawned {
+                Ok(_) => *types = Some(tx),
+                Err(e) => {
+                    tracing::warn!(error = %e, "search: no thread for types' icons; rows show without");
+                }
+            }
+        }
+        if let Some(tx) = types.as_ref() {
+            tx.send(request);
         }
     }
 
@@ -273,11 +383,13 @@ impl IconWorker {
 /// icon, a shortcut's target) take that long, standing in for a slow or sleeping drive (the
 /// kit's peek-cold-icons and peek-chinese-input).
 pub(crate) fn test_slow_read() {
+    test_slow("PECOFENCE_TEST_SLOW_READ_MS");
+}
+
+/// Debug builds: waits the milliseconds the environment variable `name` holds.
+fn test_slow(#[cfg_attr(not(debug_assertions), allow(unused))] name: &str) {
     #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_READ_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
+    if let Some(ms) = std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok()) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
@@ -342,7 +454,14 @@ fn take_row_icons(hwnd: HWND) {
                 );
             }
         }
-        tracing::debug!(taken, "search: rows' own icons swapped in");
+        // A type's icon that was too slow for the paint that asked for it.
+        let late = (s.type_icons.values())
+            .filter(|t| matches!(t, TypeIcon::Asked(_)))
+            .count();
+        if late > 0 {
+            paint::invalidate(hwnd);
+        }
+        tracing::debug!(taken, late, "search: rows' own icons swapped in");
     });
 }
 
@@ -376,6 +495,7 @@ struct Session {
     /// longer text needs.
     status_room: i32,
     rows: Vec<Row>,
+    press: Option<RowPress>,
     selected: Option<usize>,
     /// How many results the search has in all (more than the rows shown).
     total: usize,
@@ -393,8 +513,8 @@ struct Session {
     /// Rows' own icons, read by the worker; `asked` are on their way.
     icons: HashMap<PathBuf, Option<FileIcon>>,
     asked: HashSet<PathBuf>,
-    /// Types' icons by extension (or folder), which read no file.
-    type_icons: HashMap<String, Option<FileIcon>>,
+    /// Types' icons by extension (or folder), which read no file of the user's.
+    type_icons: HashMap<String, TypeIcon>,
     /// The row or tab under the pointer and how far its fill has faded in (0.0 to 1.0); the
     /// one the pointer left and how much of its fill is still there; when the fades last moved.
     hover: Option<Hover>,
@@ -468,6 +588,17 @@ impl Session {
 
     fn row_at(&self, y: i32) -> Option<usize> {
         self.row_spans.iter().position(|&(t, b)| y >= t && y < b)
+    }
+
+    /// The row to open when the button that `press` held comes up at (`x`, `y`): the pressed
+    /// one, where it is by now. None when the pointer has left it or its result is gone.
+    fn released_row(&self, press: &RowPress, x: i32, y: i32) -> Option<usize> {
+        if x < 0 || x >= self.w || self.row_at(y) != Some(press.row) {
+            return None;
+        }
+        self.rows
+            .iter()
+            .position(|r| r.name == press.name && r.file == press.file)
     }
 
     /// The highlight is on the first row of the whole list.
@@ -637,6 +768,46 @@ fn set_hover(hwnd: HWND, at: Option<(i32, i32)>) {
     });
 }
 
+/// The pointer, a button held on a row, is at `at`: the file to drag once it is past the drag
+/// threshold. The press is then no click any more.
+fn row_dragged(at: (i32, i32)) -> Option<FoundFile> {
+    ACTIVE.with(|a| {
+        let mut a = a.try_borrow_mut().ok()?;
+        let press = &mut a.as_mut()?.press;
+        let p = press.as_ref()?;
+        let (tx, ty) = window::drag_threshold();
+        let moved = (at.0 - p.at.0).abs() > tx || (at.1 - p.at.1).abs() > ty;
+        if !moved || p.file.is_none() {
+            return None;
+        }
+        press.take()?.file
+    })
+}
+
+/// A file is being dragged during the Peek, out of the list or out of a fence: the box fades
+/// away over what may be the drop's target, and an invisible box lets the pointer through. It
+/// is back when the drag ends in the Peek.
+pub fn set_dragging(on: bool) {
+    ACTIVE.with(|a| {
+        let Ok(mut a) = a.try_borrow_mut() else {
+            return;
+        };
+        let Some(s) = a.as_mut().filter(|s| s.revealed) else {
+            return;
+        };
+        let hwnd = s.window.hwnd();
+        s.alpha_to = if on { 0.0 } else { 1.0 };
+        if sysparams::client_area_animation() {
+            s.alpha_tick = Instant::now();
+            window::set_timer(hwnd, TIMER_FADE, 15);
+        } else {
+            s.alpha = s.alpha_to;
+            window::set_layered_alpha(hwnd, (s.alpha * 255.0) as u8);
+        }
+        tracing::debug!(on, "search box: out of the way of a drag");
+    });
+}
+
 /// `TIMER_HOVER`: the hover fills a step further in their fades; the timer ends with them.
 fn step_hover(hwnd: HWND) {
     ACTIVE.with(|a| {
@@ -742,52 +913,94 @@ pub fn drop_faded() {
     drop(LEAVING.with(|l| l.borrow_mut().take_if(|s| s.alpha <= 0.0)));
 }
 
-/// Whether a box `w` x `h` at (`x`, `y`) covers any of `avoid`.
-fn covers(x: i32, y: i32, w: i32, h: i32, avoid: &[RECT]) -> bool {
-    avoid
-        .iter()
-        .any(|r| x < r.right && r.left < x + w && y < r.bottom && r.top < y + h)
+/// What is in sight for the box to keep clear of (screen pixels).
+pub struct InSight {
+    pub fences: Vec<RECT>,
+    /// The icons of a 「桌面」 arranged like the desktop.
+    pub icons: Vec<RECT>,
 }
 
-/// Where the box goes: `home`, its usual place, unless it would cover one of `avoid` there
-/// (fences, screen pixels). Then the nearest place beside, above or below one of them, `gap`
-/// away, where the box (`w` x `h`, its list included) covers none and lies in the work area
-/// `wa`; `home` after all when there is no such place.
-fn place(home: (i32, i32), w: i32, h: i32, wa: RECT, avoid: &[RECT], gap: i32) -> (i32, i32) {
-    if !covers(home.0, home.1, w, h, avoid) {
-        return home;
+/// Whether a box `w` wide at (`x`, `y`) covers any of `avoid` (see [`place`]).
+fn covers(x: i32, y: i32, w: i32, avoid: &[(RECT, i32)]) -> bool {
+    avoid
+        .iter()
+        .any(|(r, h)| x < r.right && r.left < x + w && y < r.bottom && r.top < y + h)
+}
+
+/// Where a box `w` wide goes that is to cover none of `avoid`: screen rectangles, each with how
+/// many px of the box, from its top, count for it. Its first `room` px lie in the work area
+/// `wa`. `home`, its usual place, or else the place nearest to it, `gap` away from what is
+/// beside, above or below it. None when there is no such place.
+fn place(
+    home: (i32, i32),
+    w: i32,
+    room: i32,
+    wa: RECT,
+    avoid: &[(RECT, i32)],
+    gap: i32,
+) -> Option<(i32, i32)> {
+    if !covers(home.0, home.1, w, avoid) {
+        return Some(home);
     }
-    let mut best: Option<((i32, i32), i64)> = None;
-    for r in avoid {
-        for (x, y) in [
-            (r.left - gap - w, home.1),
-            (r.right + gap, home.1),
-            (home.0, r.top - gap - h),
-            (home.0, r.bottom + gap),
-        ] {
-            let inside = x >= wa.left && x + w <= wa.right && y >= wa.top && y + h <= wa.bottom;
-            if !inside || covers(x, y, w, h, avoid) {
-                continue;
-            }
-            let (dx, dy) = ((x - home.0) as i64, (y - home.1) as i64);
-            let d = dx * dx + dy * dy;
-            if best.is_none_or(|(_, b)| d < b) {
-                best = Some(((x, y), d));
+    // The nearest place has each side where `home` has it, or against one of them.
+    let mut xs = vec![home.0];
+    let mut ys = vec![home.1];
+    for (r, h) in avoid {
+        xs.extend([r.left - gap - w, r.right + gap]);
+        ys.extend([r.top - gap - h, r.bottom + gap]);
+    }
+    xs.retain(|x| *x >= wa.left && x + w <= wa.right);
+    ys.retain(|y| *y >= wa.top && y + room <= wa.bottom);
+    // Loose icons stand in columns and rows: hundreds of them have few edges.
+    for v in [&mut xs, &mut ys] {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let far = |&(x, y): &(i32, i32)| {
+        let (dx, dy) = ((x - home.0) as i64, (y - home.1) as i64);
+        dx * dx + dy * dy
+    };
+    (xs.iter().flat_map(|x| ys.iter().map(move |y| (*x, *y))))
+        .filter(|&(x, y)| !covers(x, y, w, avoid))
+        .min_by_key(far)
+}
+
+/// Where the box opens (`px`: DIPs to pixels). Clear of every fence with its full list if there
+/// is room for that, else without its list, which then opens over the fences below it while
+/// something is typed; closer to them than usual where only that fits. The box itself covers no
+/// loose icon either, unless there is no room but over them. On a screen full of fences it covers
+/// some, at its usual place.
+fn open_place(home: (i32, i32), wa: RECT, seen: &InSight, px: impl Fn(f32) -> i32) -> (i32, i32) {
+    let on_screen = |r: &&RECT| {
+        r.left < wa.right && wa.left < r.right && r.top < wa.bottom && wa.top < r.bottom
+    };
+    let full = px(FULL_H).min(wa.bottom - home.1);
+    let bare = px(HEIGHT) + px(TABS_H);
+    let room = px(FULL_H - 6.0 * ROW_H).min(full);
+    for icons in [&seen.icons[..], &[]] {
+        for (h, room) in [(full, full), (bare, room)] {
+            let fences = seen.fences.iter().filter(on_screen).map(|r| (*r, h));
+            let icons = icons.iter().filter(on_screen).map(|r| (*r, bare));
+            let avoid: Vec<_> = fences.chain(icons).collect();
+            for gap in [AVOID_GAP, AVOID_GAP / 4.0] {
+                if let Some(at) = place(home, px(WIDTH), room, wa, &avoid, px(gap)) {
+                    return at;
+                }
             }
         }
     }
-    best.map_or(home, |(to, _)| to)
+    home
 }
 
-/// Opens the box with `text` typed in and gives it the keyboard. `avoid`: the fences in
-/// sight (screen pixels); the box opens beside them when its usual place would cover one.
-pub fn open(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) {
+/// Opens the box with `text` typed in and gives it the keyboard. `seen`: what is in sight for
+/// the box to keep clear of, see [`open_place`].
+pub fn open(text: &str, queue: CommandQueue, dark: bool, seen: &InSight) {
     close();
     // A box still fading out, or hidden since its fade: gone before this one is made.
     drop(LEAVING.with(|l| l.borrow_mut().take()));
-    let ready = adopt_prepared(text, dark, avoid);
+    let ready = adopt_prepared(text, dark, seen);
     if !ready {
-        let Some(s) = build(text, queue, dark, avoid) else {
+        let Some(s) = build(text, queue, dark, seen) else {
             return;
         };
         ACTIVE.with(|a| *a.borrow_mut() = Some(s));
@@ -812,12 +1025,12 @@ pub fn open(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) {
 }
 
 /// Makes the box's window before the first letter, hidden and without the keyboard, when the
-/// Peek has started: `open` then only shows it. `avoid` as for `open`.
-pub fn prepare(queue: CommandQueue, dark: bool, avoid: &[RECT]) {
+/// Peek has started: `open` then only shows it. `seen` as for `open`.
+pub fn prepare(queue: CommandQueue, dark: bool, seen: &InSight) {
     if is_open() {
         return;
     }
-    let made = build("", queue, dark, avoid);
+    let made = build("", queue, dark, seen);
     tracing::debug!(
         made = made.is_some(),
         "search box: made ahead of the first letter"
@@ -836,7 +1049,7 @@ pub fn drop_prepared() {
 /// Takes the box made ahead for the search that opens now with `text`, if it was made for the
 /// screen the pointer is on and the colour mode of now. Its place is taken again by the rule
 /// of `open`, with the fences as they stand now.
-fn adopt_prepared(text: &str, dark: bool, avoid: &[RECT]) -> bool {
+fn adopt_prepared(text: &str, dark: bool, seen: &InSight) -> bool {
     let Some(mut s) = PREPARED.with(|p| p.borrow_mut().take()) else {
         return false;
     };
@@ -847,14 +1060,14 @@ fn adopt_prepared(text: &str, dark: bool, avoid: &[RECT]) -> bool {
         tracing::debug!(same_screen, "search box: the one made ahead no longer fits");
         return false;
     }
-    let full = s.px(FULL_H).min(s.work.bottom - s.home.1);
-    let (x, y) = place(s.home, s.w, full, s.work, avoid, s.px(AVOID_GAP));
+    let (x, y) = open_place(s.home, s.work, seen, |dip| s.px(dip));
     let moved = (x, y) != s.home;
     tracing::debug!(
         home = ?s.home,
         x,
         y,
-        fences = avoid.len(),
+        fences = seen.fences.len(),
+        icons = seen.icons.len(),
         moved,
         ready = true,
         "search box: place taken as it opens"
@@ -872,7 +1085,7 @@ fn adopt_prepared(text: &str, dark: bool, avoid: &[RECT]) -> bool {
 }
 
 /// The box's window, its text field and its session for `text`, not shown yet.
-fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<Session> {
+fn build(text: &str, queue: CommandQueue, dark: bool, seen: &InSight) -> Option<Session> {
     CLASS.with(|c| {
         if c.borrow().is_none() {
             *c.borrow_mut() = WindowClass::register(SEARCH_CLASS, ClassOptions::default()).ok();
@@ -889,13 +1102,13 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
         (wa.left + wa.right) / 2 - w / 2,
         wa.top + ((wa.bottom - wa.top - h) as f32 * TOP_FRACTION) as i32,
     );
-    let full = px(FULL_H).min(wa.bottom - home.1);
-    let (x, y) = place(home, w, full, wa, avoid, px(AVOID_GAP));
+    let (x, y) = open_place(home, wa, seen, px);
     tracing::debug!(
         ?home,
         x,
         y,
-        fences = avoid.len(),
+        fences = seen.fences.len(),
+        icons = seen.icons.len(),
         moved = (x, y) != home,
         "search box: place taken as it opens"
     );
@@ -948,7 +1161,15 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
                         Some(0)
                     }
                     msg::WM_MOUSEMOVE => {
-                        set_hover(hwnd, Some((msg::lo_i16(lparam), msg::hi_i16(lparam))));
+                        let at = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+                        if let Some(file) = row_dragged(at) {
+                            // No borrow is held: Windows' drag loop runs until the release.
+                            window::release_capture();
+                            set_hover(hwnd, None);
+                            crate::fence_window::found_file_drag_out(hwnd, &queue, &file);
+                            return Some(0);
+                        }
+                        set_hover(hwnd, Some(at));
                         window::track_mouse_leave(hwnd);
                         Some(0)
                     }
@@ -1001,10 +1222,52 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
                             set_tab(t, "click");
                             return Some(0);
                         }
-                        let row = ACTIVE.with(|a| a.try_borrow().ok()?.as_ref()?.row_at(y));
+                        // The row opens at the release, so that its file can be dragged.
+                        let pressed = ACTIVE.with(|a| {
+                            let mut a = a.try_borrow_mut().ok()?;
+                            let s = a.as_mut()?;
+                            let row = s.row_at(y)?;
+                            let r = s.rows.get(row)?;
+                            s.press = Some(RowPress {
+                                at: (x, y),
+                                row,
+                                name: r.name.clone(),
+                                file: r.file.clone(),
+                            });
+                            Some(())
+                        });
+                        if pressed.is_some() {
+                            window::set_capture(hwnd);
+                        }
+                        Some(0)
+                    }
+                    msg::WM_LBUTTONUP => {
+                        let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+                        let (pressed, row) = ACTIVE
+                            .with(|a| {
+                                let mut a = a.try_borrow_mut().ok()?;
+                                let s = a.as_mut()?;
+                                let press = s.press.take()?;
+                                Some((true, s.released_row(&press, x, y)))
+                            })
+                            .unwrap_or((false, None));
+                        if pressed {
+                            // Sends WM_CAPTURECHANGED now: the press is taken already.
+                            window::release_capture();
+                        }
                         if let Some(row) = row {
                             queue.push(Command::PeekSearchOpenRow(row));
                         }
+                        Some(0)
+                    }
+                    msg::WM_CAPTURECHANGED => {
+                        ACTIVE.with(|a| {
+                            if let Ok(mut a) = a.try_borrow_mut()
+                                && let Some(s) = a.as_mut()
+                            {
+                                s.press = None;
+                            }
+                        });
                         Some(0)
                     }
                     // DefWindowProc sends it on a right-click's button up (screen point). A row
@@ -1131,6 +1394,7 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
         status: String::new(),
         status_room: px(STATUS_W),
         rows: Vec::new(),
+        press: None,
         selected: None,
         total: 0,
         row_spans: Vec::new(),
@@ -1382,7 +1646,7 @@ fn paint_box(hwnd: HWND) {
             if let Some(path) = row.icon_path.clone() {
                 let is_folder = row.is_folder;
                 // Its own icon reads the file (local drives; a namespace item asks its folder):
-                // the worker does that, and the type's icon, which reads nothing, stands in.
+                // the worker does that, and the type's icon, which does not read it, stands in.
                 let namespace = pecofence_platform::shell::is_namespace_path(&path);
                 let icon_started = Instant::now();
                 if (row.exact_icon || namespace)
@@ -1394,11 +1658,13 @@ fn paint_box(hwnd: HWND) {
                 let ico = match s.icons.get(&path) {
                     Some(i) => i.as_ref(),
                     None if namespace => None,
-                    None => s
-                        .type_icons
-                        .entry(type_key(&path, is_folder))
-                        .or_insert_with(|| fileinfo::small_icon(&path, is_folder, false))
-                        .as_ref(),
+                    None => type_icon(
+                        &mut s.type_icons,
+                        &path,
+                        is_folder,
+                        hwnd,
+                        TYPE_ICON_WAIT.saturating_sub(icons_time),
+                    ),
                 };
                 if let Some(ico) = ico {
                     p.icon(pad, mid - icon / 2, icon, ico);
@@ -1700,7 +1966,7 @@ fn on_key(vk: u32) -> bool {
     // one, ó ń on the Polish one). Those are text for the box, not Ctrl+8 or Ctrl+O.
     let ctrl = window::key_down(msg::VK_CONTROL) && !window::key_down(msg::VK_MENU);
     // Ctrl+Tab / Ctrl+Shift+Tab: the next / previous type tab, wrapping around.
-    if vk == 0x09 && ctrl {
+    if vk == VK_TAB && ctrl {
         let back = window::key_down(0x10);
         let n = type_filter::TABS.len() + 1;
         let now = ACTIVE.with(|a| a.borrow().as_ref().map_or(0, |s| s.tab));
@@ -1710,6 +1976,30 @@ fn on_key(vk: u32) -> bool {
             (now + 1) % n
         };
         set_tab(next, if back { "Ctrl+Shift+Tab" } else { "Ctrl+Tab" });
+        return true;
+    }
+    // Nothing typed yet: the keys that go into a fence, or to a card, in a Peek without the box
+    // do so with it too (`peek::PeekOverlay::show`). The box stays, and a letter goes into it.
+    let empty = || {
+        ACTIVE.with(|a| {
+            (a.borrow().as_ref())
+                .filter(|s| s.edit.text().is_empty())
+                .map(|s| s.queue.clone())
+        })
+    };
+    if !ctrl
+        && matches!(vk, VK_TAB | VK_F6 | VK_LEFT..=VK_DOWN)
+        && let Some(queue) = empty()
+    {
+        let from = HWND(std::ptr::null_mut());
+        tracing::info!(key = vk, "search: a key in the empty box is for the fences");
+        if vk == VK_F6 {
+            queue.push(Command::CardKeys { from });
+        } else {
+            let back = vk == VK_TAB && window::key_down(msg::VK_SHIFT);
+            queue.push(Command::FocusNextFence { from, back });
+            queue.push(Command::PeekKeysToFence);
+        }
         return true;
     }
     let cmd = match vk {
@@ -2008,14 +2298,16 @@ pub fn keep_clear(avoid: &[RECT]) -> bool {
             return false;
         };
         let full = s.px(FULL_H).min(s.work.bottom - s.home.1);
-        if !covers(s.x, s.y, s.w, full, avoid) {
+        let with_list: Vec<_> = avoid.iter().map(|r| (*r, full)).collect();
+        if !covers(s.x, s.y, s.w, &with_list) {
             tracing::debug!(
                 fences = avoid.len(),
                 "search box: first matches, none covered, it stays"
             );
             return false;
         }
-        let (x, y) = place(s.home, s.w, full, s.work, avoid, s.px(AVOID_GAP));
+        let gap = s.px(AVOID_GAP);
+        let (x, y) = place(s.home, s.w, full, s.work, &with_list, gap).unwrap_or((s.x, s.y));
         let moved = (x, y) != (s.x, s.y);
         tracing::debug!(
             from = ?(s.x, s.y),
@@ -2068,6 +2360,14 @@ pub fn has_keyboard() -> bool {
     ACTIVE.with(|a| {
         a.try_borrow()
             .is_ok_and(|a| a.as_ref().is_some_and(|s| s.edit.has_focus()))
+    })
+}
+
+/// Whether the box is open with nothing typed.
+pub fn is_blank() -> bool {
+    ACTIVE.with(|a| {
+        a.try_borrow()
+            .is_ok_and(|a| a.as_ref().is_some_and(|s| s.edit.text().is_empty()))
     })
 }
 
@@ -2180,7 +2480,10 @@ mod tests {
         // 1600 x 852 work area, the box 640 x 562 at (480, 227).
         let wa = rect(0, 0, 1600, 852);
         let home = (480, 227);
-        let at = |avoid: &[RECT]| place(home, 640, 562, wa, avoid, 16);
+        let at = |avoid: &[RECT]| {
+            let avoid: Vec<_> = avoid.iter().map(|r| (*r, 562)).collect();
+            place(home, 640, 562, wa, &avoid, 16).unwrap_or(home)
+        };
         // No fence, and fences clear of it (the first run's right columns at 1920 wide).
         assert_eq!(at(&[]), home);
         assert_eq!(at(&[rect(1136, 16, 1376, 550)]), home);
@@ -2198,6 +2501,51 @@ mod tests {
         assert_eq!(at(&crowded[1..]), (384, 227));
         // A fence on another screen changes nothing.
         assert_eq!(at(&[rect(1700, 100, 2000, 400)]), home);
+        // Room only at the lower left: both sides move.
+        let l = [rect(700, 0, 1600, 852), rect(0, 0, 700, 260)];
+        assert_eq!(at(&l), (44, 276));
+    }
+
+    /// 打开速览时显示搜索框: the empty box of a Peek stands clear of the fences wherever it has
+    /// room, with its list or else without it, and keeps the upper middle on a full screen.
+    #[test]
+    fn the_empty_box_covers_no_fence_where_there_is_room() {
+        let wa = rect(0, 0, 1600, 852);
+        let home = (480, 227);
+        let px = |dip: f32| dip.round() as i32;
+        let both = |fences: &[RECT], icons: &[RECT]| {
+            let (fences, icons) = (fences.to_vec(), icons.to_vec());
+            open_place(home, wa, &InSight { fences, icons }, px)
+        };
+        let at = |fences: &[RECT]| both(fences, &[]);
+        assert_eq!(at(&[]), home);
+        // Fences beside the middle, too close for the box with its list: it goes above them.
+        let crowded = [rect(300, 240, 600, 540), rect(1040, 240, 1300, 570)];
+        assert_eq!(at(&crowded), (480, 130));
+        // Two rows of three fences with 120 px over them.
+        let rows: Vec<RECT> = (0..3)
+            .flat_map(|c| [120, 480].map(|y| rect(16 + c * 528, y, 528 + c * 528, y + 336)))
+            .collect();
+        assert_eq!(at(&rows), (480, 10));
+        // 650 px between two fences as tall as the screen: closer to them than usual.
+        let gap = [rect(0, 0, 466, 852), rect(1116, 0, 1600, 852)];
+        assert_eq!(at(&gap), (472, 227));
+        // Free room only at the bottom, too low for a list of a few rows: not there.
+        assert_eq!(at(&[rect(0, 0, 1600, 700)]), home);
+        // No room at all.
+        assert_eq!(at(&[rect(0, 0, 1600, 852)]), home);
+        // Seven columns of loose desktop icons, edge to edge, reach under it.
+        let icons: Vec<RECT> = (0..70)
+            .map(|i| (i / 10 * 76, i % 10 * 84))
+            .map(|(x, y)| rect(x, y, x + 76, y + 84))
+            .collect();
+        assert_eq!(both(&[], &icons), (548, 227));
+        // One the list would reach, below the box: it stays.
+        assert_eq!(both(&[], &[rect(700, 500, 776, 584)]), home);
+        // Icons in the only free room: better over them than over a fence.
+        assert_eq!(both(&rows, &[rect(300, 20, 1300, 104)]), (480, 10));
+        // A row's width beside them is free: there.
+        assert_eq!(both(&rows, &[rect(700, 20, 776, 104)]), (792, 10));
     }
 
     /// Each drive gets a thread of its own (a spin-up holds only its rows); the log names the

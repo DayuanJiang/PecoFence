@@ -38,6 +38,9 @@ pub struct IconHost {
     pub kind: HostKind,
 }
 
+/// Windows 11's first build.
+pub(crate) const WINDOWS_11_BUILD: u32 = 22000;
+
 /// Windows build number via `RtlGetVersion` (not subject to manifest lies).
 pub fn os_build() -> u32 {
     let mut info = OSVERSIONINFOW {
@@ -132,16 +135,16 @@ pub fn root_ancestor(hwnd: HWND) -> HWND {
 }
 
 /// A full-screen program (a game, a video, a presentation) is in front, as the shell decides
-/// it for its notifications. A maximized window is not full screen.
-pub fn fullscreen_app_in_front() -> bool {
+/// it for its notifications: the shell's state then (2 busy, 3 a Direct3D program full
+/// screen, 4 presentation mode), for the log. A maximized window is not full screen.
+pub fn fullscreen_app_state() -> Option<i32> {
     // SAFETY: plain FFI call with no arguments.
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => matches!(
-            state,
-            QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
-        ),
-        Err(_) => false,
-    }
+    let state = unsafe { SHQueryUserNotificationState() }.ok()?;
+    matches!(
+        state,
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+    )
+    .then_some(state)
 }
 
 pub fn foreground_window() -> HWND {
@@ -200,6 +203,35 @@ pub fn window_from_point(x: i32, y: i32) -> HWND {
     unsafe { WindowFromPoint(POINT { x, y }) }
 }
 
+/// The window that Windows' stand-in `ghost` is shown for. Windows puts a window of class
+/// `Ghost` (drawn by dwm.exe) in the place of a top-level window whose program does not
+/// answer, and the clicks there go to the stand-in. Null when `ghost` is no such window.
+pub fn hung_window_of_ghost(ghost: HWND) -> HWND {
+    windows_core::link!("user32.dll" "system" fn HungWindowFromGhostWindow(ghost: HWND) -> HWND);
+    // SAFETY: plain FFI call on a window handle.
+    unsafe { HungWindowFromGhostWindow(ghost) }
+}
+
+/// The class of the first visible window of another program anywhere inside `top` (a desktop
+/// organizer or a wallpaper player puts its window into Explorer's desktop window).
+pub fn foreign_class_inside(top: HWND) -> Option<String> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows_core::BOOL {
+        // SAFETY: `lparam` is the pointer `foreign_class_inside` passed for this call alone.
+        let found = unsafe { &mut *(lparam.0 as *mut (u32, Option<String>)) };
+        if is_visible(hwnd) && window_pid(hwnd) != found.0 {
+            found.1 = Some(class_name(hwnd));
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found = (window_pid(top), None);
+    // SAFETY: the callback only runs inside this call, while `found` lives.
+    unsafe {
+        let _ = EnumChildWindows(Some(top), Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    found.1
+}
+
 /// Detects the desktop window generation by capability (Lively + Rainmeter probes).
 pub fn detect_generation() -> Generation {
     let shell = shell_window();
@@ -253,11 +285,28 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
 }
 
 /// The rectangles of other programs' windows that lie above every window of `fences` in the
-/// z-order: visible, not minimised, not cloaked, not click-through. A window among them that
-/// covers a monitor hides the fences there, whichever window has the foreground. During a
-/// Peek, and while Windows shows the desktop, the fences are above the other windows and the
-/// list is empty.
+/// z-order and hide what is under them: visible, not minimised, not cloaked, not click-through,
+/// and solid (`solid_part`). A window among them that covers a monitor hides the fences
+/// there, whichever window has the foreground. During a Peek, and while Windows shows the
+/// desktop, the fences are above the other windows and the list is empty.
 pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
+    above(fences).into_iter().map(|(_, solid)| solid).collect()
+}
+
+/// The first window of [`windows_above`] that covers `area` whole: its class, its program's
+/// file name and its solid rectangle, for the log lines of a live wallpaper stream that closes
+/// or stays closed because nothing shows.
+pub fn cover_above(fences: &[HWND], area: &RECT) -> Option<(String, String, RECT)> {
+    let (cover, solid) = above(fences).into_iter().find(|(_, c)| {
+        c.left <= area.left && c.top <= area.top && c.right >= area.right && c.bottom >= area.bottom
+    })?;
+    let module = crate::process::image_path(window_pid(cover))
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    Some((class_name(cover), module, solid))
+}
+
+fn above(fences: &[HWND]) -> Vec<(HWND, RECT)> {
     let own = std::process::id();
     top_level_windows()
         .into_iter()
@@ -269,8 +318,53 @@ pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
                 && window_pid(hwnd) != own
                 && ex_style(hwnd) & WS_EX_TRANSPARENT as u32 == 0
         })
-        .map(crate::window::window_rect)
+        .filter_map(|hwnd| Some((hwnd, solid_part(hwnd)?)))
         .collect()
+}
+
+/// The part of a window that hides what lies under it, in screen pixels; None for a window
+/// the desktop shows through. Windows itself tells both:
+/// - A layered window hides only when it is opaque as a whole. One with a whole-window alpha
+///   under 255, one with a colour key and one drawn with UpdateLayeredWindow (per-pixel
+///   alpha: Windows has no attributes for it, and none for a layered window that never got
+///   any, which is not drawn at all) show what is under them, and a click on a transparent
+///   pixel of the last two goes to the window below.
+/// - A window with a region hides inside its region only: the region's box when it is one
+///   rectangle (a maximised window cut to its monitor), nothing when it is made of several.
+///
+/// These are the rules of Chromium's occlusion tracker (IsWindowVisibleAndFullyOpaque in
+/// ui/gfx/win/hwnd_util.cc), without its rule that leaves out popup windows: a full-screen
+/// game is one. Before, only a whole-window alpha of 0 was left out. GitHub #327 (0.5.6): the
+/// stream of 动态壁纸实时渲染 stayed closed after a game while the user opened icons of a fence
+/// with the mouse, so what counted as the cover let the desktop show and a click through: one
+/// of the three kinds above. Which program's window it was is not known.
+pub fn solid_part(hwnd: HWND) -> Option<RECT> {
+    if ex_style(hwnd) & WS_EX_LAYERED as u32 != 0 {
+        let (mut alpha, mut flags) = (0u8, 0u32);
+        // SAFETY: out values of this frame; a window that is gone by now answers with an error.
+        let asked =
+            unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) };
+        let opaque = asked.as_bool()
+            && flags & LWA_COLORKEY as u32 == 0
+            && (flags & LWA_ALPHA as u32 == 0 || alpha == 255);
+        if !opaque {
+            return None;
+        }
+    }
+    let rect = crate::window::window_rect(hwnd);
+    let mut region = RECT::default();
+    // SAFETY: out value of this frame. 0: the window has no region; 2: one rectangle, in the
+    // window's own coordinates; 1 and 3: an empty region and one of several rectangles.
+    match unsafe { GetWindowRgnBox(hwnd, &mut region) } {
+        0 => Some(rect),
+        2 => Some(RECT {
+            left: rect.left + region.left,
+            top: rect.top + region.top,
+            right: rect.left + region.right,
+            bottom: rect.top + region.bottom,
+        }),
+        _ => None,
+    }
 }
 
 /// True when this process shows a dialog box (`#32770`) that another thread than the calling
@@ -614,18 +708,35 @@ pub fn set_topmost(hwnd: HWND, on: bool) -> Result<()> {
 /// cannot define the insertion point. The window enters the band first: a normal window placed
 /// after the last topmost window of all stays a normal window, above the foreground window at
 /// best (it became topmost only while a hidden topmost window happened to lie further down).
-pub fn raise_below_topmost_windows(hwnd: HWND) -> Result<()> {
+/// Several of them come in one step (`DeferWindowPos`), the last one on top: one by one, a
+/// picture showed some of them and the next one the others.
+pub fn raise_below_topmost_windows(hwnds: &[HWND]) -> Result<()> {
     let foreground = root_ancestor(foreground_window());
     let last_topmost = top_level_windows()
         .into_iter()
         .take_while(|&w| w != foreground || is_topmost(w))
         .filter(|&w| is_topmost(w) && has_visible_surface(w))
         .last();
-    set_topmost(hwnd, true)?;
-    match last_topmost {
-        Some(last_topmost) => insert_after(hwnd, last_topmost),
-        None => Ok(()),
-    }
+    let all_after = |after: HWND| -> Result<()> {
+        // SAFETY: plain FFI calls on caller-supplied handles.
+        unsafe {
+            let mut batch = BeginDeferWindowPos(hwnds.len() as i32);
+            for &hwnd in hwnds {
+                if batch.0.is_null() {
+                    break;
+                }
+                batch = DeferWindowPos(batch, hwnd, Some(after), 0, 0, 0, 0, ANCHOR_FLAGS);
+            }
+            if batch.0.is_null() || !EndDeferWindowPos(batch).as_bool() {
+                for &hwnd in hwnds {
+                    SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, ANCHOR_FLAGS).ok()?;
+                }
+            }
+        }
+        Ok(())
+    };
+    all_after(HWND_TOPMOST)?;
+    last_topmost.map_or(Ok(()), all_after)
 }
 
 /// Raises `hwnd` to the top of whichever band (topmost / normal) it is in.
@@ -705,6 +816,16 @@ pub fn hide_window(hwnd: HWND) {
     }
 }
 
+/// Minimizes the window, also while a menu of its thread is open: Windows drops an
+/// `SC_MINIMIZE` then.
+pub fn minimize_window(hwnd: HWND) {
+    const SW_MINIMIZE: i32 = 6;
+    // SAFETY: plain FFI call.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
 pub fn show_no_activate(hwnd: HWND) {
     // SAFETY: plain FFI call.
     unsafe {
@@ -737,8 +858,28 @@ pub fn mask_alt_release() {
 /// inside it (a live wallpaper's player). Windows 10 and Windows 11 up to 23H2 make and destroy
 /// the `WorkerW` ones when the desktop is raised or lowered and when the wallpaper layer is
 /// split off: a log without them could not tell which window a wallpaper that went black for a
-/// moment (#187) belonged to. Class names, handles and counts only.
+/// moment (#187) belonged to. Windows 11 24H2 and later keep all of it inside `Progman` once a
+/// player asked for the split: what is in there follows from the top down in `[…]`, the icon
+/// view with `layered` (what is under it shows) and `hidden` (its icons), `other` for a window
+/// of another program. A player that nobody sees (feedback #393) lies under one that covers
+/// it. Class names, handles and counts only.
 pub fn describe_desktop_windows() -> String {
+    // The windows directly inside `parent`, from the top down.
+    let children = |parent: HWND| {
+        let mut all = Vec::new();
+        let next = |after: Option<HWND>| {
+            // SAFETY: plain FFI enumeration of the window's direct children.
+            unsafe { FindWindowExW(Some(parent), after, PCWSTR::null(), PCWSTR::null()) }
+        };
+        let mut child = next(None);
+        // (A window that leaves meanwhile ends the walk; one that keeps coming does not go on
+        // for ever.)
+        while !child.0.is_null() && all.len() < 64 {
+            all.push(child);
+            child = next(Some(child));
+        }
+        all
+    };
     let explorer = window_pid(shell_window());
     let mut out = String::new();
     for hwnd in top_level_windows() {
@@ -756,20 +897,32 @@ pub fn describe_desktop_windows() -> String {
         if !find_child(hwnd, "SHELLDLL_DefView").0.is_null() {
             out.push_str("(icons)");
         }
-        let mut foreign = 0;
-        // SAFETY: plain FFI enumeration of the window's direct children.
-        let mut child = unsafe { FindWindowExW(Some(hwnd), None, PCWSTR::null(), PCWSTR::null()) };
-        while !child.0.is_null() {
-            if is_visible(child) && window_pid(child) != explorer {
-                foreign += 1;
+        let foreign = |w: &HWND| is_visible(*w) && window_pid(*w) != explorer;
+        let count = |parent| match children(parent).iter().filter(|w| foreign(w)).count() {
+            0 => String::new(),
+            n => format!("+{n}"),
+        };
+        out.push_str(&count(hwnd));
+        let inside = children(hwnd);
+        if class != "Progman" || !inside.iter().any(|w| class_name(*w) == "WorkerW") {
+            continue;
+        }
+        let parts = inside.iter().filter(|w| is_visible(**w)).map(|&w| {
+            let layered = ex_style(w) & WS_EX_LAYERED as u32 != 0;
+            match class_name(w).as_str() {
+                _ if foreign(&w) => "other".to_string(),
+                "SHELLDLL_DefView" => format!(
+                    "icons{}{}",
+                    if layered { ":layered" } else { "" },
+                    match is_visible(find_child(w, "SysListView32")) {
+                        true => "",
+                        false => ":hidden",
+                    }
+                ),
+                class => format!("{class}{}", count(w)),
             }
-            // SAFETY: as above, from the child found last.
-            child =
-                unsafe { FindWindowExW(Some(hwnd), Some(child), PCWSTR::null(), PCWSTR::null()) };
-        }
-        if foreign > 0 {
-            out.push_str(&format!("+{foreign}"));
-        }
+        });
+        out.push_str(&format!("[{}]", parts.collect::<Vec<_>>().join(" ")));
     }
     out
 }
@@ -778,13 +931,18 @@ pub fn describe_desktop_windows() -> String {
 /// process that does not hold the icon view. Windows 10 and Windows 11 up to 23H2 draw the
 /// wallpaper there once the icon view has left `Progman` for a `WorkerW` of its own.
 pub fn wallpaper_layer_shows() -> bool {
+    wallpaper_layer().is_some()
+}
+
+/// Explorer's wallpaper layer while it shows (see [`wallpaper_layer_shows`]).
+pub fn wallpaper_layer() -> Option<HWND> {
     let explorer = window_pid(shell_window());
-    explorer != 0
-        && windows_of_class("WorkerW").into_iter().any(|hwnd| {
-            is_visible(hwnd)
-                && window_pid(hwnd) == explorer
-                && find_child(hwnd, "SHELLDLL_DefView").0.is_null()
-        })
+    windows_of_class("WorkerW").into_iter().find(|&hwnd| {
+        explorer != 0
+            && is_visible(hwnd)
+            && window_pid(hwnd) == explorer
+            && find_child(hwnd, "SHELLDLL_DefView").0.is_null()
+    })
 }
 
 /// Asks Explorer to show its wallpaper layer: message 0x052C to `Progman` with 0xD and 1, as
@@ -873,6 +1031,77 @@ mod anchor_tests {
         // Already in the correct visible position: do not try inserting after itself.
         insert_above(target.hwnd(), host.hwnd())?;
         assert_eq!(window_above(target.hwnd()), reference.hwnd());
+        Ok(())
+    }
+
+    /// Only a window that is opaque as a whole hides what is under it, and one with a region
+    /// only inside the region (GitHub #327).
+    #[test]
+    fn a_window_the_desktop_shows_through_has_no_solid_part() -> Result<()> {
+        let class = WindowClass::register("PecoFence.Test.SolidPart", ClassOptions::default())?;
+        let make = |ex| {
+            WindowBuilder::new(&class)
+                .style(style::POPUP)
+                .ex_style(style::EX_TOOLWINDOW | style::EX_NOACTIVATE | ex)
+                .bounds(-32000, -32000, 80, 60)
+                .create(Box::new(|_, _, _, _| None))
+        };
+        let plain = make(0)?;
+        let layered = make(style::EX_LAYERED)?;
+        for w in [&plain, &layered] {
+            w.show_no_activate();
+        }
+        let whole = crate::window::window_rect(plain.hwnd());
+        assert_eq!(
+            solid_part(plain.hwnd()),
+            Some(whole),
+            "not layered, no region"
+        );
+        // No attributes (as a window drawn with UpdateLayeredWindow): Windows cannot say that
+        // it is opaque.
+        assert_eq!(solid_part(layered.hwnd()), None, "layered, no attributes");
+        for (alpha, solid) in [(0u8, false), (1, false), (254, false), (255, true)] {
+            // SAFETY: our own off-screen fixture.
+            unsafe {
+                SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), alpha, LWA_ALPHA as u32)
+                    .ok()?
+            };
+            assert_eq!(solid_part(layered.hwnd()).is_some(), solid, "alpha {alpha}");
+        }
+        // A colour key: where the window has that colour the desktop shows.
+        // SAFETY: as above.
+        unsafe {
+            SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), 255, LWA_COLORKEY as u32)
+                .ok()?
+        };
+        assert_eq!(solid_part(layered.hwnd()), None, "colour key");
+        // One rectangle as the region: that part hides. Windows owns a region once it is set.
+        // SAFETY: our own fixture and regions made here.
+        unsafe {
+            let part = CreateRectRgn(10, 5, 50, 40);
+            SetWindowRgn(plain.hwnd(), Some(part), false);
+        }
+        let part = RECT {
+            left: whole.left + 10,
+            top: whole.top + 5,
+            right: whole.left + 50,
+            bottom: whole.top + 40,
+        };
+        assert_eq!(
+            solid_part(plain.hwnd()),
+            Some(part),
+            "a region of one rectangle"
+        );
+        // Two rectangles (a window with a hole or a shape): nothing counts.
+        // SAFETY: as above; the second region is only a source and is deleted here.
+        unsafe {
+            let shape = CreateRectRgn(0, 0, 20, 20);
+            let more = CreateRectRgn(40, 30, 80, 60);
+            CombineRgn(Some(shape), Some(shape), Some(more), RGN_OR);
+            let _ = DeleteObject(HGDIOBJ(more.0));
+            SetWindowRgn(plain.hwnd(), Some(shape), false);
+        }
+        assert_eq!(solid_part(plain.hwnd()), None, "a region of two rectangles");
         Ok(())
     }
 

@@ -19,6 +19,8 @@ German, French, Spanish, Portuguese (Brazil), Russian, Italian, Turkish or Follo
 
 By default, settings are saved in `%APPDATA%\PecoFence\config.json`. Launch with
 `--portable` to use a `config` folder beside the executable.
+An empty file named `.portable` or `Portable` beside `pecofence.exe` does the same without the
+flag, however the program is started (the ZIP does not contain this file: create it yourself).
 A copy that reads `%APPDATA%` (the installer's, the Microsoft Store edition, or this ZIP started without the flag) offers
 the layout of a `--portable` copy once, at its first start: see "Switching between the ZIP and
 the installer" in the upgrade guide.

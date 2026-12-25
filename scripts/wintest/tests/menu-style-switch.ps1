@@ -69,7 +69,7 @@ if ($PfDebugBuild) {
   Check 'settings open over CDP' (PfSettings)
   $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); if (!s) return null; const c = s.closest('.card'); const mark = c.querySelector('.info'); return { title: c.querySelector('.t').textContent, line: c.querySelector('.s').offsetHeight ? c.querySelector('.s').textContent : '', mark: !!(mark && mark.offsetWidth), info: c.querySelector('.s').textContent, above: !!(c.previousElementSibling && c.previousElementSibling.querySelector('[data-bind=menuColor]')), options: [...s.options].map(o => o.value + '=' + o.textContent).join(' | '), value: s.value, off: s.disabled }; })()"
   Check 'the row 菜单样式 is right under 菜单颜色, with 紧凑 and Windows 11, 紧凑 chosen, no line of text under its title' ($card -and $card.title -eq '菜单样式' -and $card.line -eq '' -and $card.above -and $card.options -eq 'compact=紧凑 | windows11=Windows 11' -and $card.value -eq 'compact' -and -not $card.off) "$($card | ConvertTo-Json -Compress)"
-  Check 'an info mark after the title holds what the two choices are' ($card -and $card.mark -and $card.info -match '“紧凑”和图标的右键菜单一样') "$($card | ConvertTo-Json -Compress)"
+  Check 'an info mark after the title holds what the two choices are' ($card -and $card.mark -and $card.info -match '“紧凑”是 Windows 的经典样子') "$($card | ConvertTo-Json -Compress)"
   $r = PageRect '[data-bind=menuStyle]'
   if ($r) { Crop 'page-menu-style' ($r.x - 560) ($r.y - 110) 760 220 | Out-Null }
   Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); s.value = 'windows11'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null

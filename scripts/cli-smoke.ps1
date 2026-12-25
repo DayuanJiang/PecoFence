@@ -187,7 +187,9 @@ try {
     Check "fence unroll" ($r.Code -eq 0 -and (Json $r.Out).fence.rolledUp -eq $false) "$($r.Out) $($r.Err)"
 
     # Issue #125: with expandUpward a fence opens upward from its title row where it fits
-    # there, else downward; the title row stays where it is, and switching never moves it.
+    # there, else downward. Opened upward its title row is along its bottom edge and stays
+    # there. Switched on an open fence, the row goes to the bottom at once and the window keeps
+    # its rect; switched while rolled, the row stays where it is.
     Start-Sleep -Milliseconds 800  # the unroll above lands first
     # The icon size change fitted the empty fence to one row (74 px at 100 %), less than the
     # title row + 40 px an expand opens to at least, so the rect would not stay exact. 200 px
@@ -199,13 +201,15 @@ try {
     Start-Sleep -Milliseconds 400
     $r = Invoke-Cli @("fence", "set", $id, "expandUpward", "true")
     $u = Json $r.Out
-    Check "fence set expandUpward true: nothing moves" ($r.Code -eq 0 -and $u.fence.expandUpward -eq $true -and $u.fence.windowRect.y -eq $rect.y -and $u.fence.windowRect.h -eq $rect.h) "$($r.Out) $($r.Err)"
+    Check "fence set expandUpward true: the open window keeps its rect" ($r.Code -eq 0 -and $u.fence.expandUpward -eq $true -and $u.fence.windowRect.y -eq $rect.y -and $u.fence.windowRect.h -eq $rect.h) "$($r.Out) $($r.Err)"
+    $w = Json (Invoke-Cli @("fence", "get", $id)).Out
+    Check "fence set expandUpward true on an open fence: its bottom edge is the one that stays" ($w.rolledUp -eq $false -and $w.bottomAnchored -eq $true -and $w.rect.y -eq $rect.y -and $w.rect.h -eq $rect.h) "$($w | ConvertTo-Json -Compress -Depth 4)"
     Invoke-Cli @("fence", "roll", $id) | Out-Null
     Start-Sleep -Milliseconds 800
     $w = Json (Invoke-Cli @("fence", "get", $id)).Out
     $row = $w.windowRect
     $rowBottom = $row.y + $row.h
-    Check "expandUpward roll: the title row stays where it was" ($w.rolledUp -eq $true -and $row.y -eq $rect.y -and $row.h -lt $rect.h) "$($w | ConvertTo-Json -Compress -Depth 4)"
+    Check "expandUpward roll: the title row is at the bottom of where the fence stood" ($w.rolledUp -eq $true -and $rowBottom -eq ($rect.y + $rect.h) -and $row.h -lt $rect.h) "$($w | ConvertTo-Json -Compress -Depth 4)"
     Check "expandUpward roll: the saved rect stands on the row" (($w.rect.y + $w.rect.h) -eq $rowBottom -and $w.rect.h -eq $rect.h -and $w.bottomAnchored -eq $true) "$($w.rect | ConvertTo-Json -Compress)"
     Invoke-Cli @("fence", "unroll", $id) | Out-Null
     Start-Sleep -Milliseconds 800
@@ -228,11 +232,11 @@ try {
     $r = Invoke-Cli @("fence", "set", $id, "expandUpward", "true")
     $w = Json (Invoke-Cli @("fence", "get", $id)).Out
     Check "expandUpward on while rolled: title row stays, rect stands on it" ($r.Code -eq 0 -and $w.windowRect.y -eq $row.y -and ($w.rect.y + $w.rect.h) -eq $rowBottom -and $w.rect.h -eq $rect.h) "$($w | ConvertTo-Json -Compress -Depth 4)"
-    # Switched during a roll, the roll lands on the title row it came from.
+    # Switched during a roll (or right after it), the roll lands on the title row it came from.
     Invoke-Cli @("fence", "unroll", $id) | Out-Null
     Start-Sleep -Milliseconds 800
-    Invoke-Cli @("fence", "set", $id, "expandUpward", "false") | Out-Null
     Invoke-Cli @("fence", "roll", $id) | Out-Null
+    Invoke-Cli @("fence", "set", $id, "expandUpward", "false") | Out-Null
     Invoke-Cli @("fence", "set", $id, "expandUpward", "true") | Out-Null
     Start-Sleep -Milliseconds 800
     $w = Json (Invoke-Cli @("fence", "get", $id)).Out
@@ -241,7 +245,16 @@ try {
     Invoke-Cli @("fence", "unroll", $id) | Out-Null
     Start-Sleep -Milliseconds 800
     $w = Json (Invoke-Cli @("fence", "get", $id)).Out
-    Check "expandUpward off: opens downward from the row, like any fence" ($w.rolledUp -eq $false -and $w.windowRect.y -eq $rect.y -and $w.windowRect.h -eq $rect.h) "$($w.windowRect | ConvertTo-Json -Compress)"
+    Check "expandUpward off: opens downward from the row, like any fence" ($w.rolledUp -eq $false -and $w.windowRect.y -eq $row.y -and $w.windowRect.h -eq $rect.h) "$($w.windowRect | ConvertTo-Json -Compress)"
+    # Switched off and on again while open: the row goes to the top and back to the bottom,
+    # the window keeps its rect, and a roll lands on the edge the row is at.
+    $open = $w.windowRect
+    Invoke-Cli @("fence", "set", $id, "expandUpward", "true") | Out-Null
+    $w = Json (Invoke-Cli @("fence", "get", $id)).Out
+    Check "expandUpward on while open: rect kept, bottom edge stays" ($w.windowRect.y -eq $open.y -and $w.windowRect.h -eq $open.h -and $w.bottomAnchored -eq $true) "$($w | ConvertTo-Json -Compress -Depth 4)"
+    Invoke-Cli @("fence", "set", $id, "expandUpward", "false") | Out-Null
+    $w = Json (Invoke-Cli @("fence", "get", $id)).Out
+    Check "expandUpward off while open: rect kept, top edge stays" ($w.windowRect.y -eq $open.y -and $w.windowRect.h -eq $open.h -and $w.bottomAnchored -eq $false) "$($w | ConvertTo-Json -Compress -Depth 4)"
     # A rect that reaches past the work area (its centre on it) is clamped onto it, and the
     # window goes where the reply and the saved rect say, also rolled with expandUpward (title
     # row at the bottom of that rect) and for a resize of a fence that opened upward.

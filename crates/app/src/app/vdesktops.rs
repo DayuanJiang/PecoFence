@@ -8,7 +8,9 @@
 //!
 //! The current desktop, the desktops' order and their names come from Explorer's
 //! `VirtualDesktops` registry key (`wallpaper::desktop_id`, `wallpaper::virtual_desktops`), an
-//! undocumented detail: a switch is noticed from the registry watch, a foreground change, or a
+//! undocumented detail. A thread reads them and keeps them (`wallpaper::desktop_id_kept`,
+//! `wallpaper::virtual_desktops_kept`): nothing here reads the registry, which can hold a
+//! thread for half a second. A switch is noticed from that thread's word, a foreground change, or a
 //! 100 ms poll that runs while some fence is bound to a desktop or the switch is on (the Store
 //! edition gets no registry notifications, and Windows 10 keeps the current desktop in a key
 //! the watch does not cover). The desktops seen last are saved (`Config.virtual_desktops`), so
@@ -26,11 +28,11 @@ const VD_POLL_MS: u32 = 100;
 impl App {
     /// The current virtual desktop's key, `None` while Windows names none (one desktop).
     pub(super) fn read_current_desktop() -> Option<String> {
-        wallpaper::desktop_id().map(|id| wallpaper::desktop_key(&id))
+        wallpaper::desktop_id_kept().map(|id| wallpaper::desktop_key(&id))
     }
 
     fn read_desktops() -> Vec<DesktopRef> {
-        wallpaper::virtual_desktops()
+        wallpaper::virtual_desktops_kept()
             .into_iter()
             .map(|(id, name)| DesktopRef { id, name })
             .collect()
@@ -83,12 +85,12 @@ impl App {
         let now = Self::read_current_desktop();
         // The list is read whole (names too) only when its ids changed, or the registry says
         // something in the key changed (a rename).
-        let keys = wallpaper::virtual_desktop_keys();
+        let keys = wallpaper::virtual_desktops_kept();
         let same_ids = keys.len() == self.state.config.virtual_desktops.len()
             && keys
                 .iter()
                 .zip(&self.state.config.virtual_desktops)
-                .all(|(k, d)| k.eq_ignore_ascii_case(&d.id));
+                .all(|((k, _), d)| k.eq_ignore_ascii_case(&d.id));
         let mut changed =
             (!same_ids || source == "registry") && self.follow_desktops(now.as_deref());
         if now != self.state.current_desktop {
@@ -233,6 +235,7 @@ impl App {
             return;
         }
         self.desktop_poll = want;
+        wallpaper::desktops_polled(want);
         if want {
             let current = Self::read_current_desktop();
             self.follow_desktops(current.as_deref());
@@ -315,8 +318,12 @@ impl App {
             // Fences of different desktops may share a spot: where a followed fence lands, a
             // fence of that desktop may stand. Those of the shown layout move to free space at
             // the next `settle_unplaced` (the caller's, once they are on the desktop).
+            // (允许栅栏重叠: they keep their spots.)
             for id in followed {
-                if self.state.fence(id).is_some() && !self.state.unplaced.contains(&id) {
+                if self.state.fence(id).is_some()
+                    && !self.state.unplaced.contains(&id)
+                    && !self.state.overlap_allowed()
+                {
                     self.state.unplaced.push(id);
                 }
             }
@@ -396,7 +403,7 @@ impl App {
         self.refresh_fence(host);
         self.apply_desktop_visibility(reason);
         // Brought to this desktop: off a fence that stands at its spot here.
-        if !was_here && self.on_current_desktop(host) {
+        if !was_here && self.on_current_desktop(host) && !self.state.overlap_allowed() {
             tracing::debug!(%host, reason, "fence brought to this virtual desktop: checked for a fence at its spot");
             self.state.unplaced.push(host);
             self.settle_unplaced(false);

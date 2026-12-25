@@ -118,8 +118,17 @@ if ($Part -match 'L') {
   $overL = SlotInk $L
   Crop 'UX4-locked-pointer-over' ($L.L - 10) ($L.T - 10) 360 120 | Out-Null
   [G]::MoveTo($F.L + 170, $F.T + 150); Start-Sleep -Milliseconds 600
-  $overF = SlotInk $F
   Crop 'UX4-free-pointer-over' ($F.L - 10) ($F.T - 10) 360 120 | Out-Null
+  # An icon fence's view button stands before the chevron while the pointer is over the fence, over this
+  # slot in a fence without a lock: the slot is read with 隐藏数量和箭头 on, which takes the button (and the
+  # chevron) away and leaves a lock glyph where it is.
+  Pf settings set rollUp.hideCountAndChevron true | Out-Null; Start-Sleep -Milliseconds 700
+  [G]::MoveTo($F.L + 172, $F.T + 150); Start-Sleep -Milliseconds 600
+  $overF = SlotInk $F
+  [G]::MoveTo($L.L + 170, $L.T + 150); Start-Sleep -Milliseconds 600
+  $overLHidden = SlotInk $L
+  Pf settings set rollUp.hideCountAndChevron false | Out-Null; Start-Sleep -Milliseconds 700
+  Check 'UX4 with 隐藏数量和箭头 the locked fence still shows its lock glyph' ($overLHidden -ge 40) "ink in the slot: $overLHidden"
   Check 'UX4 the lock glyph shows while the pointer is over a locked fence' ($overL -ge 40 -and $restL -lt 25) "ink in the slot: pointer over the fence $overL, pointer away $restL"
   Check 'UX4 a fence that is not locked shows no glyph' ($overF -lt 25) "ink in the slot of the unlocked fence: $overF"
   Check 'UX4 the long title ends before the glyph (nothing in its slot at rest)' ($restL -lt 25) "ink at rest $restL"
@@ -294,22 +303,28 @@ public static class PlLag {
     BodySizes = 0; ShadowSizes = 0; MaxLagMs = 0; MaxBehindPx = 0; Samples = 0;
     on = true; t = new Thread(Loop); t.IsBackground = true; t.Start();
   }
-  // Every millisecond: the fence's width and its shadow's. The shadow is in step when it is
-  // wider than the fence by the same margin as at the start.
+  // Every millisecond or as often as Windows lets it: the fence's width and its shadow's. The shadow is in step
+  // when it is wider than the fence by the same margin as at the start. When it has a width the fence had before,
+  // it is behind since the fence left that width. (Counted from the last look that found both in step, a run of
+  // looks that each fell between the fence's step and the shadow's made 122 ms of a shadow one step late.)
   static void Loop() {
     RECT b, s;
-    var sw = Stopwatch.StartNew(); long behindSince = -1;
+    var sw = Stopwatch.StartNew(); var had = new System.Collections.Generic.List<int[]>();
     while (on) {
       GetWindowRect(body, out b); GetWindowRect(shadow, out s); Samples++;
       int wb = b.R - b.L, ws = s.R - s.L;
-      if (wb != lastB) { BodySizes++; lastB = wb; }
+      int ms = (int)sw.ElapsedMilliseconds;
+      if (wb != lastB) BodySizes++;
+      if (wb != lastB || had.Count == 0) had.Add(new[] { ms, wb });
+      lastB = wb;
       if (ws != lastS) { ShadowSizes++; lastS = ws; }
       int behind = Math.Abs(wb + margin - ws);
       if (behind > 0) {
-        if (behindSince < 0) behindSince = sw.ElapsedMilliseconds;
-        MaxLagMs = Math.Max(MaxLagMs, (int)(sw.ElapsedMilliseconds - behindSince));
+        int w = ws - margin, k = had.Count - 2;
+        while (k >= 0 && (w < Math.Min(had[k][1], had[k + 1][1]) || w > Math.Max(had[k][1], had[k + 1][1]))) k--;
+        MaxLagMs = Math.Max(MaxLagMs, ms - had[k + 1][0]);
         MaxBehindPx = Math.Max(MaxBehindPx, behind);
-      } else behindSince = -1;
+      }
       Thread.Sleep(1);
     }
   }
