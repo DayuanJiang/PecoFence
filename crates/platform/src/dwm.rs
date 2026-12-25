@@ -80,8 +80,8 @@ static STEPS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// Whether the steps of an animation keep clear of the refresh as well (`clear_of_refresh`): not
 /// without a graphics card. Windows is a refresh late with a window's place there now and then,
-/// and a step that waited was on screen with its new picture at the old place: 4 of 120 roll-ups
-/// of a fence with its title row at the bottom in a virtual machine, 0 of 120 without the wait.
+/// and a step that waited was on screen with its new picture at the old place: 13 of 600 roll-ups
+/// of a fence with its title row at the bottom in a virtual machine, 2 of 480 without the wait.
 pub fn steps_wait() -> bool {
     STEPS_WAIT.load(std::sync::atomic::Ordering::Relaxed)
 }
