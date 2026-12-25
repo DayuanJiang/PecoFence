@@ -65,7 +65,7 @@ if ($Part -eq 'G') {
   [Anim]::Set($true)
   ParkMouse 800 300
   $h = [HsScr]::Fence('底部栅栏')
-  $top0 = (Rect $h).T
+  $top0 = (Rect $h).T; $low0 = [int][HsScr]::Work()[3]
   function Watch($sec) {
     $seen = @(); $t0 = Get-Date
     while (((Get-Date) - $t0).TotalSeconds -lt $sec) { $t = (Rect $h).T; if ($seen.Count -eq 0 -or $seen[-1] -ne $t) { $seen += $t }; Start-Sleep -Milliseconds 5 }
@@ -75,7 +75,8 @@ if ($Part -eq 'G') {
   $down = @(Watch 3)
   Log "taskbar hidden: tops seen $($down -join ' ')"
   $top1 = (Rect $h).T
-  Check 'the fence on the taskbar follows the work area down' ($top1 - $top0 -eq 48) "top $top0 -> $top1, work area $([HsScr]::Work() -join ',')"
+  # (The taskbar is 48 px high on Windows 11, 40 px on the Windows 10 kind.)
+  Check 'the fence on the taskbar follows the work area down' ($top1 - $top0 -ge 40 -and $top1 - $top0 -eq [int][HsScr]::Work()[3] - $low0) "top $top0 -> $top1, work area $([HsScr]::Work() -join ',')"
   Check 'it glides there: places in between are seen' ($down.Count -ge 4) "tops seen: $($down -join ' ')"
   $steps = @(for ($i = 1; $i -lt $down.Count; $i++) { $down[$i] - $down[$i - 1] })
   Check 'no step of the glide goes back' (@($steps | Where-Object { $_ -lt 0 }).Count -eq 0) "steps: $($steps -join ' ')"

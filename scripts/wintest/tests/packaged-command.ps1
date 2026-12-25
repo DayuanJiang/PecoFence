@@ -122,6 +122,12 @@ $registered = [bool](Get-AppxPackage -Name $PkgName)
 Check 'the test command is registered as a package for pf' $registered "developer mode (run.sh --devmode): $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense); $regError"
 # Windows takes a new package's commands in over the next seconds.
 Start-Sleep -Seconds 12
+if ($Part -match 'E' -and -not $Win11) {
+  # On the Windows 10 kind File Explorer has the commands of the packages that were there when it started, and no later
+  # ones (Windows Server 2022, right after a sign-in: no row and no question in four menus, both after a restart of it).
+  Stop-Process -Name explorer -Force; Start-Sleep -Seconds 12
+  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep -Seconds 10 }
+}
 
 if ($Part -match 'E' -and $registered) {
   Case 'E File Explorer, the classic menu of a desktop icon'
