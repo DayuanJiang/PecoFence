@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 对话框跳转 works with Arke too (#361 by @bq732): coming back to an Open or Save dialog from an Arke window jumps it to the folder of that window's active pane, and Ctrl+G jumps there too, as with File Explorer. PecoFence asks Arke's own integration API for the folder (`WM_COPYDATA`, the `state` query, on a worker thread); without an answer in 0.5 seconds the dialog stays where it is, and the log says why.
+
 ## 0.5.7
 
 - The right-click menu of an icon can look like Windows 11's own (GitHub #180 by @the-phuctran, #246 by @EsuRt, #345 by @suningnet, #354 by @DahaSakinOlamazdim; feedback #144, #251 and others: 「希望右键菜单能实现win11原生样式，现在右键桌面和右键pecofence整理的文件夹图标显示不一样的ui有些怪异」). Settings › 常规 › 外观 › 「菜单样式」 「Windows 11」 now counts for this menu too, and for the menu of a result in the Peek's search list. 剪切, 复制, 重命名, 共享 and 删除 are buttons side by side, each an icon over its name, at the top of the menu or, when it comes up over the icon, at its bottom, beside the pointer; under them every row of the compact menu, one list without a 「显示更多选项」: PecoFence's own rows, those of Windows and those of other programs with their own pictures. The icons are File Explorer's own, dark lines with a part in blue, in the fence menu and the tray menu too. 「紧凑」, Windows 10 and a high-contrast theme keep the menu as it was.
