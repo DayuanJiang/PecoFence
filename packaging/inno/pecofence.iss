@@ -170,6 +170,23 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
+{ PecoFence 0.5.6 can crash in the very last step of its exit (seen on Windows Server 2022: a fence
+  shows a web page, and the click on "Update" left a window of PecoFence in front). Its watchdog
+  then starts it again while this setup waits for its end, and the update was not installed.
+  The watchdog goes first: it would start PecoFence once more. }
+procedure EndRestartedApp;
+#ifndef TestIdentity
+var
+  Code: Integer;
+#endif
+begin
+  Log('Update: PecoFence ended and is running again (started by its watchdog after a crash); both are ended');
+#ifndef TestIdentity
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM pecofence-watchdog.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM pecofence.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+#endif
+end;
+
 { /UPDATE=<pid>,<pid>...: started by PecoFence's updater, which exits right away. Wait, 30 s
   at most in all, until it, its watchdogs and its instance lock are gone, so the AppMutex
   check that follows passes and no file is in use. Every pid is opened first, so one that
@@ -179,7 +196,7 @@ var
   Pids: String;
   Comma, Count, I, Round: Integer;
   Processes: array of THandle;
-  Waiting: Boolean;
+  Waiting, Gone, Ended: Boolean;
 begin
   { Read here: by ssPostInstall Setup has registered this installation. }
   FirstInstall := not RegKeyExists(HKCU, UninstallKey);
@@ -197,8 +214,17 @@ begin
     Delete(Pids, 1, Comma);
   end;
   if Updating then begin
+    Ended := False;
     for Round := 0 to 300 do begin
       Waiting := CheckForMutexes('{#AppMutexNames}');
+      { The first process is the PecoFence that started this setup. }
+      Gone := True;
+      if Count > 0 then
+        Gone := WaitForSingleObject(Processes[0], 0) = 0;
+      if Waiting and Gone and not Ended then begin
+        EndRestartedApp;
+        Ended := True;
+      end;
       for I := 0 to Count - 1 do
         if WaitForSingleObject(Processes[I], 0) <> 0 then
           Waiting := True;
