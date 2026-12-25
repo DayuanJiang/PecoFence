@@ -58,6 +58,7 @@ mod capture_bindings;
 )]
 mod media_bindings;
 
+pub mod arke;
 pub mod autostart;
 pub mod busy;
 pub mod clipboard;

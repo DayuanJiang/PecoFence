@@ -4,7 +4,9 @@
 //! - A dialog keeps its own folder when it opens.
 //! - Coming back to it from an Explorer window makes it jump, once, to that window's folder.
 //!   A Directory Opus lister counts like an Explorer window (#240): its folder comes from
-//!   Directory Opus's `dopusrt.exe` (`pecofence_platform::dopus`).
+//!   Directory Opus's `dopusrt.exe` (`pecofence_platform::dopus`). An Arke window does too
+//!   (#361): its active pane's folder comes from Arke's integration API
+//!   (`pecofence_platform::arke`).
 //! - Pressing a folder fence (a folder portal, or a fence showing an opened folder) counts like
 //!   an Explorer window; with the dialog in front it jumps at once.
 //! - Ctrl+G in the dialog jumps there at any time. The shortcut is registered only while a
@@ -23,6 +25,7 @@
 //! The foreground is followed with an out-of-context WinEvent hook (callbacks on this thread);
 //! the jump itself runs on a short-lived worker thread, as it waits for the other program.
 
+use pecofence_platform::arke;
 use pecofence_platform::dialogs::{self, JumpOutcome};
 use pecofence_platform::dopus;
 use pecofence_platform::winevent::{self, WinEventHook};
@@ -55,6 +58,8 @@ enum Source {
     Explorer(isize),
     /// A Directory Opus lister: its active tab's folder is read when the jump runs.
     Opus(isize),
+    /// An Arke window: its active pane's folder is read when the jump runs.
+    Arke(isize),
     /// A folder fence's folder.
     Folder(PathBuf),
 }
@@ -62,7 +67,8 @@ enum Source {
 struct Jumper {
     _hook: WinEventHook,
     control: HWND,
-    /// The last Explorer window or folder fence the user was in.
+    /// The last Explorer window, Directory Opus lister, Arke window or folder fence the user
+    /// was in.
     source: Option<Source>,
     /// The source was used since a dialog was last in front: that dialog's next activation
     /// jumps (once).
@@ -219,6 +225,13 @@ fn on_foreground(hwnd: HWND) {
                 lister = raw,
                 "dialog jump: Directory Opus lister in front, noted as the source"
             );
+        } else if arke::is_window(hwnd) {
+            j.source = Some(Source::Arke(raw));
+            j.pending = true;
+            tracing::info!(
+                window = raw,
+                "dialog jump: Arke window in front, noted as the source"
+            );
         }
     });
 }
@@ -370,7 +383,7 @@ pub fn note_folder(dir: &Path) {
 }
 
 /// Ctrl+G (`WM_HOTKEY` with [`HOTKEY_ID`]): the dialog in front jumps to the last source, or
-/// to the topmost Explorer window or Directory Opus lister when there is none yet.
+/// to the topmost Explorer window, Directory Opus lister or Arke window when there is none yet.
 pub fn on_hotkey() {
     let front = desktop::foreground_window();
     if !dialogs::is_file_dialog(front) {
@@ -428,24 +441,29 @@ pub fn send_to_dialog(dlg: HWND, path: PathBuf, is_folder: bool) {
     }
 }
 
-/// The Explorer window or Directory Opus lister nearest the top of the z-order.
+/// The Explorer window, Directory Opus lister or Arke window nearest the top of the z-order.
 fn topmost_file_window() -> Option<Source> {
     let explorer = dialogs::topmost_explorer();
-    let lister = dopus::topmost_lister();
-    let (e, l) = match (explorer, lister) {
-        (Some(e), Some(l)) => (e, l),
-        (Some(e), None) => return Some(Source::Explorer(e.0 as isize)),
-        (None, Some(l)) => return Some(Source::Opus(l.0 as isize)),
-        (None, None) => return None,
-    };
-    let first = desktop::top_level_windows()
-        .into_iter()
-        .find(|&w| w == e || w == l);
-    Some(if first == Some(l) {
-        Source::Opus(l.0 as isize)
-    } else {
-        Source::Explorer(e.0 as isize)
-    })
+    let opus = dopus::topmost_lister();
+    let arke = arke::topmost_window();
+    if explorer.is_none() && opus.is_none() && arke.is_none() {
+        return None;
+    }
+    for w in desktop::top_level_windows() {
+        if Some(w) == explorer {
+            return Some(Source::Explorer(w.0 as isize));
+        }
+        if Some(w) == opus {
+            return Some(Source::Opus(w.0 as isize));
+        }
+        if Some(w) == arke {
+            return Some(Source::Arke(w.0 as isize));
+        }
+    }
+    explorer
+        .map(|h| Source::Explorer(h.0 as isize))
+        .or_else(|| opus.map(|h| Source::Opus(h.0 as isize)))
+        .or_else(|| arke.map(|h| Source::Arke(h.0 as isize)))
 }
 
 /// Listary (Listary.exe) has a window. Its Quick Switch moves the dialog from inside the
@@ -629,11 +647,21 @@ fn start_jump(dlg: HWND, source: Source, reason: &'static str) {
                     };
                     lister.and_then(dopus::lister_folder)
                 }
+                Source::Arke(w) => {
+                    // The window noted is closed: another one still open will do.
+                    let window = if desktop::is_window(h(*w)) {
+                        Some(h(*w))
+                    } else {
+                        arke::topmost_window()
+                    };
+                    window.and_then(arke::window_folder)
+                }
             };
             let Some(dir) = dir.filter(|d| d.is_dir()) else {
                 let kind = match &source {
                     Source::Explorer(_) => "Explorer",
                     Source::Opus(_) => "Directory Opus",
+                    Source::Arke(_) => "Arke",
                     Source::Folder(_) => "folder fence",
                 };
                 tracing::info!(
