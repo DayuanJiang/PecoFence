@@ -76,6 +76,21 @@ pub fn clear_of_refresh(windows: usize) {
     }
 }
 
+static STEPS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the steps of an animation keep clear of the refresh as well (`clear_of_refresh`): not
+/// without a graphics card. Windows is a refresh late with a window's place there now and then,
+/// and a step that waited was on screen with its new picture at the old place: 3 of 80 roll-ups
+/// of a fence with its title row at the bottom in a virtual machine, 0 of 40 without the wait.
+pub fn steps_wait() -> bool {
+    STEPS_WAIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The fences are drawn by a graphics card (or no longer): see `steps_wait`.
+pub fn set_steps_wait(on: bool) {
+    STEPS_WAIT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// How long to wait (ms) before changing `windows` windows when the next refresh is due in
 /// `next` ms and one comes every `period` ms: never longer than half a refresh and a little.
 fn refresh_wait_ms(next: f32, period: f32, windows: usize) -> f32 {

@@ -2892,6 +2892,7 @@ impl App {
         }
         // The drag feedback's fades run on the frame clock too.
         let feedback_frames = frames.clone();
+        pecofence_platform::dwm::set_steps_wait(!stack.software());
         let ctx = Rc::new(FenceContext {
             stack: stack.clone(),
             motion,

@@ -174,6 +174,7 @@ impl App {
             .behavior
             .software_rendering
             .set(self.ctx.stack.software());
+        dwm::set_steps_wait(!self.ctx.stack.software());
         self.ctx.bitmaps.borrow_mut().clear();
         // Liquid Glass: the wallpapers prepared for the other virtual desktops had their full
         // pictures uploaded to the old device too, and a switch to one of them would decode it
@@ -761,15 +762,17 @@ impl App {
         // How many windows must not be torn by a refresh (`dwm::clear_of_refresh`): all of them
         // when a fence opens or rolls up in one step. In an animation the others are a step of
         // a few pixels apart for a picture, and a frame that waits for all of them comes too
-        // late at a high refresh rate: there it is the one whose place and size change.
+        // late at a high refresh rate: there it is the one whose place and size change, and none
+        // without a graphics card (`dwm::steps_wait`).
         let sized = |p: &&window::WindowPos| p.size.is_some();
-        let at_once = noted.len() > 1
-            && noted
-                .iter()
-                .filter(sized)
-                .any(|p| window_of(p.hwnd).is_some_and(|w| w.rolls_at_once()));
-        let together = if at_once {
+        let at_once = noted
+            .iter()
+            .filter(sized)
+            .any(|p| window_of(p.hwnd).is_some_and(|w| w.rolls_at_once()));
+        let together = if at_once && noted.len() > 1 {
             2 * noted.len()
+        } else if !at_once && !dwm::steps_wait() {
+            0
         } else {
             usize::from(noted.iter().any(|p| {
                 p.size
