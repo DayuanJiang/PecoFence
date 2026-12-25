@@ -242,7 +242,16 @@ def main():
         elsewhere.mkdir()
         stand_ins = [installed / "pecofence-watchdog.exe", installed / "pecofence.exe", elsewhere / "pecofence.exe"]
         for exe in stand_ins:
-            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/PING.EXE", exe)
+            # (Windows Defender can still hold a file that setup has just written.)
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/PING.EXE", exe)
+                    break
+                except PermissionError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.2)
         running = [subprocess.Popen([exe, "-n", "60", "127.0.0.1"], startupinfo=HIDDEN, stdout=subprocess.DEVNULL)
                    for exe in stand_ins]
         try:
