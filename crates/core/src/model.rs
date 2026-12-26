@@ -122,11 +122,28 @@ impl Default for Config {
 pub struct PluginInventory {
     #[serde(default)]
     pub local: BTreeMap<String, LocalRegistration>,
+    /// Local user choices keyed by the installation's source identity.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        rename = "deleteOnUninstall"
+    )]
+    pub delete_on_uninstall: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retained: BTreeMap<String, RetainedInstall>,
+}
+
+/// Only the host can associate a new installation with a previous data store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RetainedInstall {
+    pub owner: String,
+    pub profile: Option<Uuid>,
 }
 
 impl PluginInventory {
     fn is_empty(&self) -> bool {
-        self.local.is_empty()
+        self.local.is_empty() && self.delete_on_uninstall.is_empty() && self.retained.is_empty()
     }
 }
 
@@ -2740,6 +2757,8 @@ impl Config {
     /// others). The folders a plugin fence may read were picked on another computer: they go
     /// (`__folders`). Returns how many scripts went.
     pub fn drop_imported_scripts(&mut self) -> usize {
+        self.plugins.delete_on_uninstall.clear();
+        self.plugins.retained.clear();
         let plugin = |s: &ScriptSpec| s.path.starts_with("plugin:");
         let shown: HashSet<FenceId> = (self.layouts.iter())
             .flat_map(|l| &l.fences)

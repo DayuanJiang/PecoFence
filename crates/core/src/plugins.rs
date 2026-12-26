@@ -51,15 +51,17 @@ pub const API3_RELEASE: &str = "0.5.1";
 /// The first release that shows containers (a row's `children`, a `style`): a plugin whose view
 /// has one says at least this `minPecoFence`, so that an older PecoFence refuses the plugin.
 pub const CONTAINERS_RELEASE: &str = "0.5.7";
+/// Settings actions, private pictures and data retained across an uninstall.
+pub const DATA_RELEASE: &str = "0.5.8";
 
 /// The version a plugin's `minPecoFence` is compared with: this build's. A build made before
-/// its release's version commit still reports the release before (0.5.6 while 0.5.7 is built)
-/// and has what [`CONTAINERS_RELEASE`] names: it counts as that release, so a plugin that
+/// its release's version commit still reports the release before (0.5.7 while 0.5.8 is built)
+/// and has what [`DATA_RELEASE`] names: it counts as that release, so a plugin that
 /// declares it starts there. From the version commit on the two are the same.
 pub fn running_version() -> &'static str {
     let built = env!("CARGO_PKG_VERSION");
-    if crate::updates::is_newer(CONTAINERS_RELEASE, built) {
-        CONTAINERS_RELEASE
+    if crate::updates::is_newer(DATA_RELEASE, built) {
+        DATA_RELEASE
     } else {
         built
     }
@@ -476,10 +478,18 @@ pub struct Manifest {
     /// plugin's own page (`index.html`) shown in the fence.
     #[serde(default = "light")]
     pub layer: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "settings_field")]
     pub settings: Vec<Setting>,
     #[serde(default)]
     pub methods: Vec<PluginMethod>,
+    #[serde(default, rename = "dataRetention")]
+    pub data_retention: Option<DataRetention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DataRetention {
+    pub delete_on_uninstall_label: BTreeMap<String, String>,
 }
 
 /// What the plugin offers other programs through `pecofence-cli plugin call`: main.js (or the
@@ -503,6 +513,10 @@ fn light() -> String {
 }
 
 impl Manifest {
+    pub fn supports_data(&self) -> bool {
+        self.api >= 3 && !crate::updates::is_newer(DATA_RELEASE, &self.min_pecofence)
+    }
+
     /// The file the plugin starts from: a light plugin runs `main.js`, a web plugin shows
     /// `index.html` (its `main.js` is optional).
     pub fn main_file(&self) -> &'static str {
@@ -514,7 +528,20 @@ impl Manifest {
     }
 }
 
-/// One setting of a plugin fence (插件设置): `switch`, `text`, `number`, `choice`, and of
+// Distinguish a missing attribute from an explicit null or an empty options list.
+fn settings_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Setting>, D::Error> {
+    Vec::<serde_json::Value>::deserialize(d)?
+        .into_iter()
+        .map(|v| {
+            if v["type"] == "action" && (v.get("default").is_some() || v.get("options").is_some()) {
+                return Err(serde::de::Error::custom("action has no default or options"));
+            }
+            serde_json::from_value(v).map_err(serde::de::Error::custom)
+        })
+        .collect()
+}
+
+/// One setting of a plugin fence (插件设置): `switch`, `text`, `number`, `choice`, `action`, and of
 /// interface 2 (no default, only what the user types) `secret` (kept encrypted under
 /// [`SECRETS`]) and `device` (the address of a device of the local network, kept under
 /// [`DEVICES`]).
@@ -543,6 +570,7 @@ pub struct Choice {
 /// of at most 4,000 characters.
 pub fn fits(s: &Setting, v: &serde_json::Value) -> bool {
     match s.kind.as_str() {
+        "action" => false,
         "switch" => v.is_boolean(),
         "number" => v.is_number(),
         "choice" => s.options.iter().any(|o| v.as_str() == Some(&o.value)),
@@ -574,7 +602,13 @@ pub fn fence_settings(
         };
         (s.key.clone(), kept.unwrap_or(&s.default).clone())
     };
-    serde_json::Value::Object(m.settings.iter().map(value).collect())
+    serde_json::Value::Object(
+        m.settings
+            .iter()
+            .filter(|s| s.kind != "action")
+            .map(value)
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -948,10 +982,32 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
             m.id, m.api, m.layer
         ));
     }
-    let kinds = ["switch", "text", "number", "choice", "secret", "device"];
+    let label = |texts: &BTreeMap<String, String>| {
+        texts.get("en").is_some_and(|v| !v.trim().is_empty())
+            && texts
+                .values()
+                .all(|v| !v.trim().is_empty() && !v.chars().any(char::is_control))
+    };
+    if (m.data_retention.is_some() || m.settings.iter().any(|s| s.kind == "action"))
+        && !m.supports_data()
+    {
+        return Err(format!(
+            "{}: dataRetention and action need api 3 and minPecoFence {DATA_RELEASE}",
+            m.id
+        ));
+    }
+    if let Some(r) = &m.data_retention
+        && (!label(&r.delete_on_uninstall_label) || !short(&r.delete_on_uninstall_label, 160))
+    {
+        return Err(format!("{}: bad deleteOnUninstallLabel", m.id));
+    }
+    let kinds = [
+        "switch", "text", "number", "choice", "secret", "device", "action",
+    ];
     // A secret and a device have no default: only what the user types.
     let default_ok = |s: &Setting| match s.kind.as_str() {
         "secret" | "device" => s.default.is_null(),
+        "action" => s.default.is_null() && s.options.is_empty() && label(&s.label),
         _ => fits(s, &s.default),
     };
     let good = |(i, s): (usize, &Setting)| {
@@ -1287,6 +1343,7 @@ pub fn update_kind(installed: &Manifest, entry: &Manifest, app: &str) -> Update 
     } else if !new.system.is_empty()
         || installed.layer != entry.layer
         || installed.author != entry.author
+        || installed.data_retention.is_some() != entry.data_retention.is_some()
         || !more_permissions(old, new).is_empty()
     {
         Update::Confirm
@@ -1299,10 +1356,15 @@ pub fn update_kind(installed: &Manifest, entry: &Manifest, app: &str) -> Update 
 /// as one text: the page sends it back with 安装, and a different one now means the index
 /// changed while the warning was open, so the warning is shown again.
 pub fn shown_key(m: &Manifest) -> String {
-    format!(
+    let mut key = format!(
         "{} {} {:?} {:?}",
         m.version, m.layer, m.author, m.permissions
-    )
+    );
+    // Keep older local approvals valid for plugins without this capability.
+    if let Some(r) = &m.data_retention {
+        key.push_str(&format!(" {r:?}"));
+    }
+    key
 }
 
 /// The text for UI language `lang` ("zh-CN"): that language, another one of the same family,
@@ -1391,6 +1453,57 @@ mod tests {
         let mut v = entry("countdown");
         f(&mut v);
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn data_manifest_matches_the_documented_example_and_requires_an_explicit_upgrade() {
+        let demo = include_str!("../../../docs/PLUGIN-DATA.md")
+            .split("```json")
+            .nth(1)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap();
+        let new = parse_manifest(demo.as_bytes()).unwrap();
+        assert!(needs_newer_app(&new, "0.5.7"));
+        assert!(!needs_newer_app(&new, running_version()));
+        let mut old = new.clone();
+        old.version = "0.9.0".into();
+        old.data_retention = None;
+        old.settings.clear();
+        old.min_pecofence = "0.5.7".into();
+        assert_eq!(update_kind(&old, &new, running_version()), Update::Confirm);
+        old.data_retention = new.data_retention.clone();
+        assert_eq!(update_kind(&old, &new, running_version()), Update::Auto);
+        let raw: serde_json::Value = serde_json::from_str(demo).unwrap();
+        for (key, bad) in [("default", json!(null)), ("options", json!([]))] {
+            let mut v = raw.clone();
+            v["settings"][0][key] = bad;
+            assert!(parse_manifest(&serde_json::to_vec(&v).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn actions_have_no_value_and_retention_requires_the_data_release() {
+        let mut m = manifest(|v| {
+            v["api"] = json!(3);
+            v["minPecoFence"] = json!(DATA_RELEASE);
+            v["settings"] = json!([{"key":"import", "type":"action","label":{"en":"Import"}}]);
+            v["dataRetention"] = json!({"deleteOnUninstallLabel":{"en":"Delete data"}});
+        });
+        check_manifest(&m).unwrap();
+        let mut saved = serde_json::Map::new();
+        saved.insert("import".into(), json!("old value"));
+        assert_eq!(fence_settings(&m, &saved), json!({}));
+        assert!(!fits(&m.settings[0], &json!("click")));
+        m.settings[0].default = json!(false);
+        assert!(check_manifest(&m).is_err());
+        m.settings.clear();
+        m.api = 2;
+        assert!(check_manifest(&m).is_err());
+        m.api = 3;
+        m.min_pecofence = "0.5.7".into();
+        assert!(check_manifest(&m).is_err());
     }
 
     #[test]
