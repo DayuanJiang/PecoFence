@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Plugins can add buttons to each fence's settings, ask you to choose a file to import or export, and select a file in Explorer. Plugins that opt into [data retention](docs/PLUGIN-DATA.md) keep their private files on uninstall unless you choose to delete them. Reinstalling restores each fence separately and asks you to grant folder access again when needed.
 - A rejected plugin method call now logs one validation error. PecoFence no longer reports a second timeout when cleaning up the call, or a timeout when the caller disconnects early.
 
 ## 0.5.7
