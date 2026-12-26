@@ -95,6 +95,8 @@ impl Installed {
 #[derive(Default)]
 pub(super) struct Plugins {
     root: PathBuf,
+    pub(super) managing: HashSet<String>,
+    pending_retained: HashSet<String>,
     index: Option<Index>,
     status: Status,
     /// The installed plugins by id: the one table the fences, the light layer and the settings
@@ -591,7 +593,7 @@ impl Plugins {
         registered: bool,
     ) -> Result<Option<String>, local_plugin::Refused> {
         let id = manifest.id.as_str();
-        if self.busy.contains_key(id) {
+        if self.busy.contains_key(id) || self.managing.contains(id) {
             return Err((
                 "another install of this id is under way",
                 i18n::format("{0}：另一次安装正在进行。", &[id.to_string()]),
@@ -636,6 +638,19 @@ impl Plugins {
             .and_then(|b| list::parse_index(&b).ok())
             .map(|(i, _)| i);
         let mut p = Plugins {
+            pending_retained: std::fs::read_dir(root.with_file_name("plugins-retained"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|d| {
+                    std::fs::read_dir(d.path())
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .any(|source| source.path().join("metadata.json").is_file())
+                })
+                .filter_map(|d| d.file_name().into_string().ok())
+                .collect(),
             root,
             index,
             ..Default::default()
@@ -798,6 +813,7 @@ impl App {
         tracing::info!(installed = read.installed.len(), "plugins: read again");
         self.plugins.installed = read.installed;
         self.plugins.index = read.index;
+        self.plugins.pending_retained = read.pending_retained;
     }
 
     pub(super) fn drop_external_registrations(&mut self) {
@@ -822,6 +838,29 @@ impl App {
     }
 
     pub(super) fn restore_plugin_inventory(&mut self) {
+        let pending: Vec<_> = self
+            .plugins
+            .pending_retained
+            .iter()
+            .filter(|id| {
+                // A hand-placed folder with a matching manifest is not a store install.
+                self.plugin(id).is_some_and(|p| {
+                    !p.local_source
+                        && self
+                            .state
+                            .config
+                            .plugins
+                            .retained
+                            .get(*id)
+                            .is_some_and(|i| p.retention_key().as_ref() == Some(&i.owner))
+                })
+            })
+            .cloned()
+            .collect();
+        for id in pending {
+            self.plugins.pending_retained.remove(&id);
+            self.restore_retention(&id, false);
+        }
         let before = self.state.config.plugins.clone();
         for job in self.plugins.begin_restores(&mut self.state.config.plugins) {
             let id = job.id.clone();
@@ -866,6 +905,9 @@ impl App {
 
     /// The installed plugin `id` (the in-memory table; no file is read).
     pub(super) fn plugin(&self, id: &str) -> Option<&Installed> {
+        if self.plugins.managing.contains(id) {
+            return None;
+        }
         self.plugins.installed.get(id)
     }
 
@@ -890,6 +932,7 @@ impl App {
         let p = self.plugin(id).filter(|p| p.manifest.layer == "web")?;
         p.usable().then(|| crate::web_plugin::Plugin {
             id: id.to_string(),
+            profile: self.plugin_profile(id),
             dir: p.dir.clone(),
             // The page reaches internet hosts itself; this computer, the local network and
             // IPv6 addresses only through pf.http, which keeps their rules (interface 3).
@@ -917,7 +960,7 @@ impl App {
         })
     }
 
-    fn plugin_fences(&self, id: &str) -> Vec<FenceId> {
+    pub(super) fn plugin_fences(&self, id: &str) -> Vec<FenceId> {
         let path = format!("plugin:{id}");
         let scripts = self.state.config.scripts.iter();
         let mut fences: Vec<_> = scripts
@@ -1108,6 +1151,13 @@ impl App {
                     tracing::info!(id, as_approved, runs, "plugins: local plugin checked");
                     if runs {
                         self.drop_plain_secrets();
+                        if self.plugins.pending_retained.remove(&id)
+                            && self.retention_choice(&id).is_some()
+                        {
+                            self.restore_retention(&id, false);
+                            self.sync_local_watches();
+                            continue;
+                        }
                         self.sync_plugin_keys();
                         self.sync_local_watches();
                         // A light plugin's fence starts its main.js now (the start of every
@@ -1232,12 +1282,29 @@ impl App {
             return;
         };
         if self.plugins.busy.contains_key(id)
+            || self.plugins.managing.contains(id)
             || self.state.config.plugins.local.contains_key(id)
             || self.plugin(id).is_some_and(|p| p.local_source)
         {
             return;
         }
         let mine = self.plugin(id);
+        if self.state.config.plugins.retained.get(id).is_some_and(|i| {
+            entry.manifest.data_retention.is_none()
+                || i.owner
+                    != super::plugin_retention::key(&pecofence_core::plugin_retention::Source {
+                        id: id.into(),
+                        author: entry.manifest.author.clone(),
+                        local: None,
+                    })
+        }) || mine.is_some_and(|p| {
+            p.manifest.data_retention.is_some()
+                && (p.manifest.author != entry.manifest.author
+                    || entry.manifest.data_retention.is_none())
+        }) {
+            return self
+                .settings_error(i18n::text("请先移除原插件，以免将保留的数据交给其他来源。"));
+        }
         let app = list::running_version();
         // Not asked for by the user, an installed plugin changes only as an automatic update
         // does, or comes again as it was (its code gone, the same version as it was OK'd).
@@ -1372,7 +1439,24 @@ impl App {
         first: bool,
         commands_before: Option<&[list::Command]>,
     ) {
-        if fences.is_empty() && by_user && first {
+        if !first
+            && let Some((owner, _)) = self.retention_choice(id)
+            && !self.state.config.plugins.retained.contains_key(id)
+        {
+            // An upgrade of an existing install keeps its browser profile.
+            self.state.config.plugins.retained.insert(
+                id.into(),
+                pecofence_core::RetainedInstall {
+                    owner,
+                    profile: None,
+                },
+            );
+            self.state.mark_dirty();
+            self.schedule_save();
+        }
+        if first && self.retention_choice(id).is_some() {
+            self.restore_retention(id, by_user);
+        } else if fences.is_empty() && by_user && first {
             self.add_plugin_fence(id);
         } else {
             tracing::info!(
@@ -1423,10 +1507,6 @@ impl App {
             return Err((false, e.to_string()));
         }
         let _ = std::fs::remove_file(dir.join("failed.txt"));
-        if before.is_none() {
-            // A web plugin installed again keeps the profile its uninstall could not delete.
-            crate::web_plugin::keep_profile(id);
-        }
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if entry.path().is_dir() && name != version && Some(name.as_str()) != before {
@@ -1444,6 +1524,10 @@ impl App {
             .plugin(id)
             .is_some_and(|p| p.manifest.permissions.folders.writes());
         self.plugins.reload(id);
+        if before.is_none() && self.retention_choice(id).is_none() {
+            // An opt-in reinstall always has a fresh profile.
+            crate::web_plugin::keep_profile(id);
+        }
         self.drop_plain_secrets();
         // Folders picked for reading are no folders to write in: the user picks them again, in
         // every fence of the plugin (of every layout) and in the snapshots' copies.
@@ -1510,6 +1594,21 @@ impl App {
         }
         let _ = std::fs::remove_dir_all(dir.join(&failed));
         self.plugins.reload(&id);
+        // An update can be the first opt-in. Rolling back also rolls back its inventory
+        // marker, otherwise the old version could never be uninstalled.
+        if self
+            .plugin(&id)
+            .is_some_and(|p| p.manifest.data_retention.is_none())
+            && let Some(install) = self.state.config.plugins.retained.remove(&id)
+        {
+            self.state
+                .config
+                .plugins
+                .delete_on_uninstall
+                .remove(&install.owner);
+            self.state.mark_dirty();
+            self.schedule_save();
+        }
         self.plugins.restart.push(id);
         window::post_message(self.control.hwnd(), super::WM_APP_COMMAND, 0, 0);
     }
@@ -1548,7 +1647,7 @@ impl App {
     }
 
     /// A fence for installed plugin `id`, beside the settings window as the examples are.
-    fn add_plugin_fence(&mut self, id: &str) {
+    pub(super) fn add_plugin_fence(&mut self, id: &str) {
         let at = self
             .state
             .work_areas
@@ -1656,6 +1755,14 @@ impl App {
     }
 
     fn plugin_removal_prompt(&self, id: &str, local: bool, notes: usize) -> String {
+        if let Some((_, erase)) = self.retention_choice(id) {
+            let question = if erase {
+                "移除“{0}”？将永久删除所有栅栏的私有数据和以前保留的数据，包括笔记、图片、草稿和路径记录。外部文件夹、项目文件和导出的备份不会删除。"
+            } else {
+                "移除“{0}”的所有栅栏？将保留私有数据以供重新安装时恢复。文件夹授权、凭据和浏览器数据会清除。"
+            };
+            return i18n::format(question, &[self.plugin_name(id)]);
+        }
         let message = match (local, notes > 0) {
             (true, false) => {
                 "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。"
@@ -1671,6 +1778,14 @@ impl App {
 
     /// Uninstalls plugin `id`; `confirmed`: the page's dialog asked already, else a box asks.
     fn uninstall_plugin(&mut self, id: &str, confirmed: bool) {
+        if self.plugins.managing.contains(id) {
+            return;
+        }
+        if self.state.config.plugins.retained.contains_key(id)
+            && self.retention_choice(id).is_none()
+        {
+            return self.settings_error(i18n::text("请重新加载原插件后再管理它的数据。"));
+        }
         let owner = self
             .settings
             .as_ref()
@@ -1703,12 +1818,35 @@ impl App {
         }
         let cancelled = self.plugins.busy.remove(id);
         tracing::info!(id, fences = fences.len(), ?cancelled, "plugins: uninstall");
+        if let Some((_, erase)) = self.retention_choice(id) {
+            return self.begin_retention(id, erase);
+        }
+        self.finish_uninstall(id, false);
+    }
+
+    pub(super) fn finish_uninstall(&mut self, id: &str, managed: bool) {
+        let local = self.state.config.plugins.local.contains_key(id);
+        let fences = if local || managed {
+            self.state.local_plugin_fences(id)
+        } else {
+            self.plugin_fences(id)
+                .into_iter()
+                .map(|f| (self.state.layout, f))
+                .collect()
+        };
+        let profile = self.plugin_profile(id);
+        let choice = self.retention_choice(id);
         self.count_plugin("plugin_uninstall", id, "");
         if local
             && let Err(e) = self
                 .plugins
                 .remove_local_registration(&mut self.state.config.plugins, id)
         {
+            // The installation is still approved. Bring its parked files back before
+            // restarting the stopped fences so a retry cannot collide with the archive.
+            if managed {
+                self.restore_retention(id, false);
+            }
             return self.settings_error(&e.to_string());
         }
         self.plugins.trial.remove(id);
@@ -1721,11 +1859,38 @@ impl App {
             self.stop_script(fence);
             self.delete_fence(fence);
         }
-        crate::web_plugin::delete_profile(id);
+        crate::web_plugin::delete_profile(&profile);
+        self.state.config.plugins.retained.remove(id);
+        if let Some((key, _)) = choice {
+            // A previously deleted fence's undo step also carries its old folder grants.
+            use super::undo::{UndoNotice, UndoStep};
+            let belongs = |fence: &FenceId| {
+                self.state
+                    .config
+                    .scripts
+                    .get(fence)
+                    .is_some_and(|spec| plugin_id(&spec.path) == Some(id))
+            };
+            self.undo.retain(|step| match step {
+                UndoStep::Deleted(d) => !belongs(&d.fence.id),
+                UndoStep::NoteLine { fence, .. } => !belongs(fence),
+                _ => true,
+            });
+            if matches!(&self.undo_notice, Some((_, UndoNotice::Deleted(f))) if belongs(f))
+                && let Some((notice, _)) = self.undo_notice.take()
+            {
+                notice.leave();
+            }
+            self.state.config.plugins.delete_on_uninstall.remove(&key);
+            pecofence_core::plugin_retention::purge(&mut self.state.config, id);
+        }
         self.forget_light(id);
         let _ = std::fs::remove_file(self.plugins.local_log(id));
         self.sync_local_watches();
-        let mut dirs = vec![self.plugins_data().join(id)];
+        let mut dirs = Vec::new();
+        if !managed {
+            dirs.push(self.plugins_data().join(id));
+        }
         if !local {
             dirs.push(self.plugins.root.join(id));
         }
@@ -1752,8 +1917,15 @@ impl App {
         let scripts = (c.scripts.iter()).chain(c.snapshots.iter().flat_map(|s| s.scripts.iter()));
         let keep: HashSet<String> = scripts
             .filter(|(_, s)| plugin_id(&s.path).is_some())
-            .map(|(f, _)| f.to_string())
+            .flat_map(|(f, s)| {
+                [
+                    f.to_string(),
+                    pecofence_core::plugin_retention::data_id(*f, s).to_string(),
+                ]
+            })
             .collect();
+        let mut pending = self.plugins.managing.clone();
+        pending.extend(self.plugins.pending_retained.iter().cloned());
         let sweep = move || {
             // The files in `dir` that `fence` names a fence of, which is not kept.
             let remove_stale = |dir: &Path, fence: fn(&str) -> Option<&str>| {
@@ -1773,7 +1945,13 @@ impl App {
             let named: fn(&str) -> Option<&str> =
                 |n| n.get(..36).filter(|_| n.as_bytes().get(36) == Some(&b'-'));
             let plugins = std::fs::read_dir(&data).into_iter().flatten().flatten();
-            let data: usize = plugins.map(|p| remove_stale(&p.path(), named)).sum();
+            let data: usize = plugins
+                .filter(|p| !pending.contains(p.file_name().to_string_lossy().as_ref()))
+                .filter_map(|p| {
+                    let _held = super::local_plugin::pin_dirs(&p.path()).ok()?;
+                    Some(remove_stale(&p.path(), named))
+                })
+                .sum();
             tracing::info!(
                 views,
                 data,
@@ -2002,11 +2180,25 @@ impl App {
             .plugin(id)
             .map(|p| p.manifest.permissions.commands.clone());
         let target = preview.source.clone();
+        if let Some(kept) = self.state.config.plugins.retained.get(id) {
+            let source = pecofence_core::plugin_retention::Source {
+                id: id.clone(),
+                author: preview.manifest.author.clone(),
+                local: Some(target.clone()),
+            };
+            if preview.manifest.data_retention.is_none()
+                || super::plugin_retention::key(&source) != kept.owner
+            {
+                return self
+                    .settings_error(i18n::text("请先移除原插件，以免将保留的数据交给其他来源。"));
+            }
+        }
         // Store-owned trees may be replaced or removed by a store update/uninstall.
         let reserved = [
             "plugins",
             "plugins-data",
             "plugins-host",
+            "plugins-retained",
             "local-plugin-approvals",
             "local-plugin-logs",
         ];
@@ -2062,14 +2254,17 @@ impl App {
         for &fence in &fences {
             self.stop_script(fence);
         }
+        let first = expected.is_none() && !self.state.config.plugins.retained.contains_key(&id);
         self.plugins.register_local(dir, preview.manifest);
         self.state.config.plugins.local.insert(id.clone(), reg);
         self.state.mark_dirty();
         self.schedule_save();
         self.drop_plain_secrets();
-        crate::web_plugin::keep_profile(&id);
+        if self.retention_choice(&id).is_none() {
+            crate::web_plugin::keep_profile(&id);
+        }
         self.ensure_tool_on(pecofence_core::FenceTool::Script);
-        self.start_installed_plugin(&id, &fences, true, expected.is_none(), commands.as_deref());
+        self.start_installed_plugin(&id, &fences, true, first, commands.as_deref());
         // A fence whose plugin did not run (its folder had moved, or its plugin.json asked for
         // more than was approved) shows no page that could start again: it gets its page now.
         for &fence in &fences {
@@ -2170,7 +2365,7 @@ impl App {
         let fences = self.plugin_fences(id);
         let more = list::more_permissions(&old.permissions, &new.permissions);
         let other = new.id != old.id || new.author != old.author || new.layer != old.layer;
-        let asks = other || !more.is_empty();
+        let asks = other || !more.is_empty() || old.data_retention != new.data_retention;
         tracing::info!(
             id,
             fences = fences.len(),
@@ -2283,8 +2478,27 @@ impl App {
                 }
                 // The page's dialog asked, unless it named fewer notes than there are now.
                 let shown = v["notes"].as_u64().unwrap_or(0) as usize;
-                let asked = v["confirmed"] == true && shown >= self.plugin_notes(id);
+                let asked = v["confirmed"] == true
+                    && shown >= self.plugin_notes(id)
+                    && self.retention_choice(id).map_or_else(
+                        || v["retentionKey"].is_null(),
+                        |(key, erase)| v["retentionKey"] == key && v["erase"] == erase,
+                    );
                 self.uninstall_plugin(id, asked)
+            }
+            ("pluginRetention", Some(id)) => {
+                if let Some((key, _)) = self.retention_choice(id)
+                    && v["retentionKey"] == key
+                    && let Some(erase) = v["erase"].as_bool()
+                {
+                    self.state
+                        .config
+                        .plugins
+                        .delete_on_uninstall
+                        .insert(key, erase);
+                    self.state.mark_dirty();
+                    self.schedule_save();
+                }
             }
             ("pluginSetting", _) => self.set_plugin_setting(v),
             ("pluginKey" | "pluginItemRemove", _) => self.launch_page_action(name, v),
@@ -2333,7 +2547,7 @@ impl App {
                 let id = mine.map(|p| &p.manifest).or(offered)?.id.as_str();
                 let reason = mine.and_then(|p| p.disabled.clone());
                 let state = match (mine, offered) {
-                    _ if self.plugins.busy.contains_key(id) => "busy",
+                    _ if self.plugins.busy.contains_key(id) || self.plugins.managing.contains(id) => "busy",
                     (Some(_), _) if reason.is_some() => "disabled",
                     (Some(p), _) if p.newer => "newer",
                     (Some(p), Some(o)) if list::update_kind(&p.manifest, o, app) == Update::Confirm => "confirm",
@@ -2364,8 +2578,12 @@ impl App {
                 let local = mine.is_some_and(|p| p.local_source);
                 let notes = mine.map(|_| self.plugin_notes(id));
                 let mut row = manifest_details(m);
+                let choice = self.retention_choice(id);
                 let extra = serde_json::json!({
                     "installedVersion": mine.map(|p| &p.manifest.version),
+                    "retentionLabel": mine.and_then(|p|p.manifest.data_retention.as_ref()).map(|r|texts(&r.delete_on_uninstall_label)),
+                    "retentionKey": choice.as_ref().map(|c| &c.0),
+                    "erase": choice.is_some_and(|c| c.1),
                     "authorBefore": before, "installed": mine.is_some(), "localSource": local,
                     "localPath": self.state.config.plugins.local.get(id).map(|r| &r.path),
                     "state": state, "reason": reason, "page": !local && index.is_some(),
@@ -2478,6 +2696,15 @@ mod tests {
 
         let moved = tmp.0.join("moved-source");
         fs::rename(&dir, &moved).unwrap();
+        // A failed uninstall must leave the registration available for recovery and retry.
+        let locked = local_plugin::private_file(&pending.approval(&id)).unwrap();
+        assert!(
+            pending
+                .remove_local_registration(&mut inventory, &id)
+                .is_err()
+        );
+        assert_eq!(inventory.local[&id].path, dir);
+        drop(locked);
         pending
             .remove_local_registration(&mut inventory, &id)
             .unwrap();

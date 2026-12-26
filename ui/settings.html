@@ -2502,6 +2502,14 @@
       d.append(ul);
       if (p.settings.length || p.launch || p.commands.length) for (const f of p.fences) d.append(plForm(p, f));
       if (p.settings.length && !p.fences.length) d.append(plEl('div', 's', t("添加到桌面后，可以在这里改每个栅栏的设置。")));
+      if (p.retentionKey && p.retentionLabel) {
+        const label = plEl('label', 'hotkey-win pl-retention'), check = plEl('input');
+        check.type = 'checkbox';
+        check.checked = p.erase === true;
+        check.onchange = () => send({ type: 'action', name: 'pluginRetention', id: p.id, retentionKey: p.retentionKey, erase: check.checked });
+        label.append(check, p.retentionLabel);
+        d.append(label);
+      }
       const acts = plEl('div', 'actions');
       if (p.page) { const g = plEl('button', '', t("在 GitHub 上看介绍")); g.onclick = () => send({ type: 'action', name: 'pluginPage', id: p.id }); acts.append(g); }
       if (p.installed && p.state !== 'disabled') { const u = plEl('button', '', plRemoveLabel(p)); u.onclick = () => plAskUninstall(p); acts.append(u); }
@@ -2615,7 +2623,7 @@
       send({ type: 'action', name: install ? 'pluginLocalInstall' : 'pluginLocalCancel', token: plAsk.token });
       localTrigger?.focus();
     } else if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
-    if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, localPath: plDrop.localPath, confirmed: true, notes: plDrop.notes || 0 });
+    if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, localPath: plDrop.localPath, confirmed: true, notes: plDrop.notes || 0, retentionKey: plDrop.retentionKey, erase: plDrop.erase });
     if (!install && plAsk && !plAsk.token) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
     plAsk = null; plDrop = null;
   }

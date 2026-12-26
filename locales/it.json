@@ -1,4 +1,6 @@
 {
+  "请先移除原插件，以免将保留的数据交给其他来源。": "Rimuovi prima il plugin originale per evitare di condividere i dati conservati con un’altra fonte.",
+  "请重新加载原插件后再管理它的数据。": "Ricarica il plugin originale per gestirne i dati.",
   "导入插件数据": "Importa dati del plugin",
   "导出插件数据": "Esporta dati del plugin",
   "操作已完成": "Operazione completata",
@@ -7,6 +9,9 @@
   "插件正在处理其他操作，请稍后重试。": "Il plugin è occupato. Riprova più tardi.",
   "插件没有处理此操作。": "Il plugin non gestisce questa operazione.",
   "插件操作失败": "Operazione del plugin non riuscita",
+  "无法完成插件数据操作。请检查磁盘空间和文件权限后重试。": "Impossibile elaborare i dati del plugin. Controlla lo spazio su disco e le autorizzazioni dei file e riprova.",
+  "移除“{0}”？将永久删除所有栅栏的私有数据和以前保留的数据，包括笔记、图片、草稿和路径记录。外部文件夹、项目文件和导出的备份不会删除。": "Rimuovere «{0}»? I dati privati e quelli conservati in precedenza per tutti i suoi recinti, inclusi note, immagini, bozze e cronologia dei percorsi, verranno eliminati definitivamente. Le cartelle esterne, i file di progetto e i backup esportati rimarranno intatti.",
+  "移除“{0}”的所有栅栏？将保留私有数据以供重新安装时恢复。文件夹授权、凭据和浏览器数据会清除。": "Rimuovere tutti i recinti di «{0}»? I dati privati verranno conservati per la reinstallazione. Le autorizzazioni delle cartelle, le credenziali e i dati del browser verranno eliminati.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "Rimuovere «{0}» da PecoFence? I suoi recinti e i dati salvati verranno eliminati. La cartella di origine verrà conservata.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "Rimuovere «{0}» da PecoFence? I suoi recinti e i dati salvati verranno eliminati, incluso il testo di {1} note. La cartella di origine verrà conservata.",
   "闲置时的不透明度": "Opacità a riposo",

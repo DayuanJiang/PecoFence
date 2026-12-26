@@ -257,7 +257,7 @@ impl App {
             "lang": pecofence_core::i18n::language().tag(),
             "theme": pecofence_core::plugins::theme(dark),
             "settings": super::plugins::plugin_settings(m, &saved),
-            "fence": { "id": fence.to_string(), "width": size.0, "height": size.1 },
+            "fence": { "id": fence.to_string(), "dataId": self.data_id(fence), "width": size.0, "height": size.1 },
         })
     }
 

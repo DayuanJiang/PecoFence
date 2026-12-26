@@ -605,6 +605,7 @@ async function runTests() {
       { ...perms, id: 'weather', name: '天气', description: '今天和明天的天气', author: 'DayuanJiang', version: '1.0.0', installed: true, layer: 'light',
         network: ['wttr.in'], state: 'installed', reason: null, page: true,
         settings: [...settings, {type:'action', key:'importData', label:'导入数据'}],
+        retentionKey: 'weather-source', retentionLabel: '卸载时清除数据', erase: false,
         fences: [fence('f-1', '东京', 'Tokyo'), fence('f-2', '大阪', 'Osaka')] },
       { ...perms, id: 'runner', name: 'Runner', description: 'Runs ipconfig', author: 'tester', version: '2.0.0', installed: false, layer: 'light',
         clipboard: 'write', system: ['ipconfig.exe'], state: 'install', reason: null, page: true, settings: [], fences: [], shown: '2.0.0 light runner' },
@@ -637,6 +638,10 @@ async function runTests() {
     const beforeAction = last();
     action.click();
     assert(last() === beforeAction, 'A synthetic click must never grant a file picker');
+    const checks = doc.querySelectorAll('#pluginList .pl-retention input');
+    assert(checks.length === 1 && !checks[0].checked, 'One opt-in checkbox for the plugin');
+    checks[0].click();
+    assert(last().name === 'pluginRetention' && last().erase && last().retentionKey === 'weather-source', 'Host owns erasure');
     assert(city.value === 'Osaka' && forms[0].querySelector('input[type=text]').value === 'Tokyo', 'City boxes: ' + city.value);
     city.focus();
     city.value = 'Kyoto';

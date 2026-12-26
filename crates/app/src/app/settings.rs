@@ -279,7 +279,9 @@ impl App {
         // A snapshot of an imported file brings its fences, never scripts (plugin fences keep
         // theirs, without the folders picked on another computer).
         let snapshot_scripts = if imported {
-            cfg.drop_imported_scripts()
+            let dropped = cfg.drop_imported_scripts();
+            pecofence_core::plugin_retention::keep_local_bindings(&mut cfg, &self.state.config);
+            dropped
         } else {
             0
         };
@@ -1625,8 +1627,8 @@ impl App {
                 Some(
                     name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
                     | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
-                    | "pluginAsked" | "pluginDeclined" | "pluginLocalFolder"
-                    | "pluginLocalInstall" | "pluginLocalCancel"),
+                    | "pluginRetention" | "pluginAsked" | "pluginDeclined"
+                    | "pluginLocalFolder" | "pluginLocalInstall" | "pluginLocalCancel"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;

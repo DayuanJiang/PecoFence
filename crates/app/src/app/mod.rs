@@ -95,6 +95,7 @@ mod pick;
 pub(crate) use pick::Look as FlyoutLook;
 mod plugin_actions;
 mod plugin_methods;
+mod plugin_retention;
 mod plugins;
 mod portals;
 mod push;
