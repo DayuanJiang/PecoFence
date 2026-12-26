@@ -598,8 +598,10 @@ impl WebFence {
                             None => WebResourceResponse::new(Vec::new()).status(404, "Not Found"),
                         };
                         // nosniff: a file runs as a script only when it is one (a picture that
-                        // is also valid JavaScript does not).
+                        // is also valid JavaScript does not). no-cache: restarting a web plugin
+                        // reloads edited assets from disk instead of reusing a cached copy.
                         let response = response
+                            .header("Cache-Control", "no-cache")
                             .header("Content-Security-Policy", &plugin.csp(&inline))
                             .header("X-Content-Type-Options", "nosniff");
                         match &allow {
