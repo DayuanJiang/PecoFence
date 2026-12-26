@@ -21,6 +21,8 @@ pub(super) type UiJob = Box<dyn FnOnce(&mut App) + Send>;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_DATA: u64 = 200 * 1024 * 1024;
 const MAX_FILE: u64 = 20 * 1024 * 1024;
+#[path = "plugin_files.rs"]
+mod files;
 /// The most bytes `pf.http.save` takes from a server for one picture.
 const MAX_PICTURE: usize = 10 * 1024 * 1024;
 /// The most bytes of a dropped file `pf.drop.read` and `pf.drop.text` give a plugin: in base64
@@ -36,6 +38,7 @@ pub(super) struct AppHost {
     pub(super) plugins: Mutex<HashMap<FenceId, Arc<Manifest>>>,
     /// `<config>\plugins-data`.
     data: PathBuf,
+    transfers: Mutex<HashMap<String, files::Transfer>>,
     /// Held while a call writes into a data folder, and by an uninstall while it forgets the
     /// plugin ([`Self::forget`]): a write either ends before the folder goes or finds no plugin.
     writing: Mutex<()>,
@@ -156,6 +159,7 @@ impl AppHost {
             jobs,
             plugins: Mutex::default(),
             data,
+            transfers: Mutex::default(),
             writing: Mutex::default(),
             cpu: Mutex::default(),
             gpu: Mutex::default(),
@@ -251,7 +255,15 @@ impl AppHost {
     ) -> Result<T, String> {
         let _writing = self.writing.lock().map_err(|_| "PecoFence is closing")?;
         let dir = self.data_dir(fence)?;
-        std::fs::create_dir_all(&dir).map_err(io)?;
+        if file.parent() != Some(dir.as_path()) {
+            return Err("Plugin changed".into());
+        }
+        let _held = if self.manifest(fence).is_some_and(|m| m.supports_data()) {
+            super::local_plugin::ensure_dirs(&dir).map_err(io)?
+        } else {
+            std::fs::create_dir_all(&dir).map_err(io)?;
+            Vec::new()
+        };
         Self::room(&dir, file, bytes)?;
         write(&dir)
     }
@@ -263,6 +275,7 @@ impl AppHost {
         if let Ok(mut plugins) = self.plugins.lock() {
             plugins.retain(|_, m| m.id != id);
         }
+        self.drop_transfers(id);
         tracing::info!(id, "plugin forgotten: its data folder takes no more writes");
     }
 
@@ -298,10 +311,14 @@ impl AppHost {
                 })?;
                 Ok(Value::Null)
             }
-            "data.remove" => match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
-                _ => Ok(Value::Null),
-            },
+            "data.remove" => {
+                let _writing = self.writing.lock().map_err(|_| "PecoFence is closing")?;
+                self.data_dir(fence)?;
+                match std::fs::remove_file(&file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
+                    _ => Ok(Value::Null),
+                }
+            }
             _ => {
                 let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
                 // Without the temporary files of writes going on (no plain name starts with a dot).
@@ -1229,6 +1246,16 @@ fn marked_or_unread(read: std::io::Result<String>) -> Option<String> {
 /// file gets the Mark of the Web before the rename (which keeps it); on a drive that cannot
 /// keep one (FAT, exFAT, some network drives) nothing is written.
 fn replace_file(dir: &Path, file: &Path, bytes: &[u8], mark: bool) -> Result<(), String> {
+    replace_checked(dir, file, bytes, mark, |_| Ok(()))
+}
+
+fn replace_checked(
+    dir: &Path,
+    file: &Path,
+    bytes: &[u8],
+    mark: bool,
+    check: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     use std::io::Write;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let mut made = None;
@@ -1253,6 +1280,7 @@ fn replace_file(dir: &Path, file: &Path, bytes: &[u8], mark: bool) -> Result<(),
     drop(handle);
     let stream = mark.then(|| format!("{}:Zone.Identifier", temp.display()));
     let written = written
+        .and_then(|_| check(&temp))
         .and_then(|_| stream.map_or(Ok(()), |s| std::fs::write(s, folder_write::MARK_OF_THE_WEB)))
         .and_then(|_| std::fs::rename(&temp, file));
     if let Err(e) = written {
@@ -1339,6 +1367,10 @@ impl pecofence_plugin_host::Host for AppHost {
                 }
                 let body = String::from_utf8_lossy(&bytes);
                 Ok(json!({ "status": status, "headers": headers, "body": body }))
+            }
+            "data.reveal" | "folder.reveal" | "image.read" | "image.start" | "transfer.next"
+            | "transfer.append" | "transfer.abort" | "transfer.finish" => {
+                self.plugin_file(fence, name, &args)
             }
             n if n.starts_with("data.") => self.data(fence, name, &args),
             n if n.starts_with("drop.") => self.dropped(fence, name, &args),
@@ -1724,6 +1756,72 @@ mod tests {
     }
 
     #[test]
+    fn image_reads_reserve_space_before_io_and_release_it_on_error() {
+        let dir = temp("plugin-transfer-limit");
+        let (host, fence) = host(&dir);
+        let mut m = (*host.manifest(fence).unwrap()).clone();
+        m.api = 3;
+        m.min_pecofence = pecofence_core::plugins::DATA_RELEASE.into();
+        host.plugins.lock().unwrap().insert(fence, Arc::new(m));
+        let call = |name: &str, args| host.call(fence, name, args);
+        for _ in 0..3 {
+            let error = call("image.read", json!(["missing.png"])).unwrap_err();
+            assert_ne!(error, "Too many transfers");
+            assert!(host.transfers.lock().unwrap().is_empty());
+        }
+        let first = call("image.start", json!(["one.png"])).unwrap();
+        call("image.start", json!(["two.png"])).unwrap();
+        assert_eq!(
+            call("image.read", json!(["missing.png"])).unwrap_err(),
+            "Too many transfers"
+        );
+        call("transfer.abort", json!([first["id"]])).unwrap();
+        call("image.start", json!(["three.png"])).unwrap();
+        host.forget("t");
+        assert!(host.transfers.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn plugin_data_image_round_trip_is_atomic_and_isolated() {
+        let dir = temp("plugin-data-image");
+        let (host, fence) = host(&dir);
+        let mut m = (*host.manifest(fence).unwrap()).clone();
+        m.api = 3;
+        m.min_pecofence = "0.5.8".into();
+        let shared = Arc::new(m);
+        host.plugins.lock().unwrap().insert(fence, shared.clone());
+        let other = FenceId::new_v4();
+        host.plugins.lock().unwrap().insert(other, shared);
+        let call = |name: &str, args| host.call(fence, name, args);
+        let png = folder_write::decode_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+        let id = call("image.start", json!(["one.png"])).unwrap()["id"].clone();
+        assert!(
+            host.call(other, "transfer.append", json!([id, 0, "eA=="]))
+                .is_err()
+        );
+        assert!(call("transfer.append", json!([id, 1, "eA=="])).is_err());
+        assert!(call("transfer.append", json!([id, 0, "---"])).is_err());
+        for (i, part) in png.chunks(39).enumerate() {
+            call("transfer.append", json!([id, i, base64(part)])).unwrap();
+        }
+        call("transfer.finish", json!([id, 2])).unwrap();
+        assert!(call("transfer.finish", json!([id, 2])).is_err());
+        let id = call("image.read", json!(["one.png"])).unwrap()["id"].clone();
+        assert_eq!(call("transfer.next", json!([id, 0])).unwrap(), base64(&png));
+        assert_eq!(call("transfer.next", json!([id, 1])).unwrap(), Value::Null);
+        let id = call("image.start", json!(["one.png"])).unwrap()["id"].clone();
+        call("transfer.append", json!([id, 0, "eA=="])).unwrap();
+        assert!(call("transfer.finish", json!([id, 1])).is_err());
+        let file = dir.join("t").join("one.png");
+        assert_eq!(std::fs::read(&file).unwrap(), png);
+        assert!(call("data.reveal", json!(["../one.png"])).is_err());
+        std::fs::hard_link(&file, dir.join("other.png")).unwrap();
+        assert!(call("image.read", json!(["one.png"])).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn data_files_are_replaced_whole_and_hold_at_most_20_mb() {
         let dir = temp("data");
         let (host, fence) = host(&dir);
@@ -1842,6 +1940,10 @@ mod tests {
         };
         junction(picked.join("out"), dir.join("Picked2"));
         junction(picked.join("in"), picked.join("sub"));
+        // Reveal and native file transfers reject even a junction pointing back inside.
+        for j in ["out", "in"] {
+            assert!(crate::app::local_plugin::pin_dirs(&picked.join(j)).is_err());
+        }
         let why = ask(&picked.join("out").join("new.txt")).unwrap_err();
         assert!(why.contains("not inside a folder"), "{why}");
         let real = ask(&picked.join("in").join("a.txt")).unwrap();

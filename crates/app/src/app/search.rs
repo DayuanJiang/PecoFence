@@ -753,7 +753,7 @@ impl App {
             return;
         };
         self.end_peek("search: containing folder opened");
-        open_containing_folder(&path);
+        let _ = open_containing_folder(&path);
     }
 
     /// What a row is, in fixed words for the log.
@@ -1035,7 +1035,7 @@ fn scroll_top(top: usize, sel: usize, results: usize, window: usize) -> usize {
 }
 
 /// Explorer with `path` selected in its folder.
-fn open_containing_folder(path: &Path) {
+pub(super) fn open_containing_folder(path: &Path) -> std::io::Result<()> {
     let before = pecofence_platform::dialogs::explorer_windows();
     // `/select,"<path>"`: quoted as a whole.
     let spawned = std::process::Command::new("explorer.exe")
@@ -1043,8 +1043,12 @@ fn open_containing_folder(path: &Path) {
         .spawn();
     match spawned {
         Ok(_) => pecofence_platform::dialogs::select_after_open(path.to_path_buf(), false, before),
-        Err(e) => tracing::warn!(error = %e, "search: Explorer did not start"),
+        Err(e) => {
+            tracing::warn!(error = %e, "search: Explorer did not start");
+            return Err(e);
+        }
     }
+    Ok(())
 }
 
 /// The Peek search's type tab as tokens (none on 全部).

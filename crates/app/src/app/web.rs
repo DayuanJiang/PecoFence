@@ -355,6 +355,8 @@ impl App {
             return;
         }
         let gated = [
+            "data.reveal",
+            "folder.reveal",
             "menu",
             "open",
             "launch.open",
@@ -367,7 +369,9 @@ impl App {
             }
             return;
         }
-        if gated.contains(&call.as_str()) && !web.take_press() {
+        let from_method = matches!(call.as_str(), "data.reveal" | "folder.reveal")
+            && self.has_active_method(fence);
+        if gated.contains(&call.as_str()) && (!web.take_press() || from_method) {
             tracing::info!(plugin, %fence, call, "web plugin: refused, no click in the fence just before (or it let another call through)");
             let why = format!("pf.{call} works only right after a click in the fence");
             return web.reply(&id, Err(why));

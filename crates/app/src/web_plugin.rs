@@ -62,7 +62,7 @@ const MK_BUTTONS: usize = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040;
 const PRESS_GRACE: Duration = Duration::from_secs(1);
 /// The `pf.*` calls a page has, all answered by the app (`App::web_call`) with a Promise.
 const CALLS: &str = "time.now time.format http.get http.post data.read data.write data.list \
-    data.remove clipboard.text clipboard.files clipboard.image clipboard.setText \
+    data.remove data.reveal folder.reveal clipboard.text clipboard.files clipboard.image clipboard.setText \
     clipboard.setFiles clipboard.setImage sys.cpu sys.memory sys.drives sys.ip sys.network \
     sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
     folder.trash folder.writeBytes folder.url folder.pickFile notify launch.list \
@@ -1426,6 +1426,8 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     const [a, b] = name.split("."), f = (...args) => call(name, args);
     if (b) (pf[a] = pf[a] || {{}})[b] = f; else pf[a] = f;
   }}
+  const data = ({data_bridge})(call);
+  Object.assign(pf.data, data.pictures);
   for (const k of Object.keys(pf)) if (typeof pf[k] === "object") Object.freeze(pf[k]);
   for (const k of ["lang", "theme", "settings", "fence"]) Object.defineProperty(pf, k, {{ get: () => state[k], enumerable: true }});
   Object.defineProperty(window, "pf", {{ value: Object.freeze(pf) }});
@@ -1440,6 +1442,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
 }})();"#,
         calls = CALLS,
         method_registry = pecofence_plugin_host::METHOD_REGISTRY,
+        data_bridge = pecofence_plugin_host::DATA_BRIDGE,
         max = pecofence_plugin_host::MAX_POST,
         no_drags = no_drags,
     )

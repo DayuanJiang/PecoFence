@@ -73,6 +73,13 @@ fn integers_round_trip(value: &Value) -> bool {
 }
 
 impl App {
+    /// A completed or rejected call can still be in the map until the next timer tick.
+    pub(super) fn has_active_method(&self, fence: FenceId) -> bool {
+        self.plugin_calls
+            .values()
+            .any(|p| p.fence == fence && p.client.active())
+    }
+
     pub(super) fn installed_methods(&self) -> Value {
         let lang = pecofence_core::i18n::language().tag();
         Value::Array(self.plugins.installed.values().map(|p| {

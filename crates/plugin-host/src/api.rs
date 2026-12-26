@@ -121,7 +121,8 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             writes && valid_plain_name(arg(0)),
             "clipboard write and a data name".into(),
         ),
-        "data.read" | "data.write" | "data.remove" => (
+        "data.read" | "data.write" | "data.remove" | "data.reveal" | "image.start"
+        | "image.read" => (
             valid_plain_name(arg(0)),
             "a name of letters, digits, . _ - (at most 64, no dot first)".into(),
         ),
@@ -130,6 +131,14 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             let declared = p.system.iter().any(|s| s.eq_ignore_ascii_case(program));
             (declared, format!("{program} in permissions.system"))
         }
+        "folder.reveal" => (
+            p.folders.reads() && args[0].is_string(),
+            "permissions.folders and a path".into(),
+        ),
+        "transfer.next" | "transfer.append" | "transfer.finish" | "transfer.abort" => (
+            arg(0).len() == 36 && FenceId::try_parse(arg(0)).is_ok(),
+            "a live transfer".into(),
+        ),
         "folder.pick" | "folder.list" | "folder.read" => {
             (p.folders.reads(), "permissions.folders".into())
         }
@@ -419,6 +428,22 @@ mod tests {
         }
         // A link opens only a host named as it is, not under a wildcard.
         assert!(refusal(&p, "open", &json!(["https://ia800.us.archive.org/x"])).is_some());
+    }
+
+    #[test]
+    fn reveal_needs_a_private_name_or_folder_read_permission_and_no_system_permission() {
+        let mut p = Permissions::default();
+        let path = json!(["absolute-path"]);
+        assert!(refusal(&p, "folder.reveal", &path).is_some());
+        assert!(refusal(&p, "data.reveal", &json!(["cover.png"])).is_none());
+        for name in ["../file", "CON", "a:b", ".secret", "sub/file"] {
+            for call in ["data.reveal", "image.start", "image.read"] {
+                assert!(refusal(&p, call, &json!([name])).is_some());
+            }
+        }
+        p.folders = pecofence_core::plugins::Folders::Read;
+        assert!(refusal(&p, "folder.reveal", &path).is_none());
+        assert!(refusal(&p, "transfer.next", &json!(["import"])).is_some());
     }
 
     #[test]
