@@ -25,8 +25,6 @@ impl PartialEq for Runtime {
 }
 
 pub(super) struct PendingMethod {
-    plugin: String,
-    method: String,
     fence: FenceId,
     runtime: Runtime,
     output: MethodSchema,
@@ -36,26 +34,8 @@ pub(super) struct PendingMethod {
 }
 
 impl PendingMethod {
-    /// Answers the caller without the plugin, with the line for the log.
     fn end(self, error: IpcError) {
-        log_call(&self.plugin, &self.method, &self.fence, Some(&error));
         self.client.respond(Err(error));
-    }
-}
-
-/// One line for each call that failed (one that went well only at debug: a script may ask every
-/// second for weeks).
-pub(super) fn log_call(
-    plugin: &str,
-    method: &str,
-    fence: &dyn std::fmt::Display,
-    error: Option<&IpcError>,
-) {
-    match error {
-        None => tracing::debug!(plugin, method, %fence, "plugin method: answered"),
-        Some(e) => {
-            tracing::info!(plugin, method, %fence, outcome = ?e.code, error = %e.message, "plugin method: failed")
-        }
     }
 }
 
@@ -93,6 +73,13 @@ fn integers_round_trip(value: &Value) -> bool {
 }
 
 impl App {
+    /// A completed or rejected call can still be in the map until the next timer tick.
+    pub(super) fn has_active_method(&self, fence: FenceId) -> bool {
+        self.plugin_calls
+            .values()
+            .any(|p| p.fence == fence && p.client.active())
+    }
+
     pub(super) fn installed_methods(&self) -> Value {
         let lang = pecofence_core::i18n::language().tag();
         Value::Array(self.plugins.installed.values().map(|p| {
@@ -118,7 +105,7 @@ impl App {
 
     /// The run of the plugin on `fence` that a call goes to, or why there is none. A fence that
     /// is rolled up or hidden has one: its light plugin waits, its page is woken for the call.
-    fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
+    pub(super) fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
         let spec = self.state.config.scripts.get(&fence).ok_or(NOT_STARTED)?;
         if !self.state.config.settings.tools.enabled {
             return Err("Tools are switched off (settings set tools.enabled true)");
@@ -179,9 +166,11 @@ impl App {
             .hint("Run `pecofence-cli fence list --fields 'id,title,script.path'` to find one that does"));
         }
         let runtime = self.method_runtime(fence).map_err(not_ready)?;
+        if self.plugin_actions.values().any(|a| a.fence == fence) {
+            return Err(not_ready("A settings action is running on this fence"));
+        }
         let (input, output) = (method.input_schema.clone(), method.output_schema.clone());
-        let (plugin, method) = (plugin.to_string(), name.clone());
-        let says = (plugin.clone(), method.clone());
+        client.resolved_fence(fence);
         let id = uuid::Uuid::new_v4().to_string();
         let jobs = self.light.jobs.clone();
         let control = self.control.hwnd().0 as isize;
@@ -193,7 +182,6 @@ impl App {
             }
             if let Err(e) = input.validate(&args) {
                 let error = mismatch("The arguments do", "inputSchema", e);
-                log_call(&says.0, &says.1, &fence, Some(&error));
                 return Some(Response::err(error));
             }
             Self::post_job(&jobs, control, Box::new(move |app| app.dispatch_method(&key, name, args)));
@@ -205,8 +193,6 @@ impl App {
         self.plugin_calls.insert(
             id,
             PendingMethod {
-                plugin,
-                method,
                 fence,
                 runtime,
                 output,
@@ -219,14 +205,9 @@ impl App {
     }
 
     pub(super) fn expire_methods(&mut self) {
-        self.plugin_calls.retain(|_, p| {
-            let active = p.client.active();
-            if !active {
-                let late = IpcError::plugin_timeout(true);
-                log_call(&p.plugin, &p.method, &p.fence, Some(&late));
-            }
-            active
-        });
+        // A validation error also closes the connection. Only wait() knows the final
+        // result. Here we just release the pending entry and its runtime liveness token.
+        self.plugin_calls.retain(|_, p| p.client.active());
         let ended: Vec<_> = self
             .plugin_calls
             .iter()
@@ -236,7 +217,8 @@ impl App {
         for id in ended {
             self.method_runtime_gone(&id);
         }
-        if self.plugin_calls.is_empty() {
+        self.expire_actions();
+        if self.plugin_calls.is_empty() && self.plugin_actions.is_empty() {
             window::kill_timer(self.control.hwnd(), TIMER_PLUGIN_METHODS);
         }
     }
@@ -308,6 +290,9 @@ impl App {
 
     /// The renderer has started its monotonic stopwatch for this delivery.
     pub(super) fn deliver_web_method(&mut self, web: &Rc<WebFence>, id: &str, since: f64) {
+        if self.plugin_actions.contains_key(id) {
+            return self.deliver_web_action(web, id, since);
+        }
         let runtime = Runtime::Web(Rc::downgrade(web));
         if !self.accepts_method_reply(id, web.fence, &runtime) {
             return;
@@ -342,6 +327,9 @@ impl App {
         id: &str,
         mut answer: Value,
     ) {
+        if self.plugin_actions.contains_key(id) {
+            return self.finish_action(fence, runtime, id, answer);
+        }
         if !self.accepts_method_reply(id, fence, &runtime) {
             return;
         }
@@ -375,8 +363,6 @@ impl App {
                     "The plugin's result is no JSON value, or it is larger than 1 MB",
                 )),
             };
-            let error = response.as_ref().err();
-            log_call(&p.plugin, &p.method, &fence, error);
             Some(Response::from(response))
         }));
     }

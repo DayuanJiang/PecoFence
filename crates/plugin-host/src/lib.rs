@@ -180,6 +180,8 @@ pub struct Start {
 }
 
 pub const METHOD_REGISTRY: &str = include_str!("methods.js");
+/// Private bridge used by both QuickJS and the web page.
+pub const DATA_BRIDGE: &str = include_str!("data.js");
 
 pub enum Command {
     Method {
@@ -641,6 +643,8 @@ impl Plugin {
             let n = Object::new(ctx.clone())?;
             let registry: Function = ctx.eval(METHOD_REGISTRY)?;
             n.set("methodRegistry", registry)?;
+            let data: Function = ctx.eval(DATA_BRIDGE)?;
+            n.set("dataBridge", data)?;
             let answers = shared.clone();
             n.set("methodReply", Function::new(ctx.clone(), move |id: String, json: String| {
                 answers.borrow_mut().queue_method_reply(id, json)
@@ -748,10 +752,12 @@ impl Plugin {
             let call = move |ctx: Ctx<'_>, name: String, args: String| {
                 let mut args: Value = serde_json::from_str(&args).unwrap_or(json!([]));
                 let mut refused = refusal(&permissions, &name, &args);
-                let by_user = ["open", "launch.open", "launch.pick", "media.control"].contains(&name.as_str());
+                let reveal = matches!(name.as_str(), "data.reveal" | "folder.reveal");
+                let by_user = reveal || ["open", "launch.open", "launch.pick", "media.control"].contains(&name.as_str());
                 if refused.is_none() && by_user && !click.get() {
                     refused = Some(format!("pf.{name} works only in a click, dblclick, command or submit handler"));
                 }
+                if reveal { click.set(false); }
                 if name == "launch.add" {
                     match dropping.get() {
                         Some(drop) => args = json!([args.get(0).cloned().unwrap_or_default(), drop]),
@@ -1565,6 +1571,41 @@ mod tests {
             shared.method_replies.last(),
             Some(&("last".to_owned(), None))
         );
+    }
+
+    #[test]
+    fn settings_action_uses_its_own_dispatch_and_a_method_cannot_reveal() {
+        let live = Arc::new(());
+        let call = |name: &str| Command::Method {
+            live: Arc::downgrade(&live),
+            generation: 7,
+            id: name.into(),
+            name: name.into(),
+            args: json!({"key":"probe"}),
+            fence: FenceId::new_v4(),
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let out = outputs(
+            r#"
+            pf.on("settingsAction", async event => {
+                if(event.key !== "probe" || !event.openFile || !event.saveFile) throw Error();
+                await Promise.resolve();
+            });
+            pf.methods.handle("probe", async () => {
+                try { await pf.data.reveal("secret.txt"); } catch (_) { return true; }
+                return false;
+            });
+        "#,
+            true,
+            10,
+            vec![call("@settings"), call("probe")],
+        );
+        assert!(out.iter().any(
+            |o| matches!(o, Output::MethodReply(_,_,id,a) if id=="@settings" && a["status"]=="ok")
+        ));
+        assert!(out.iter().any(
+            |o| matches!(o, Output::MethodReply(_,_,id,a) if id=="probe" && a["result"]==true)
+        ));
     }
 
     #[test]

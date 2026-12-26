@@ -186,6 +186,26 @@ pub fn save_json(
     ask(save, owner)
 }
 
+/// A single plugin export. The caller checks the actual name returned by Windows too.
+pub fn save_file_of(
+    owner: Option<HWND>,
+    title: &str,
+    name: &str,
+    ext: &str,
+) -> Result<Option<PathBuf>> {
+    let filter = format!("*.{ext}");
+    let options = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
+    ask(
+        Dialog {
+            save: true,
+            extension: ext.into(),
+            name: name.into(),
+            ..dialog(title, options, Some((&filter, &filter)))
+        },
+        owner,
+    )
+}
+
 /// "Open" for a JSON file. `None` when the user cancelled.
 pub fn open_json(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
     let json = (pecofence_core::i18n::text("JSON 文件 (*.json)"), "*.json");

@@ -581,6 +581,8 @@ pecofence-cli plugin call todo list --fence Work
   a plugin may only do after a click stays refused.
 
 How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
+The [buttons in plugin settings](PLUGIN-DATA.md) are available only in Settings.
+A call to a fence handling a settings action reports that the plugin is busy. Other fences can still answer.
 
 ## Script fence output
 

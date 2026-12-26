@@ -29,9 +29,14 @@ fn regular(meta: &Metadata) -> bool {
 }
 
 fn open_file(path: &Path) -> Result<File> {
+    regular_file(path, 7)
+}
+
+fn regular_file(path: &Path, share: u32) -> Result<File> {
     // Open the entry itself, including if it was replaced by a reparse point since enumeration.
     let f = OpenOptions::new()
         .read(true)
+        .share_mode(share)
         .custom_flags(0x0020_0000)
         .open(path)
         .map_err(error)?;
@@ -42,7 +47,7 @@ fn open_file(path: &Path) -> Result<File> {
     Ok(f)
 }
 
-fn open_dir(path: &Path) -> Result<File> {
+pub(super) fn open_dir(path: &Path) -> Result<File> {
     let dir = OpenOptions::new()
         .read(true)
         .share_mode(3) // Permit child-file writes, but keep the directory from being renamed.
@@ -54,6 +59,34 @@ fn open_dir(path: &Path) -> Result<File> {
         return Err("Expected a regular plugin directory".into());
     }
     Ok(dir)
+}
+
+pub(super) fn private_file(path: &Path) -> Result<File> {
+    let file = regular_file(path, 1)?; // Keep the checked name and contents stable.
+    if !pecofence_platform::shell::single_link(&file) {
+        return Err("Expected a single, regular file".into());
+    }
+    Ok(file)
+}
+
+pub(super) fn ensure_dirs(dir: &Path) -> std::io::Result<Vec<std::fs::File>> {
+    let mut held = vec![];
+    let mut chain: Vec<_> = dir.ancestors().filter(|p| p.parent().is_some()).collect();
+    chain.reverse();
+    for d in chain {
+        if !d.try_exists()? {
+            std::fs::create_dir(d)?;
+        }
+        held.push(open_dir(d).map_err(std::io::Error::other)?);
+    }
+    Ok(held)
+}
+
+/// Pin the directory chain before touching an entry. Skip the volume prefix and root.
+pub(super) fn pin_dirs(dir: &Path) -> Result<Vec<File>> {
+    let mut parents: Vec<_> = dir.ancestors().filter(|p| p.parent().is_some()).collect();
+    parents.reverse();
+    parents.into_iter().map(open_dir).collect()
 }
 
 /// Hold each directory open while reading its child. A changed link must not expand

@@ -46,10 +46,10 @@
   };
   for (const [group, names] of Object.entries({
     http: ["get", "post", "save"],
-    data: ["read", "write", "list", "remove"],
+    data: ["read", "write", "list", "remove", "reveal"],
     clipboard: ["text", "files", "image", "setText", "setFiles", "setImage"],
     sys: ["cpu", "memory", "drives", "ip", "network", "battery", "gpu"],
-    folder: ["pick", "list", "read", "write", "writeBytes", "mkdir", "trash"],
+    folder: ["pick", "list", "read", "write", "writeBytes", "mkdir", "trash", "reveal"],
     launch: ["pick", "add", "list", "remove", "open"],
     media: ["current", "control"],
     apps: ["running", "front"],
@@ -58,6 +58,8 @@
     pf[group] = Object.freeze(Object.fromEntries(names.map((k) => [k, (...args) => call(`${group}.${k}`, args)])));
   }
   const fixed = (name, value) => Object.defineProperty(globalThis, name, { value });
+  const data = n.dataBridge(call, handlers, n.methodReply);
+  pf.data = Object.freeze({ ...pf.data, ...data.pictures });
   fixed("pf", pf);
   fixed("__pf_emit", (name, json) => {
     const data = json === undefined ? undefined : JSON.parse(json);
@@ -96,5 +98,8 @@
   }
   fixed("Function", refuse);
   delete globalThis.eval;
-  return (id, name, args, live) => { methods.dispatch(id, name, JSON.parse(args), live); };
+  return (id, name, args, live) => {
+    if (name === "@settings") data.dispatch(id, JSON.parse(args).key);
+    else methods.dispatch(id, name, JSON.parse(args), live);
+  };
 })();

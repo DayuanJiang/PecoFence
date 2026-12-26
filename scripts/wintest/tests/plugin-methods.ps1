@@ -51,7 +51,11 @@ foreach ($n in 'echo', 'state', 'hold', 'release', 'conflict', 'invalid', 'gestu
 function MePlugin($id, $layer, $methods) {
   $from = "$PfRun\$id"; New-Item -ItemType Directory -Force $from | Out-Null
   $m = [ordered]@{ id = $id; version = '1.0.0'; api = 2; layer = $layer; name = @{ en = $id }; author = 'Test'; minPecoFence = '0.5.6'; permissions = @{ launch = $true } }
-  if ($methods) { $m.methods = @($methods) }
+  if ($methods) {
+    $m.api = 3
+    $m.minPecoFence = '0.5.8'
+    $m.methods = @($methods)
+  }
   [IO.File]::WriteAllText("$from\plugin.json", ($m | ConvertTo-Json -Depth 12), (New-Object Text.UTF8Encoding $false))
   if (-not $methods) { Set-Content "$from\main.js" 'pf.show({ rows: [{ text: "No methods" }] });' -Encoding ASCII }
   elseif ($layer -eq 'light') { Copy-Item "$MeA\handlers.js" "$from\main.js" }
@@ -89,11 +93,20 @@ foreach ($layer in 'light', 'web') {
   $env:ME_TEXT = $odd; $env:ME_CLI = $MeCli; $env:ME_FENCE = $fa.Substring(0, 8)
   $said = & powershell.exe -NoProfile -Command ('$OutputEncoding = [Text.UTF8Encoding]::new($false); @{ text = $env:ME_TEXT } | ConvertTo-Json -Compress | & $env:ME_CLI --ascii plugin call ' + $id + ' echo --fence $env:ME_FENCE --stdin') | Out-String
   Check "$($layer): and by the start of its id from a pipe of Windows PowerShell" (($said | ConvertFrom-Json) -ceq $odd) $said
+  # Count only this fence's echo calls. The same test runs twice and older log files remain.
+  $echoLog = 'plugin method: failed plugin="{0}" method="echo" fence={1} outcome=' -f $id, $fb
+  $errorsBefore = LogCount $echoLog
+  $validationBefore = LogCount ($echoLog + 'ValidationFailed')
+  $rejected = 0
   foreach ($c in @('missing text', 'echo', '{}', 'validation_failed', '/text'), @('another type', 'echo', '{"text":1}', 'validation_failed', '/text'), @('a name that is not known', 'echo', '{"text":"a","more":1}', 'validation_failed', '/more'),
       @('a number under its minimum', 'echo', '{"text":"a","id":[1,0]}', 'validation_failed', '/id/1'), @('an integer JavaScript cannot hold', 'echo', '{"text":"a","id":[9007199254740993]}', 'validation_failed', ''),
       @('a result of another type', 'invalid', '{}', 'validation_failed', ''), @('no result', 'noResult', '{}', 'validation_failed', ''), @('a result that is no JSON', 'nonFinite', '{}', 'validation_failed', ''), @('a result nested too deep', 'deepResult', '{}', 'validation_failed', ''),
       @('no handler', 'missing', '{}', 'plugin_not_ready', ''), @('a method it does not have', 'notThere', '{}', 'plugin_method_not_found', ''), @('arguments that are no JSON', 'echo', '{text:1}', 'usage', '')) {
     $r = Call $id $fb $c[1] $c[2]
+    if ($c[1] -eq 'echo' -and $c[3] -eq 'validation_failed') {
+      $rejected++
+      Check "$($layer): $($c[0]) logs one validation failure" ((LogCount ($echoLog + 'ValidationFailed')) -eq ($validationBefore + $rejected)) $r.code
+    }
     Check "$($layer): $($c[0]): $($c[3])$(if ($c[4]) { " at $($c[4])" })" ($r.code -eq $c[3] -and (-not $c[4] -or $r.error.details.path -eq $c[4]) -and -not $r.out -and $r.exit -ne 0) "$($r.code) $($r.error.message)"
   }
   $r = Call $id $fb 'conflict'; Check "$($layer): the plugin's own refusal comes with its words and its code" ($r.code -eq 'plugin_error' -and $r.error.message -eq 'Unsaved draft' -and $r.error.details.pluginCode -eq 'draft_conflict') "$($r.error.message)"
@@ -105,6 +118,17 @@ foreach ($layer in 'light', 'web') {
   $r = Call $(if ($layer -eq 'light') { 'me-web' } else { 'me-light' }) $fb 'state'; Check "$($layer): a fence of another plugin" ($r.code -eq 'plugin_fence_mismatch') $r.code
   Check "$($layer): two fences are two plugins" ((State $id $fa).calls -eq 2 -and (State $id $fb).calls -eq 0) "$((State $id $fa).calls) and $((State $id $fb).calls)"
 
+  # Follow the burst immediately with a valid request. Allow several 50 ms cleanup ticks
+  # before checking the log for duplicate outcomes and the handler for unintended calls.
+  $burst = @(1..4 | ForEach-Object { Call $id $fb 'echo' '{}' })
+  $next = Call $id $fb 'echo' '{"text":"next"}'
+  Start-Sleep -Milliseconds 350
+  $expected = $rejected + $burst.Count
+  $validation = (LogCount ($echoLog + 'ValidationFailed')) - $validationBefore
+  $errors = (LogCount $echoLog) - $errorsBefore
+  Check "$($layer): rejected arguments never reach the plugin, the next call succeeds" (@($burst | Where-Object { $_.code -ne 'validation_failed' }).Count -eq 0 -and $next.out -eq '"next"' -and (State $id $fb).calls -eq 1) $next.out
+  Check "$($layer): one failure per rejection and no extra timeout" ($validation -eq $expected -and $errors -eq $expected) "$validation validation failures, $errors total, expected $expected"
+
   Case "$($layer): calls that wait"
   $held = MeStart (MeLine $id $fa 'hold') '{}'
   $w = Until { (State $id $fa).waiting } 10
@@ -112,14 +136,20 @@ foreach ($layer in 'light', 'web') {
   Check "$($layer): while one waits, other commands are answered at once" ($w -and $s.exit -eq 0 -and $s.ms -lt 1500 -and -not $held.p.HasExited) "status after $($s.ms) ms"
   $rel = Call $id $fa 'release'; $h = MeEnd $held
   Check "$($layer): each call gets its own answer, whatever their order" ($rel.out -eq '"second"' -and $h.out -eq '"first"') "$($rel.out) $($h.out)"
+  $holdLog = 'plugin method: failed plugin="{0}" method="hold" fence={1} outcome=Timeout' -f $id, $fa
+  $timeouts = LogCount $holdLog
   $r = Me (MeLine $id $fa 'hold' '--timeout 900') '{}'
   Check "$($layer): the time runs out: an error, and it says that the plugin had the call" ($r.code -eq 'timeout' -and $r.exit -eq 4 -and $r.error.details.outcome -eq 'unknown' -and $r.ms -lt 4000) "after $($r.ms) ms: $($r.error.message)"
   $null = Call $id $fa 'release'
+  Start-Sleep -Milliseconds 350
+  Check "$($layer): a late reply leaves exactly one real timeout" ((LogCount $holdLog) -eq ($timeouts + 1)) $r.code
   $four = @(1..4 | ForEach-Object { MeStart (MeLine $id $fa 'hold' '--timeout 60000') '{}' }); Start-Sleep -Milliseconds 1500
   $fifth = Me (MeLine $id $fa 'echo') '{"text":"a"}'; $s = Me 'fence list'
   Check "$($layer): four wait, the fifth is told so, and every other command works" ($fifth.code -eq 'busy' -and $s.exit -eq 0 -and $s.ms -lt 1500) "$($fifth.error.message); fence list after $($s.ms) ms"
   foreach ($c in $four) { $c.p.Kill() }
   Check "$($layer): callers that were ended give their places back" (Until { (Call $id $fa 'echo' '{"text":"free"}').out -eq '"free"' } 5) ''
+  Start-Sleep -Milliseconds 350
+  Check "$($layer): disconnected callers do not add timeouts" ((LogCount $holdLog) -eq ($timeouts + 1)) ''
   $many = @(); $done = @()
   for ($n = 0; $n -lt 20; $n++) { $many += MeStart (MeLine $id $fb 'work') '{}'; while (@($many | Where-Object { -not $_.p.HasExited }).Count -ge 4) { Start-Sleep -Milliseconds 10 } }
   $done = @($many | ForEach-Object { MeEnd $_ })

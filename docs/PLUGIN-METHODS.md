@@ -4,6 +4,9 @@ A plugin can offer methods to programs on the same computer: a script or a codin
 one with `pecofence-cli plugin call` ([CLI.md](CLI.md#what-a-plugin-offers-its-methods)), and the
 plugin's own code answers. This needs PecoFence 0.5.7.
 
+To run a command from a button in Settings, use a [settings action](PLUGIN-DATA.md).
+CLI methods cannot invoke an action, open its file picker or supply a click for Explorer.
+
 Any program that runs under the user's Windows account can call a method. Offer what is fine to be
 asked by one, and say in the description what it changes.
 

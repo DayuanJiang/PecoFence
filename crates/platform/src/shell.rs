@@ -1395,6 +1395,31 @@ struct FileBasicInfo {
 
 windows_core::link!("kernel32.dll" "system" fn GetFileInformationByHandleEx(file: HANDLE, class: i32, info: *mut core::ffi::c_void, size: u32) -> windows_core::BOOL);
 
+/// A plugin file must not alias a file outside its approved folder.
+pub fn single_link(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct StandardInfo {
+        allocation: i64,
+        end: i64,
+        links: u32,
+        delete_pending: u8,
+        directory: u8,
+    }
+    let mut info = StandardInfo::default();
+    // SAFETY: FileStandardInfo (1) writes this FILE_STANDARD_INFO for the live handle.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            1,
+            (&raw mut info).cast(),
+            size_of::<StandardInfo>() as u32,
+        )
+    };
+    ok.as_bool() && info.links == 1 && info.directory == 0
+}
+
 /// The time now in `FILETIME` units (100 ns since 1601), to compare with a [`FileStamp`].
 pub fn filetime_now() -> i64 {
     let unix = std::time::SystemTime::now()

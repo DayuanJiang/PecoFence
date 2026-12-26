@@ -62,7 +62,7 @@ const MK_BUTTONS: usize = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040;
 const PRESS_GRACE: Duration = Duration::from_secs(1);
 /// The `pf.*` calls a page has, all answered by the app (`App::web_call`) with a Promise.
 const CALLS: &str = "time.now time.format http.get http.post data.read data.write data.list \
-    data.remove clipboard.text clipboard.files clipboard.image clipboard.setText \
+    data.remove data.reveal folder.reveal clipboard.text clipboard.files clipboard.image clipboard.setText \
     clipboard.setFiles clipboard.setImage sys.cpu sys.memory sys.drives sys.ip sys.network \
     sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
     folder.trash folder.writeBytes folder.url folder.pickFile notify launch.list \
@@ -81,6 +81,7 @@ pub enum DragStep {
 /// An installed web plugin a fence shows.
 #[derive(Clone)]
 pub struct Plugin {
+    pub profile: String,
     pub id: String,
     pub dir: PathBuf,
     pub network: Vec<String>,
@@ -401,7 +402,7 @@ impl WebFence {
         // (`hangwatch::watch_browser`).
         pecofence_platform::hangwatch::browser_page(true);
         let options = ControllerOptions::new()
-            .profile_name(format!("plugin-{}", web.plugin.id))
+            .profile_name(format!("plugin-{}", web.plugin.profile))
             .default_background_color(Color::TRANSPARENT);
         let weak = Rc::downgrade(&web);
         // SAFETY: the fence window outlives its page: the page is closed when the fence's view
@@ -1378,12 +1379,13 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   const failed = () => {{ if (++errors <= 3) wv.postMessage({{ call: "errored", args: [] }}); }};
   addEventListener("error", failed);
   addEventListener("unhandledrejection", failed);
-  const methods = ({method_registry})((id, answer) => {{
+  const answerHost = (id, answer) => {{
     const msg = {{call: "methods.reply", id, args: answer}};
     if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
     wv.postMessage(msg);
     return true;
-  }});
+  }};
+  const methods = ({method_registry})(answerHost);
   const now = performance.now.bind(performance);
   addEventListener("DOMContentLoaded", () => wv.postMessage({{call:"methods.ready"}}), {{once:true}});
   wv.addEventListener("message", e => {{
@@ -1395,6 +1397,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     if (m && m.methodCall) {{
       if (now() - m.since >= m.remaining)
         wv.postMessage({{call:"methods.reply", id:m.methodCall, args:'{{"status":"expired"}}'}});
+      else if (m.name === "@settings") data.dispatch(m.methodCall, m.args.key);
       else methods.dispatch(m.methodCall, m.name, m.args);
       return;
     }}
@@ -1426,6 +1429,8 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     const [a, b] = name.split("."), f = (...args) => call(name, args);
     if (b) (pf[a] = pf[a] || {{}})[b] = f; else pf[a] = f;
   }}
+  const data = ({data_bridge})(call, handlers, answerHost);
+  Object.assign(pf.data, data.pictures);
   for (const k of Object.keys(pf)) if (typeof pf[k] === "object") Object.freeze(pf[k]);
   for (const k of ["lang", "theme", "settings", "fence"]) Object.defineProperty(pf, k, {{ get: () => state[k], enumerable: true }});
   Object.defineProperty(window, "pf", {{ value: Object.freeze(pf) }});
@@ -1440,6 +1445,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
 }})();"#,
         calls = CALLS,
         method_registry = pecofence_plugin_host::METHOD_REGISTRY,
+        data_bridge = pecofence_plugin_host::DATA_BRIDGE,
         max = pecofence_plugin_host::MAX_POST,
         no_drags = no_drags,
     )
@@ -1588,7 +1594,7 @@ pub fn keep_profile(id: &str) {
     if !text.lines().any(|l| l == id) {
         return;
     }
-    let gone = std::fs::remove_dir_all(profile_dir(&data, id)).is_ok();
+    let gone = gone_or_missing(&data, id);
     let rest: String = text
         .lines()
         .filter(|l| *l != id)
@@ -1613,18 +1619,34 @@ pub fn delete_left_profiles(data: &Path) {
     let Ok(text) = std::fs::read_to_string(&list) else {
         return;
     };
+    let mut remaining = String::new();
     for id in text
         .lines()
         .filter(|id| pecofence_core::plugins::valid_id(id))
     {
-        let gone = std::fs::remove_dir_all(profile_dir(data, id));
+        let gone = gone_or_missing(data, id);
+        if !gone {
+            remaining.push_str(id);
+            remaining.push('\n');
+        }
         tracing::info!(
             plugin = id,
-            ok = gone.is_ok(),
+            ok = gone,
             "web plugin: profile left at the uninstall deleted"
         );
     }
-    let _ = std::fs::remove_file(&list);
+    if remaining.is_empty() {
+        let _ = std::fs::remove_file(&list);
+    } else {
+        let _ = std::fs::write(&list, remaining);
+    }
+}
+
+fn gone_or_missing(data: &Path, id: &str) -> bool {
+    match std::fs::remove_dir_all(profile_dir(data, id)) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Where WebView2 keeps the profile `plugin-<id>` in the user data folder `data`.
@@ -1639,6 +1661,7 @@ mod tests {
 
     fn plugin(streams: bool) -> Plugin {
         Plugin {
+            profile: "test".into(),
             id: "demo".into(),
             dir: Default::default(),
             network: vec!["api.example.com".into()],
@@ -1655,6 +1678,35 @@ mod tests {
                 ..Asks::default()
             },
         }
+    }
+
+    #[test]
+    fn a_locked_uninstalled_profile_is_retried_without_touching_the_reinstall() {
+        use std::fs;
+        use std::os::windows::fs::OpenOptionsExt;
+        let old = uuid::Uuid::new_v4().to_string();
+        let new = uuid::Uuid::new_v4().to_string();
+        let root = std::env::temp_dir().join(format!("pf-profiles-{old}"));
+        let before = super::profile_dir(&root, &old);
+        let after = super::profile_dir(&root, &new);
+        fs::create_dir_all(&before).unwrap();
+        fs::create_dir_all(&after).unwrap();
+        let list = root.join(super::LEFT_PROFILES);
+        fs::write(&list, format!("{old}\n")).unwrap();
+        let cookies = before.join("Cookies");
+        fs::write(&cookies, b"old").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&cookies)
+            .unwrap();
+        super::delete_left_profiles(&root);
+        assert_eq!(fs::read_to_string(&list).unwrap().trim(), old);
+        assert!(after.exists());
+        drop(held);
+        super::delete_left_profiles(&root);
+        assert!(!before.exists() && !list.exists() && after.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

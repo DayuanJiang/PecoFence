@@ -119,6 +119,11 @@ impl Host for Fake {
         let arg = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
         let mut log = self.log();
         match name {
+            "data.reveal" | "folder.reveal" | "transfer.abort" | "transfer.append"
+            | "transfer.finish" | "transfer.next" | "action.open" | "action.save" => {
+                Ok(Value::Null)
+            }
+            "image.start" | "image.read" => Ok(json!({"id":FenceId::new_v4()})),
             "http.get" | "http.post" | "http.save" => {
                 let url = arg(0);
                 if args[1]["local"] == "lan" && !self.devices.contains(&url_host(url)) {
@@ -804,7 +809,7 @@ fn check(a: Args) -> Result<bool, String> {
         code,
         init: json!({
             "lang": a.lang, "theme": "dark", "settings": settings,
-            "fence": { "id": fence.to_string(), "width": 320.0, "height": 240.0 },
+            "fence": { "id": fence.to_string(), "dataId": fence, "width": 320.0, "height": 240.0 },
         }),
         shown: true,
         cache: None,
@@ -901,6 +906,23 @@ fn check(a: Args) -> Result<bool, String> {
     let light = manifest.layer == "light";
     let called: Vec<_> = manifest.methods.iter().filter(|_| light).collect();
     let live = Arc::new(());
+    let actions: Vec<_> = manifest
+        .settings
+        .iter()
+        .filter(|s| light && s.kind == "action")
+        .map(|s| (FenceId::new_v4().to_string(), s.key.clone()))
+        .collect();
+    for (id, key) in &actions {
+        send(Command::Method {
+            fence,
+            generation: 1,
+            id: id.clone(),
+            name: "@settings".into(),
+            args: json!({"key":key}),
+            deadline: begun + Duration::from_secs_f64(a.seconds),
+            live: Arc::downgrade(&live),
+        });
+    }
     for method in &called {
         send(Command::Method {
             fence,
@@ -940,6 +962,27 @@ fn check(a: Args) -> Result<bool, String> {
     let log = fake.log();
     let m = &manifest;
     let (mut fails, mut warns, mut info) = (drag_refused, Vec::new(), Vec::new());
+    for (id, key) in actions {
+        match answers.get(&id).and_then(|a| a["status"].as_str()) {
+            Some("ok" | "cancelled") => info.push(format!("settings action {key} handled")),
+            _ => fails.push(format!(
+                "settings action {key} failed or has no settingsAction handler"
+            )),
+        }
+    }
+    if !m.supports_data()
+        && log.calls.keys().any(|n| {
+            matches!(
+                n.as_str(),
+                "image.start" | "image.read" | "data.reveal" | "folder.reveal"
+            )
+        })
+    {
+        fails.push(format!(
+            "plugin data calls need api 3 and minPecoFence {}",
+            pecofence_core::plugins::DATA_RELEASE
+        ));
+    }
     for method in called {
         let args = method.input_schema.sample();
         let said = answers.get(&method.name).map(|a| (a["status"].as_str(), a));
@@ -1145,13 +1188,23 @@ mod tests {
     /// Runs the checker for five seconds (its shortest run) on a plugin with this
     /// `minPecoFence` and `main.js`: whether it passed, and its run.json.
     fn run(case: &str, min: &str, main: &str) -> (bool, Value) {
+        run_with(case, min, main, |_| {})
+    }
+
+    fn run_with(
+        case: &str,
+        min: &str,
+        main: &str,
+        configure: impl FnOnce(&mut Value),
+    ) -> (bool, Value) {
         let dir = std::env::temp_dir().join(format!("pf-check-{}-{case}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let manifest = json!({
+        let mut manifest = json!({
             "id": "probe", "version": "1.0.0", "api": 1, "layer": "light", "name": { "en": "Probe" },
             "description": { "en": "A test." }, "author": "someone", "minPecoFence": min,
             "permissions": {},
         });
+        configure(&mut manifest);
         std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
         std::fs::write(dir.join("main.js"), main).unwrap();
         let json = dir.join("run.json");
@@ -1173,6 +1226,27 @@ mod tests {
 
     const CARD: &str = "{ id: 'card', style: { flexDirection: 'column', padding: 8 }, \
                         children: [{ text: 'in the card' }, { text: 'a button', id: 'inner' }] }";
+
+    #[test]
+    fn settings_action_is_dispatched_with_a_cancelled_picker() {
+        let (ok, report) = run_with(
+            "action",
+            "0.5.8",
+            r#"
+            pf.show({ rows: [{ text: "ready" }] });
+            pf.on("settingsAction", async event => {
+              if (event.key !== "import" || "import" in pf.settings || !pf.fence.dataId) throw Error();
+              if (await event.openFile({extensions:["json"]}) !== null) throw Error();
+            });
+        "#,
+            |m| {
+                m["api"] = json!(3);
+                m["settings"] = json!([{"type":"action","key":"import","label":{"en":"Import"}}]);
+            },
+        );
+        assert!(ok, "{report}");
+        assert_eq!(report["calls"]["action.open"], 1, "{report}");
+    }
 
     #[test]
     fn a_container_shown_for_a_moment_under_the_floor_fails() {

@@ -16,6 +16,7 @@ pub mod method_schema;
 pub mod model;
 pub mod note;
 pub mod page_csp;
+pub mod plugin_retention;
 pub mod plugins;
 pub mod rename_series;
 pub mod rules;
