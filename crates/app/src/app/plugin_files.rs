@@ -1,4 +1,4 @@
-//! A transfer belongs to one run of one fence.
+//! A transfer belongs to one run of one fence. Paths selected by a picker stay here.
 use super::super::{
     local_plugin::{pin_dirs, private_file},
     search,
@@ -14,11 +14,13 @@ const IDLE: Duration = Duration::from_secs(30);
 enum Destination {
     Read,
     Image(String),
+    Export(PathBuf),
 }
 
 pub(super) struct Transfer {
     fence: FenceId,
     owner: Weak<Manifest>,
+    action: Option<Weak<()>>,
     dest: Destination,
     bytes: Vec<u8>,
     index: usize,
@@ -27,7 +29,9 @@ pub(super) struct Transfer {
 
 impl Transfer {
     fn active(&self) -> bool {
-        self.at.elapsed() < IDLE && self.owner.strong_count() > 0
+        self.at.elapsed() < IDLE
+            && self.owner.strong_count() > 0
+            && self.action.as_ref().is_none_or(|a| a.strong_count() > 0)
     }
 }
 
@@ -55,6 +59,11 @@ fn extension(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
+}
+
+// The plugin decides the file format. Only passive data file types can leave through a picker.
+fn allowed(ext: &str) -> bool {
+    folder_write::DATA_TYPES.contains(&ext) || matches!(ext, "zip" | "jpeg" | "jsonl" | "bin")
 }
 
 fn read_file(path: &Path, image: bool) -> Result<Vec<u8>, String> {
@@ -137,13 +146,83 @@ impl AppHost {
             return self.transfer(fence, &owner, name, arg, args);
         }
         let mut read = None;
-        let filename = arg.to_owned();
+        let mut action = None;
+        let mut filename = arg.to_owned();
         let dest = match name {
             "image.start" | "image.read" if valid_plain_name(arg) => {
                 if name == "image.start" {
                     Destination::Image(arg.into())
                 } else {
                     read = Some((self.data.join(&owner.id).join(arg), true));
+                    Destination::Read
+                }
+            }
+            "action.open" | "action.save" => {
+                let save = name == "action.save";
+                let mut exts = Vec::new();
+                let suggested = if save {
+                    let text = args[1]
+                        .as_str()
+                        .filter(|s| valid_plain_name(s))
+                        .ok_or("Invalid suggested name")?;
+                    exts.push(extension(Path::new(text)));
+                    Some(text.to_owned())
+                } else {
+                    let items = args[1]
+                        .as_array()
+                        .filter(|a| (1..=16).contains(&a.len()))
+                        .ok_or("Expected 1 to 16 extensions")?;
+                    for item in items {
+                        exts.push(
+                            item.as_str()
+                                .ok_or("Invalid extension")?
+                                .to_ascii_lowercase(),
+                        );
+                    }
+                    None
+                };
+                if !exts.iter().all(|s| allowed(s)) {
+                    return Err("Unsupported file type".into());
+                }
+                let filter = if save {
+                    exts[0].clone()
+                } else {
+                    exts.iter()
+                        .map(|s| format!("*.{s}"))
+                        .collect::<Vec<_>>()
+                        .join(";")
+                };
+                let id = arg.to_string();
+                let Some((path, grant)) =
+                    self.on_ui(move |app| app.action_file(fence, &id, suggested, filter))?
+                else {
+                    return Ok(Value::Null);
+                };
+                if !exts.contains(&extension(&path))
+                    || folder_write::name_refusal(&path.to_string_lossy()).is_some()
+                {
+                    return Err("Invalid selection".into());
+                }
+                let _held = pin_dirs(path.parent().ok_or("No folder")?)?;
+                let real = real_path(&path).map_err(io)?;
+                if folder_write::place_refusal(
+                    &real.to_string_lossy(),
+                    &forbidden_places(&self.data),
+                )
+                .is_some()
+                {
+                    return Err("Protected location".into());
+                }
+                action = Some(grant);
+                filename = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if save {
+                    Destination::Export(path)
+                } else {
+                    read = Some((path, false));
                     Destination::Read
                 }
             }
@@ -162,6 +241,7 @@ impl AppHost {
             Transfer {
                 fence,
                 owner: Arc::downgrade(&owner),
+                action,
                 dest,
                 bytes: Vec::new(),
                 index: 0,
@@ -256,6 +336,42 @@ impl AppHost {
                     }
                     replace_checked(dir, &path, bytes, false, validate_image)
                 })?;
+            }
+            Destination::Export(path) => {
+                let dir = path.parent().ok_or("No folder")?;
+                let _held = pin_dirs(dir)?;
+                let real = real_path(&path).map_err(io)?;
+                if folder_write::place_refusal(
+                    &real.to_string_lossy(),
+                    &forbidden_places(&self.data),
+                )
+                .is_some()
+                {
+                    return Err("Protected location".into());
+                }
+                if path.try_exists().map_err(io)? {
+                    private_file(&path)?;
+                }
+                let ext = extension(&path);
+                let image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif");
+                if image && !image_kind(&path, bytes) {
+                    return Err("Image format mismatch".into());
+                }
+                replace_checked(
+                    dir,
+                    &path,
+                    bytes,
+                    !folder_write::is_data_file(&path.to_string_lossy()),
+                    |temp| {
+                        if image {
+                            validate_image(temp)?;
+                        }
+                        if !t.action.is_some_and(|a| a.strong_count() > 0) {
+                            return Err(std::io::Error::other("Settings action expired"));
+                        }
+                        Ok(())
+                    },
+                )?;
             }
             Destination::Read => unreachable!(),
         }

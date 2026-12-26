@@ -93,6 +93,7 @@ mod motion;
 mod peek;
 mod pick;
 pub(crate) use pick::Look as FlyoutLook;
+mod plugin_actions;
 mod plugin_methods;
 mod plugins;
 mod portals;
@@ -704,6 +705,7 @@ pub struct App {
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
     plugin_calls: HashMap<String, plugin_methods::PendingMethod>,
+    plugin_actions: HashMap<String, plugin_actions::Action>,
     ipc_event_state: Option<ipc::EventState>,
     /// `PECOFENCE_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
@@ -3103,6 +3105,7 @@ impl App {
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
             plugin_calls: HashMap::new(),
+            plugin_actions: HashMap::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
             settings: None,

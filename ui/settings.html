@@ -2326,12 +2326,40 @@
   }
   // One fence's settings: a switch or a choice is sent at once, a text or a number when its box
   // is left.
+  const plRunning = new Map();
+  function plActionResult(m) {
+    if (plRunning.get(m.fence) !== m.key) return;
+    plRunning.delete(m.fence);
+    for (const b of document.querySelectorAll('.pl-action')) {
+      if (b.closest('.pl-form').dataset.fence === m.fence) b.disabled = false;
+    }
+    if (m.status === 'cancelled') return;
+    const status = {
+      ok: t("操作已完成"), expired: t("插件操作超时"), gone: t("插件未运行，请先启动它。"),
+      busy: t("插件正在处理其他操作，请稍后重试。"), not_ready: t("插件没有处理此操作。")
+    };
+    toast(status[m.status] || t("插件操作失败"), m.status !== 'ok');
+  }
   function plForm(p, f) {
     const box = plEl('div', 'pl-form');
     box.dataset.fence = f.id;
     box.append(plEl('div', 't', tf("栅栏“{0}”的设置", f.title || p.name)));
     for (const s of p.settings) {
       const row = plEl('div', 'pl-field'), v = f.values[s.key];
+      if (s.type === 'action') {
+        const button = plEl('button', 'pl-action', s.label || s.key);
+        button.type = 'button';
+        button.disabled = plRunning.has(f.id);
+        button.onclick = event => {
+          if (!event.isTrusted || plRunning.has(f.id)) return;
+          plRunning.set(f.id, s.key);
+          for (const b of box.querySelectorAll('.pl-action')) b.disabled = true;
+          send({ type: 'action', name: 'pluginAction', id: p.id, version: p.installedVersion, fence: f.id, key: s.key });
+        };
+        row.append(button);
+        box.append(row);
+        continue;
+      }
       const set = (value) => send({ type: 'action', name: 'pluginSetting', id: p.id, fence: f.id, key: s.key, value });
       let c;
       if (s.type === 'switch') {
@@ -4937,6 +4965,7 @@
     else if (m.type === 'peekHotkeyResult') { peekRecorder.result(m); renderPeekHotkey(); }
     else if (m.type === 'pinyin') { pinyinMap = m.map || {}; if (!searchList.hidden) renderSearch(); }
     else if (m.type === 'windowsDesktopHotkeyResult') wdRecorder.result(m);
+    else if (m.type === 'pluginActionResult') plActionResult(m);
     else if (m.type === 'pluginKeyResult') { if (plKeys[m.box]) plKeys[m.box].result(m); }
     else if (m.type === 'editor') seRender(m);
     else if (m.type === 'editorFolder') seFolder(m);

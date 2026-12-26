@@ -1574,6 +1574,41 @@ mod tests {
     }
 
     #[test]
+    fn settings_action_uses_its_own_dispatch_and_a_method_cannot_reveal() {
+        let live = Arc::new(());
+        let call = |name: &str| Command::Method {
+            live: Arc::downgrade(&live),
+            generation: 7,
+            id: name.into(),
+            name: name.into(),
+            args: json!({"key":"probe"}),
+            fence: FenceId::new_v4(),
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let out = outputs(
+            r#"
+            pf.on("settingsAction", async event => {
+                if(event.key !== "probe" || !event.openFile || !event.saveFile) throw Error();
+                await Promise.resolve();
+            });
+            pf.methods.handle("probe", async () => {
+                try { await pf.data.reveal("secret.txt"); } catch (_) { return true; }
+                return false;
+            });
+        "#,
+            true,
+            10,
+            vec![call("@settings"), call("probe")],
+        );
+        assert!(out.iter().any(
+            |o| matches!(o, Output::MethodReply(_,_,id,a) if id=="@settings" && a["status"]=="ok")
+        ));
+        assert!(out.iter().any(
+            |o| matches!(o, Output::MethodReply(_,_,id,a) if id=="probe" && a["result"]==true)
+        ));
+    }
+
+    #[test]
     fn queued_methods_require_the_same_generation_and_a_live_deadline() {
         let now = Instant::now();
         let live = Arc::new(());

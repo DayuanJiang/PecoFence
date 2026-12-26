@@ -1,4 +1,12 @@
 {
+  "导入插件数据": "Eklenti verilerini içe aktar",
+  "导出插件数据": "Eklenti verilerini dışa aktar",
+  "操作已完成": "İşlem tamamlandı",
+  "插件操作超时": "Eklenti işlemi zaman aşımına uğradı",
+  "插件未运行，请先启动它。": "Önce eklentiyi başlatın.",
+  "插件正在处理其他操作，请稍后重试。": "Eklenti meşgul. Daha sonra tekrar deneyin.",
+  "插件没有处理此操作。": "Eklenti bu işlemi desteklemiyor.",
+  "插件操作失败": "Eklenti işlemi başarısız oldu",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "“{0}” PecoFence'ten kaldırılsın mı? Kutuları ve kayıtlı verileri silinecek. Kaynak klasör korunacak.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "“{0}” PecoFence'ten kaldırılsın mı? Kutuları ve kayıtlı verileri, {1} notun yazısı dahil silinecek. Kaynak klasör korunacak.",
   "闲置时的不透明度": "Boştayken saydamlık",

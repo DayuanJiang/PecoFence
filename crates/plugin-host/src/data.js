@@ -1,5 +1,5 @@
-// Installed by both bridges.
-((call) => {
+// Installed by both bridges. Keep the native action ID in the closure, never in pf.settings.
+((call, handlers, send) => {
   async function read(file) {
     const parts = [];
     try {
@@ -40,5 +40,31 @@
     async writeImage(name, input) { return write(await call("image.start", [name]), input); },
     async readImage(name) { return read(await call("image.read", [name])); }
   };
-  return { pictures };
+  async function dispatch(id, key) {
+    const listeners = handlers.settingsAction || [];
+    let status = "not_ready";
+    let cancelled = false;
+    const event = Object.freeze({
+      key,
+      async openFile({ extensions }) {
+        const file = await call("action.open", [id, extensions]);
+        if (!file) { cancelled = true; return null; }
+        return { name: file.name, size: file.size, readBase64: () => read(file) };
+      },
+      async saveFile({ suggestedName, base64 }) {
+        const file = await call("action.save", [id, suggestedName]);
+        if (!file) { cancelled = true; return false; }
+        await write(file, base64);
+        return true;
+      }
+    });
+    try {
+      if (listeners.length) {
+        for (const fn of listeners.slice()) await fn(event);
+        status = cancelled ? "cancelled" : "ok";
+      }
+    } catch (_) { status = "error"; }
+    send(id, JSON.stringify({ status }));
+  }
+  return { pictures, dispatch };
 })

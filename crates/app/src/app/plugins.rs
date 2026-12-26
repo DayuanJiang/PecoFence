@@ -2365,6 +2365,7 @@ impl App {
                 let notes = mine.map(|_| self.plugin_notes(id));
                 let mut row = manifest_details(m);
                 let extra = serde_json::json!({
+                    "installedVersion": mine.map(|p| &p.manifest.version),
                     "authorBefore": before, "installed": mine.is_some(), "localSource": local,
                     "localPath": self.state.config.plugins.local.get(id).map(|r| &r.path),
                     "state": state, "reason": reason, "page": !local && index.is_some(),

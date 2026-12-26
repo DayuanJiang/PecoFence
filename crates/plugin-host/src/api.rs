@@ -135,9 +135,10 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             p.folders.reads() && args[0].is_string(),
             "permissions.folders and a path".into(),
         ),
-        "transfer.next" | "transfer.append" | "transfer.finish" | "transfer.abort" => (
+        "transfer.next" | "transfer.append" | "transfer.finish" | "transfer.abort"
+        | "action.open" | "action.save" => (
             arg(0).len() == 36 && FenceId::try_parse(arg(0)).is_ok(),
-            "a live transfer".into(),
+            "a live transfer or settings action".into(),
         ),
         "folder.pick" | "folder.list" | "folder.read" => {
             (p.folders.reads(), "permissions.folders".into())
@@ -443,7 +444,9 @@ mod tests {
         }
         p.folders = pecofence_core::plugins::Folders::Read;
         assert!(refusal(&p, "folder.reveal", &path).is_none());
-        assert!(refusal(&p, "transfer.next", &json!(["import"])).is_some());
+        for call in ["action.open", "action.save", "transfer.next"] {
+            assert!(refusal(&p, call, &json!(["import"])).is_some());
+        }
     }
 
     #[test]

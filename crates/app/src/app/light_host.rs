@@ -1368,10 +1368,9 @@ impl pecofence_plugin_host::Host for AppHost {
                 let body = String::from_utf8_lossy(&bytes);
                 Ok(json!({ "status": status, "headers": headers, "body": body }))
             }
-            "data.reveal" | "folder.reveal" | "image.read" | "image.start" | "transfer.next"
-            | "transfer.append" | "transfer.abort" | "transfer.finish" => {
-                self.plugin_file(fence, name, &args)
-            }
+            "data.reveal" | "folder.reveal" | "image.read" | "image.start" | "action.open"
+            | "action.save" | "transfer.next" | "transfer.append" | "transfer.abort"
+            | "transfer.finish" => self.plugin_file(fence, name, &args),
             n if n.starts_with("data.") => self.data(fence, name, &args),
             n if n.starts_with("drop.") => self.dropped(fence, name, &args),
             n if n.starts_with("clipboard.") => self.clipboard(fence, name, &args),

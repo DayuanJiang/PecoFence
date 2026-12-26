@@ -1,4 +1,12 @@
 {
+  "导入插件数据": "Plug-in-Daten importieren",
+  "导出插件数据": "Plug-in-Daten exportieren",
+  "操作已完成": "Aktion abgeschlossen",
+  "插件操作超时": "Zeitüberschreitung bei der Plug-in-Aktion",
+  "插件未运行，请先启动它。": "Starten Sie zuerst das Plug-in.",
+  "插件正在处理其他操作，请稍后重试。": "Das Plug-in ist beschäftigt. Versuchen Sie es später erneut.",
+  "插件没有处理此操作。": "Das Plug-in unterstützt diese Aktion nicht.",
+  "插件操作失败": "Plug-in-Aktion fehlgeschlagen",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "„{0}“ aus PecoFence entfernen? Die Zäune und gespeicherten Daten werden gelöscht. Der Quellordner bleibt erhalten.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "„{0}“ aus PecoFence entfernen? Die Zäune und gespeicherten Daten werden gelöscht, einschließlich des Texts von {1} Notiz(en). Der Quellordner bleibt erhalten.",
   "闲置时的不透明度": "Deckkraft im Ruhezustand",

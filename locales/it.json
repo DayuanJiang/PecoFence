@@ -1,4 +1,12 @@
 {
+  "导入插件数据": "Importa dati del plugin",
+  "导出插件数据": "Esporta dati del plugin",
+  "操作已完成": "Operazione completata",
+  "插件操作超时": "Tempo scaduto per il plugin",
+  "插件未运行，请先启动它。": "Avvia prima il plugin.",
+  "插件正在处理其他操作，请稍后重试。": "Il plugin è occupato. Riprova più tardi.",
+  "插件没有处理此操作。": "Il plugin non gestisce questa operazione.",
+  "插件操作失败": "Operazione del plugin non riuscita",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "Rimuovere «{0}» da PecoFence? I suoi recinti e i dati salvati verranno eliminati. La cartella di origine verrà conservata.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "Rimuovere «{0}» da PecoFence? I suoi recinti e i dati salvati verranno eliminati, incluso il testo di {1} note. La cartella di origine verrà conservata.",
   "闲置时的不透明度": "Opacità a riposo",

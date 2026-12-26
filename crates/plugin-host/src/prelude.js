@@ -58,7 +58,7 @@
     pf[group] = Object.freeze(Object.fromEntries(names.map((k) => [k, (...args) => call(`${group}.${k}`, args)])));
   }
   const fixed = (name, value) => Object.defineProperty(globalThis, name, { value });
-  const data = n.dataBridge(call);
+  const data = n.dataBridge(call, handlers, n.methodReply);
   pf.data = Object.freeze({ ...pf.data, ...data.pictures });
   fixed("pf", pf);
   fixed("__pf_emit", (name, json) => {
@@ -98,5 +98,8 @@
   }
   fixed("Function", refuse);
   delete globalThis.eval;
-  return (id, name, args, live) => { methods.dispatch(id, name, JSON.parse(args), live); };
+  return (id, name, args, live) => {
+    if (name === "@settings") data.dispatch(id, JSON.parse(args).key);
+    else methods.dispatch(id, name, JSON.parse(args), live);
+  };
 })();

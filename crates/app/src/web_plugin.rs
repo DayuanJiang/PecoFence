@@ -1378,12 +1378,13 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   const failed = () => {{ if (++errors <= 3) wv.postMessage({{ call: "errored", args: [] }}); }};
   addEventListener("error", failed);
   addEventListener("unhandledrejection", failed);
-  const methods = ({method_registry})((id, answer) => {{
+  const answerHost = (id, answer) => {{
     const msg = {{call: "methods.reply", id, args: answer}};
     if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
     wv.postMessage(msg);
     return true;
-  }});
+  }};
+  const methods = ({method_registry})(answerHost);
   const now = performance.now.bind(performance);
   addEventListener("DOMContentLoaded", () => wv.postMessage({{call:"methods.ready"}}), {{once:true}});
   wv.addEventListener("message", e => {{
@@ -1395,6 +1396,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     if (m && m.methodCall) {{
       if (now() - m.since >= m.remaining)
         wv.postMessage({{call:"methods.reply", id:m.methodCall, args:'{{"status":"expired"}}'}});
+      else if (m.name === "@settings") data.dispatch(m.methodCall, m.args.key);
       else methods.dispatch(m.methodCall, m.name, m.args);
       return;
     }}
@@ -1426,7 +1428,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     const [a, b] = name.split("."), f = (...args) => call(name, args);
     if (b) (pf[a] = pf[a] || {{}})[b] = f; else pf[a] = f;
   }}
-  const data = ({data_bridge})(call);
+  const data = ({data_bridge})(call, handlers, answerHost);
   Object.assign(pf.data, data.pictures);
   for (const k of Object.keys(pf)) if (typeof pf[k] === "object") Object.freeze(pf[k]);
   for (const k of ["lang", "theme", "settings", "fence"]) Object.defineProperty(pf, k, {{ get: () => state[k], enumerable: true }});

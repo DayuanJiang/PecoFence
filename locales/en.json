@@ -1,4 +1,12 @@
 {
+  "导入插件数据": "Import plugin data",
+  "导出插件数据": "Export plugin data",
+  "操作已完成": "Action completed",
+  "插件操作超时": "Plugin action timed out",
+  "插件未运行，请先启动它。": "Start the plugin first.",
+  "插件正在处理其他操作，请稍后重试。": "The plugin is busy. Try again later.",
+  "插件没有处理此操作。": "The plugin has no handler for this action.",
+  "插件操作失败": "Plugin action failed",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "Remove “{0}” from PecoFence? Its fences and saved data will be deleted. The source folder will be kept.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "Remove “{0}” from PecoFence? Its fences and saved data will be deleted, including the text of {1} note(s). The source folder will be kept.",
   "闲置时的不透明度": "Idle opacity",

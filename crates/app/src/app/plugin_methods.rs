@@ -105,7 +105,7 @@ impl App {
 
     /// The run of the plugin on `fence` that a call goes to, or why there is none. A fence that
     /// is rolled up or hidden has one: its light plugin waits, its page is woken for the call.
-    fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
+    pub(super) fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
         let spec = self.state.config.scripts.get(&fence).ok_or(NOT_STARTED)?;
         if !self.state.config.settings.tools.enabled {
             return Err("Tools are switched off (settings set tools.enabled true)");
@@ -166,6 +166,9 @@ impl App {
             .hint("Run `pecofence-cli fence list --fields 'id,title,script.path'` to find one that does"));
         }
         let runtime = self.method_runtime(fence).map_err(not_ready)?;
+        if self.plugin_actions.values().any(|a| a.fence == fence) {
+            return Err(not_ready("A settings action is running on this fence"));
+        }
         let (input, output) = (method.input_schema.clone(), method.output_schema.clone());
         client.resolved_fence(fence);
         let id = uuid::Uuid::new_v4().to_string();
@@ -214,7 +217,8 @@ impl App {
         for id in ended {
             self.method_runtime_gone(&id);
         }
-        if self.plugin_calls.is_empty() {
+        self.expire_actions();
+        if self.plugin_calls.is_empty() && self.plugin_actions.is_empty() {
             window::kill_timer(self.control.hwnd(), TIMER_PLUGIN_METHODS);
         }
     }
@@ -286,6 +290,9 @@ impl App {
 
     /// The renderer has started its monotonic stopwatch for this delivery.
     pub(super) fn deliver_web_method(&mut self, web: &Rc<WebFence>, id: &str, since: f64) {
+        if self.plugin_actions.contains_key(id) {
+            return self.deliver_web_action(web, id, since);
+        }
         let runtime = Runtime::Web(Rc::downgrade(web));
         if !self.accepts_method_reply(id, web.fence, &runtime) {
             return;
@@ -320,6 +327,9 @@ impl App {
         id: &str,
         mut answer: Value,
     ) {
+        if self.plugin_actions.contains_key(id) {
+            return self.finish_action(fence, runtime, id, answer);
+        }
         if !self.accepts_method_reply(id, fence, &runtime) {
             return;
         }
