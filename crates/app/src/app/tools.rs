@@ -1617,6 +1617,12 @@ impl App {
     }
 
     pub(super) fn refresh_script(&mut self, id: FenceId) {
+        if self.web_plugin_of(id).is_some() {
+            tracing::info!(%id, "web plugin restarted");
+            self.stop_light(id);
+            self.restart_web_page(id);
+            return;
+        }
         if self.script_runs.streams.remove(&id).is_some() {
             tracing::info!(%id, "script fence stream restarted");
         }
