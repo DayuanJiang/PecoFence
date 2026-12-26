@@ -51,15 +51,18 @@ pub const API3_RELEASE: &str = "0.5.1";
 /// The first release that shows containers (a row's `children`, a `style`): a plugin whose view
 /// has one says at least this `minPecoFence`, so that an older PecoFence refuses the plugin.
 pub const CONTAINERS_RELEASE: &str = "0.5.7";
+/// The first release that takes a file manager from a plugin (`permissions.fileManager`): an
+/// older one would install such a plugin as one that asks for nothing, with an empty fence.
+pub const FILE_MANAGER_RELEASE: &str = "0.6.0";
 
 /// The version a plugin's `minPecoFence` is compared with: this build's. A build made before
-/// its release's version commit still reports the release before (0.5.6 while 0.5.7 is built)
-/// and has what [`CONTAINERS_RELEASE`] names: it counts as that release, so a plugin that
+/// its release's version commit still reports the release before (0.5.7 while 0.6.0 is built)
+/// and has what [`FILE_MANAGER_RELEASE`] names: it counts as that release, so a plugin that
 /// declares it starts there. From the version commit on the two are the same.
 pub fn running_version() -> &'static str {
     let built = env!("CARGO_PKG_VERSION");
-    if crate::updates::is_newer(CONTAINERS_RELEASE, built) {
-        CONTAINERS_RELEASE
+    if crate::updates::is_newer(FILE_MANAGER_RELEASE, built) {
+        FILE_MANAGER_RELEASE
     } else {
         built
     }
@@ -143,6 +146,10 @@ pub struct Permissions {
     /// plays (`pf.mediakeys`, event `mediakey`): the browser's own handling of them is off in
     /// PecoFence, as the pages share one browser and the keys cannot go to some of them only.
     pub mediakeys: bool,
+    /// Brings a file manager to 对话框跳转, and nothing else: no fence, no other permission. (The
+    /// last field: [`shown_key`] leaves it out of the text where there is none.)
+    #[serde(rename = "fileManager")]
+    pub file_manager: Option<crate::file_manager::FileManager>,
 }
 
 /// `local`: services `pf.http` may reach outside the internet (plain http too, never through a
@@ -360,6 +367,7 @@ impl Permissions {
         let mut hosts = self.network.iter().chain(&self.links);
         let more = [
             (self.folders == Folders::Any, "folders any"),
+            (self.file_manager.is_some(), "fileManager"),
             (
                 self.commands.iter().any(|c| c.key.is_some()),
                 "command keys",
@@ -1037,6 +1045,25 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
     if !once(&drops) || !drops.iter().all(|d| drop_kinds.contains(d)) {
         return Err(format!("{}: bad drop kinds", m.id));
     }
+    if let Some(f) = &p.file_manager {
+        f.check().map_err(|e| format!("{}: {e}", m.id))?;
+        let alone = Permissions {
+            file_manager: p.file_manager.clone(),
+            ..Default::default()
+        };
+        if *p != alone || m.layer != "light" || !m.settings.is_empty() || !m.methods.is_empty() {
+            return Err(format!(
+                "{}: a plugin with fileManager is a light one without other permissions, settings and methods",
+                m.id
+            ));
+        }
+        if crate::updates::is_newer(FILE_MANAGER_RELEASE, &m.min_pecofence) {
+            return Err(format!(
+                "{}: fileManager needs minPecoFence {FILE_MANAGER_RELEASE}",
+                m.id
+            ));
+        }
+    }
     let app_ok = |a: &String| valid_plain_name(a) && a.to_ascii_lowercase().ends_with(".exe");
     if p.apps.len() > 20 || !p.apps.iter().all(app_ok) {
         return Err(format!("{}: bad apps", m.id));
@@ -1207,7 +1234,8 @@ pub fn page_url(commit: &str, id: &str) -> String {
 /// turned on, `media` from none to read to control, `folders` from none to read to readwrite,
 /// a class and port of `local` not there before (`loopback` and `lan` apart). Interface 3:
 /// `screen`, `pointer`, `focus`, `camera`, `microphone`, `location`, `webrtc`, `streams` or
-/// `mediakeys` turned on, `folders` up to `any`, a command's `key` added or changed.
+/// `mediakeys` turned on, `folders` up to `any`, a command's `key` added or changed, another
+/// `fileManager` (its window, its programs or what it is asked).
 pub fn more_permissions(old: &Permissions, new: &Permissions) -> Vec<&'static str> {
     let old_ports = old.local.ports();
     let new_port = new.local.ports().iter().any(|p| !old_ports.contains(p));
@@ -1251,6 +1279,10 @@ pub fn more_permissions(old: &Permissions, new: &Permissions) -> Vec<&'static st
         ("background", new.background && !old.background),
         ("folders", new.folders > old.folders),
         ("notify", new.notify && !old.notify),
+        (
+            "fileManager",
+            new.file_manager.is_some() && new.file_manager != old.file_manager,
+        ),
     ]
     .into_iter()
     .filter_map(|(field, more)| more.then_some(field))
@@ -1297,12 +1329,17 @@ pub fn update_kind(installed: &Manifest, entry: &Manifest, app: &str) -> Update 
 
 /// What the install warning shows of plugin `m` (its version, layer, author and permissions),
 /// as one text: the page sends it back with 安装, and a different one now means the index
-/// changed while the warning was open, so the warning is shown again.
+/// changed while the warning was open, so the warning is shown again. A local plugin's approval
+/// keeps this text: it is the one of 0.5.7 for every plugin without a file manager.
 pub fn shown_key(m: &Manifest) -> String {
-    format!(
+    let key = format!(
         "{} {} {:?} {:?}",
         m.version, m.layer, m.author, m.permissions
-    )
+    );
+    match key.strip_suffix(", file_manager: None }") {
+        Some(before) => format!("{before} }}"),
+        None => key,
+    }
 }
 
 /// The text for UI language `lang` ("zh-CN"): that language, another one of the same family,
@@ -2448,14 +2485,14 @@ mod tests {
     #[test]
     fn a_build_counts_as_the_release_its_newest_plugin_feature_is_named_after() {
         let running = running_version();
-        // Never less than the build's own version, never less than the containers' release.
+        // Never less than the build's own version, never less than the file managers' release.
         assert!(!crate::updates::is_newer(
             env!("CARGO_PKG_VERSION"),
             running
         ));
-        assert!(!crate::updates::is_newer(CONTAINERS_RELEASE, running));
+        assert!(!crate::updates::is_newer(FILE_MANAGER_RELEASE, running));
         let declares = |min: &str| manifest(|v| v["minPecoFence"] = min.into());
-        assert!(!needs_newer_app(&declares(CONTAINERS_RELEASE), running));
+        assert!(!needs_newer_app(&declares(FILE_MANAGER_RELEASE), running));
         assert!(!needs_newer_app(
             &declares(env!("CARGO_PKG_VERSION")),
             running
@@ -2545,6 +2582,49 @@ mod tests {
         // The name and the description are not part of what it may do.
         let renamed = manifest(|v| v["description"] = json!({ "en": "Other words." }));
         assert_eq!(shown_key(&m), shown_key(&renamed));
+        // A local plugin approved in 0.5.7 is still the approved one.
+        assert!(shown_key(&m).ends_with("streams: false, mediakeys: false }"));
+    }
+
+    fn file_manager(f: impl FnOnce(&mut serde_json::Value)) -> Result<Manifest, String> {
+        let mut v = entry("arke");
+        v["api"] = 3.into();
+        v["minPecoFence"] = "0.6.0".into();
+        v["permissions"] = json!({ "fileManager": {
+            "window": "ArkeWindow", "programs": ["arke.exe"], "message": 1162564161u32, "ask": "state"
+        } });
+        f(&mut v);
+        let m: Manifest = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        check_manifest(&m).map(|()| m)
+    }
+
+    #[test]
+    fn a_plugin_with_a_file_manager_does_nothing_else_and_asks_again_when_it_changes() {
+        let m = file_manager(|_| {}).unwrap();
+        assert!(m.permissions.file_manager.is_some());
+        for bad in [
+            (|v| v["api"] = 2.into()) as fn(&mut serde_json::Value),
+            |v| v["minPecoFence"] = "0.5.7".into(),
+            |v| v["layer"] = "web".into(),
+            |v| v["permissions"]["notify"] = true.into(),
+            |v| v["permissions"]["fileManager"]["window"] = "CabinetWClass".into(),
+            |v| v["permissions"]["fileManager"]["encoding"] = "ansi".into(),
+            |v| v["settings"] = json!([{ "key": "a", "type": "switch", "default": true }]),
+        ] {
+            assert!(file_manager(bad).is_err());
+        }
+        // The same question in a newer version comes by itself, another one asks the user.
+        let newer = |ask: &str| {
+            let ask = ask.to_string();
+            file_manager(move |v| {
+                v["version"] = "9.0.0".into();
+                v["permissions"]["fileManager"]["ask"] = ask.into();
+            })
+            .unwrap()
+        };
+        assert_eq!(update_kind(&m, &newer("state"), "0.6.0"), Update::Auto);
+        assert_eq!(update_kind(&m, &newer("delete"), "0.6.0"), Update::Confirm);
+        assert_ne!(shown_key(&newer("state")), shown_key(&newer("delete")));
     }
 
     #[test]

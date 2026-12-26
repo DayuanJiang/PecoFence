@@ -1308,5 +1308,14 @@
   "所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角": "Cette taille s’applique à tous les groupes ; « Selon le thème » reprend les coins du thème",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Cette vue utilise des conteneurs : plugin.json doit indiquer minPecoFence 0.5.7.",
   "这部分显示不了：{0}": "Cette partie ne peut pas être affichée : {0}",
-  "共享": "Partager"
+  "共享": "Partager",
+  "同时打开“对话框跳转”（设置 › 速览与搜索）。它现在是关着的，插件要靠它才能起作用。": "Activer aussi « Aller au dossier dans les boîtes de dialogue » (Paramètres › Aperçu et recherche). Cette option est désactivée et le plugin en a besoin pour fonctionner.",
+  "询问 {0} 现在打开的是哪个文件夹，“打开”和“保存”对话框就能跳到那里": "Demande à {0} quel dossier y est ouvert, pour que les boîtes Ouvrir et Enregistrer puissent y aller",
+  "已安装": "Installé",
+  "其他文件管理器": "Autres gestionnaires de fichiers",
+  "对话框也能跳到 {0} 里打开的文件夹，先从插件商店装上对应的插件": "Les boîtes de dialogue peuvent aussi aller au dossier ouvert dans {0}. Installez d’abord son plugin depuis la boutique de plugins",
+  "查看插件": "Voir les plugins",
+  "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "Retirer « {0} » ? Les boîtes de dialogue n’iront plus au dossier ouvert dans ce gestionnaire de fichiers.",
+  "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Ce plugin n’a rien à afficher ici : il fait aller les boîtes Ouvrir et Enregistrer au dossier ouvert dans un autre gestionnaire de fichiers.",
+  "发给它的原文：{0}": "Le texte qui lui est envoyé : {0}"
 }

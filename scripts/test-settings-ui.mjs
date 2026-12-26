@@ -1163,6 +1163,56 @@ async function runTests() {
     current().fences.splice(-3);
     doc = await reset();
   });
+  await test('Plugin of a file manager: no fence, its question turns 对话框跳转 on, 速览与搜索 leads to it', async () => {
+    doc = await reset();
+    const perms = { network: [], links: [], system: [], clipboard: 'none', background: false, folders: 'none', notify: false,
+      launch: false, drop: [], commands: [], media: 'none', apps: [], local: { loopback: [], lan: [] } };
+    const manager = (id, name, state, programs) => ({ ...perms, id, name, description: '对话框跳到它打开的文件夹', author: 'tester', version: '1.0.0',
+      installed: state !== 'install', layer: 'light', state, reason: null, page: true, settings: [], fences: [], fileManager: programs, shown: '1.0.0 light ' + id });
+    const card = doc.getElementById('djManagers');
+    assert(card.hidden, 'The row 其他文件管理器 shows without such a plugin');
+    current().settings.tools.dialogJump = false;
+    current().plugins = { status: 'ready', held: false, open: null, list: [
+      manager('arke', 'Arke', 'install', ['arke.exe']), manager('total-commander', 'Total Commander', 'noFence', ['TOTALCMD64.EXE', 'TOTALCMD.EXE']),
+      { ...perms, id: 'clock', name: 'Clock', description: '', author: 'tester', version: '1.0.0', installed: false, layer: 'light', state: 'install', reason: null, page: true, settings: [], fences: [], fileManager: null, shown: 'c' },
+    ] };
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=peek]').click();
+    assert(!card.hidden && doc.getElementById('djManagersHelp').textContent.includes('Arke、Total Commander'), 'The row does not name them: ' + card.textContent);
+    doc.getElementById('djManagersShow').click();
+    await settle();
+    assert(doc.getElementById('page-tools').classList.contains('on') && doc.querySelector('.pl-detail[data-plugin="arke"]') && !doc.querySelector('.pl-detail[data-plugin="clock"]'), 'The row does not open them');
+    const row = (id) => doc.querySelector(`.pl-row[data-plugin="${id}"]`);
+    assert(row('arke').querySelector('.pl-tags').textContent === '对话框跳转', 'Tag: ' + row('arke').textContent);
+    const there = row('total-commander').querySelector('button');
+    assert(there.textContent === '已安装' && there.disabled, 'An installed one has no fence to add: ' + there.textContent);
+    // The question: what it asks whom, no word of 小工具, and the box that turns 对话框跳转 on.
+    current().settings.tools.enabled = false;
+    frame.contentWindow.testRefresh();
+    await settle();
+    const ask = (id) => { row(id).querySelector('button').click(); };
+    const shown = (id) => doc.getElementById(id).getClientRects().length > 0, sentSince = (n, type) => frame.contentWindow.testMessages.slice(n).filter(m => m.type === type);
+    ask('arke');
+    assert(doc.getElementById('plDoes').textContent.includes('询问 arke.exe 现在打开的是哪个文件夹') && doc.getElementById('plOk').textContent === '安装', 'The question: ' + doc.getElementById('plBack').textContent);
+    assert(!shown('plToolsOn') && shown('plJump') && doc.getElementById('plJumpOn').checked, 'The box for 对话框跳转 is not offered, or 小工具 is');
+    let n = frame.contentWindow.testMessages.length;
+    doc.getElementById('plJumpOn').click();
+    doc.getElementById('plOk').click();
+    assert(!sentSince(n, 'patchSettings').length && sentSince(n, 'action').some(m => m.name === 'pluginInstall' && m.id === 'arke'), 'Without the box only the install is asked for');
+    ask('arke');
+    n = frame.contentWindow.testMessages.length;
+    doc.getElementById('plOk').click();
+    assert(sentSince(n, 'patchSettings').some(m => m.settings.tools.dialogJump === true), 'The box did not turn 对话框跳转 on');
+    await settle();
+    ask('arke');
+    assert(!shown('plJump'), 'The box is offered although 对话框跳转 is on');
+    doc.getElementById('plCancel').click();
+    ask('clock');
+    assert(!shown('plJump') && shown('plToolsOn') && doc.getElementById('plOk').textContent === '安装并添加', 'Another plugin\'s question changed');
+    doc.getElementById('plCancel').click();
+    delete current().plugins;
+  });
   await test('「速览与搜索」 holds Peek, Everything and dialog jump, and their switches post', async () => {
     doc = await reset();
     const nav = [...doc.querySelectorAll('nav a[data-page]')].map(a => a.dataset.page).join(' ');

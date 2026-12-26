@@ -62,7 +62,7 @@ const MAX_LOG: u64 = 256 * 1024;
 /// (`<config>\local-plugin-logs\<id>.log`, which 打开插件日志 in the fence's menu opens): the
 /// time, the level, the text. Never called on the UI thread: Windows can keep a file's open
 /// waiting.
-pub(super) fn dev_log(file: &Path, level: &str, text: &str) {
+pub(crate) fn dev_log(file: &Path, level: &str, text: &str) {
     use std::io::Write;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.map_or(0, |d| d.as_millis() as i64);

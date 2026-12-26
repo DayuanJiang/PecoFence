@@ -77,6 +77,7 @@ pub mod dwm;
 pub mod edit;
 pub mod event;
 pub mod everything;
+pub mod file_manager;
 pub mod filedialog;
 pub mod fileinfo;
 pub mod flyout;
