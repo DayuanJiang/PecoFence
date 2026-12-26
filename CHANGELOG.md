@@ -9,7 +9,7 @@
   - The install question of such a plugin offers to turn 对话框跳转 on where it is off. Under 设置 › 速览与搜索 › 文件对话框 the row 其他文件管理器 leads to these plugins while the store has any.
   - For plugin authors: `permissions.fileManager` in `plugin.json` names the file manager's window, its program files and the question that PecoFence sends to the window (`WM_COPYDATA`); `pf.fileManager.folder(fn)` in `main.js` reads the folder from the answer. Such a plugin can do nothing else, needs `minPecoFence` 0.6.0, and asks the user again when an update changes the window, the programs or the question. A path that is not in the answer is not taken. `pecofence-plugin-check` tries `main.js` on the real answers in the plugin's README.
   - The log says which plugin's window was noted, how long the answer took and why there was no folder (`dialog jump: folder read by a plugin`, `dialog jump: folder not read by a plugin`).
-  - For the desktop tests: the new steps file `dialog-jump-managers.ps1` (the line `dialog-jump-plugin`, and by hand `dialog-jump-arke` and `dialog-jump-arke-admin`, which need Arke).
+  - For the desktop tests: the new steps files `dialog-jump-managers.ps1` (the line `dialog-jump-plugin`, and by hand `dialog-jump-arke` and `dialog-jump-arke-admin`, which need Arke) and `dialog-jump-plugin-install.ps1` (a debug build).
 
 ## 0.5.7
 
