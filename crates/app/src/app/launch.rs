@@ -265,6 +265,16 @@ impl App {
             }
         }
         self.sync_light();
+        // Hand the keyboard to the web plugin's WebView2 so typing goes into the plugin
+        // instead of the Peek search box.
+        if let Some(web) = self
+            .window_for(fence)
+            .and_then(|w| w.web())
+            .filter(|p| p.fence == fence)
+        {
+            window::bring_to_front(hwnd);
+            web.focus();
+        }
         self.plugin_event(fence, "command", json!({ "id": command, "via": "key" }));
     }
 
