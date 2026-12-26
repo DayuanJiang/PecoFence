@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Liquid Glass reads more like glass: the refracted wallpaper now splits red, green and blue by a few percent at the lens edge (the faint colour fringe of thick glass), its colours are a touch more vivid, and the plate carries a broad specular glaze with a darker lower edge over the GPU-lit rim, instead of a uniformly lit surface.
+- A Liquid Glass fence set to 「更透明」 shows a moving wallpaper once (GitHub #279 by @ASE-128; with 「动态壁纸实时渲染」 on). The desktop showed through its glass, and the desktop is the picture in the glass one moment further on: everything that moved stood there twice, a few pixels apart. The glass covers the desktop now while the live picture runs, with 30 % of the blur of 「默认」, so that such a fence still looks clearer than the others. With a still wallpaper it looks as before.
+  - `make-windows.ps1` builds the setup with Inno Setup 6.3 or later too, by the same pull request. Inno Setup 7 comes first where both are installed; releases are built with 7.
+  - Unit tests: `a_live_capture_on_a_clearer_plate_is_one_picture`, `a_live_line_shows_once_on_a_clearer_plate_and_sharper_than_on_the_default_one`.
 
 ## 0.5.7
 
