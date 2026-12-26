@@ -460,6 +460,11 @@ impl App {
                 .as_ref()
                 .is_some_and(|a| a.is_desktop_window(front));
         self.peek_from = ours.then_some(front);
+        // The Start menu or another window of Windows' shell closes for the Peek: the desktop.
+        self.peek_front = Some(match desktop::window_band(front) {
+            0 | 1 => front,
+            _ => desktop::shell_window(),
+        });
         self.peek_back = None;
         self.peek_left_held = None;
         self.peek_passed_over = None;
@@ -804,7 +809,12 @@ impl App {
         // Enter, Backspace and the arrows would go to the dimmer. Once a fence was clicked in
         // this Peek the dimmer has the keyboard for that fence (`peek_keys_to_fence`).
         if !crate::peek::has_key_fence() {
-            crate::peek_search::focus();
+            // In the Peek of a web plugin's shortcut its page has it.
+            let open = self.peek.as_ref().is_some_and(|p| !p.is_closing());
+            let plugin = self.peek_plugin.filter(|_| open);
+            if !plugin.is_some_and(|f| self.focus_plugin_page(f)) {
+                crate::peek_search::focus();
+            }
         }
     }
 
@@ -1133,6 +1143,9 @@ impl App {
             .peek_from
             .take()
             .filter(|_| PEEK_CLOSED_BY_USER.contains(&reason));
+        if !PEEK_CLOSED_BY_USER.contains(&reason) {
+            self.peek_front = None;
+        }
         // Before the search box closes below.
         self.peek_open_stands_alone();
         if !self.ctx.motion.enabled() {
@@ -1225,6 +1238,21 @@ impl App {
         self.peek_from = None;
         self.peek_only = None;
         self.peek_plugin = None;
+        // A web plugin's page has the keyboard (its shortcut, a click in it) and would keep it
+        // under the windows, with everything typed next.
+        let front = desktop::foreground_window();
+        if let Some(before) = self.peek_front.take()
+            && self.fences.values().any(|w| w.hwnd() == front)
+        {
+            let started = Instant::now();
+            let given = window::claim_foreground(before);
+            let ms = crate::share_log::millis(started.elapsed());
+            tracing::info!(
+                given,
+                ms,
+                "peek ended: the keyboard goes from a fence back to the window that had it"
+            );
+        }
         // A Peek opened from the desktop (or a fence) and closed by the user: the keyboard
         // goes back there. With the dimmer gone Windows gave it to the next window in line,
         // the taskbar, and the arrow keys moved through the taskbar's buttons.
