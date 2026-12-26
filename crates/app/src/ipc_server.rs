@@ -20,7 +20,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,36 @@ pub type MethodWork = Box<dyn FnOnce() -> Option<Response> + Send>;
 pub struct MethodConnection {
     pub deadline: Instant,
     work: mpsc::Sender<MethodWork>,
-    state: Arc<AtomicU8>,
+    state: Arc<MethodState>,
+}
+
+struct MethodState {
+    phase: AtomicU8,
+    plugin: String,
+    method: String,
+    selector: String,
+    fence: OnceLock<uuid::Uuid>,
+}
+
+// Preserve the logging target used by the desktop tests and log filters.
+const METHOD_LOG: &str = "pecofence::app::plugin_methods";
+
+impl MethodState {
+    fn log_result(&self, response: &Response) {
+        let (plugin, method) = (self.plugin.as_str(), self.method.as_str());
+        let fence: &dyn std::fmt::Display = match self.fence.get() {
+            Some(id) => id,
+            None => &self.selector,
+        };
+        match &response.error {
+            None => {
+                tracing::debug!(target: METHOD_LOG, plugin, method, %fence, "plugin method: answered")
+            }
+            Some(e) => {
+                tracing::info!(target: METHOD_LOG, plugin, method, %fence, outcome = ?e.code, error = %e.message, "plugin method: failed")
+            }
+        }
+    }
 }
 
 /// One of the [`MAX_PLUGIN_CALLS`], given back when the call's connection has its answer.
@@ -111,30 +140,51 @@ const DISPATCHED: u8 = 1;
 const CLOSED: u8 = 2;
 
 impl MethodConnection {
-    fn new(request: &Request) -> (Self, mpsc::Receiver<MethodWork>) {
+    fn for_request(request: &Request) -> Option<(Self, mpsc::Receiver<MethodWork>)> {
+        let pecofence_ipc::Method::PluginsCall {
+            plugin_id,
+            method,
+            fence,
+            ..
+        } = &request.method
+        else {
+            return None;
+        };
         let timeout = u64::from(request.timeout_ms.clamp(100, MAX_PLUGIN_WAIT_MS));
         let remaining = request.deadline_uptime_ms.map_or(timeout, |end| {
             timeout.min(end.saturating_sub(window::uptime_ms()))
         });
         let (work, rx) = mpsc::channel();
-        (
+        Some((
             Self {
                 deadline: Instant::now() + Duration::from_millis(remaining),
                 work,
-                state: Arc::new(AtomicU8::new(QUEUED)),
+                state: Arc::new(MethodState {
+                    phase: AtomicU8::new(QUEUED),
+                    plugin: plugin_id.clone(),
+                    method: method.clone(),
+                    selector: fence.clone(),
+                    fence: OnceLock::new(),
+                }),
             },
             rx,
-        )
+        ))
+    }
+
+    /// Use the canonical ID in the log once the desktop has resolved a title or prefix.
+    pub fn resolved_fence(&self, id: uuid::Uuid) {
+        let _ = self.state.fence.set(id);
     }
 
     pub fn active(&self) -> bool {
-        Instant::now() < self.deadline && self.state.load(Ordering::Acquire) != CLOSED
+        Instant::now() < self.deadline && self.state.phase.load(Ordering::Acquire) != CLOSED
     }
 
     pub fn begin_dispatch(&self) -> bool {
         self.active()
             && self
                 .state
+                .phase
                 .compare_exchange(QUEUED, DISPATCHED, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
     }
@@ -148,25 +198,49 @@ impl MethodConnection {
     }
 
     fn wait(self, connection: &File, rx: mpsc::Receiver<MethodWork>) -> Response {
-        let response = loop {
+        // The pipe thread alone commits an outcome. A queued reply can still miss
+        // the deadline while its schema is being checked.
+        enum End {
+            Reply(Response),
+            Deadline,
+            Disconnected,
+        }
+        let end = loop {
             let left = self.deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || !pipe::peer_connected(connection) {
-                break None;
+            if left.is_zero() {
+                break End::Deadline;
+            }
+            if !pipe::peer_connected(connection) {
+                break End::Disconnected;
             }
             match rx.recv_timeout(left.min(Duration::from_millis(100))) {
                 Ok(work) => {
                     if let Some(response) = work() {
-                        break Some(response);
+                        break End::Reply(response);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break End::Disconnected,
             }
         };
-        let old = self.state.swap(CLOSED, Ordering::AcqRel);
+        let old = self.state.phase.swap(CLOSED, Ordering::AcqRel);
+        let timeout = || Response::err(IpcError::plugin_timeout(old == DISPATCHED));
+        let response = match end {
+            End::Reply(response) if Instant::now() < self.deadline => response,
+            End::Reply(_) | End::Deadline => timeout(),
+            // A broken pipe still gets the wire fallback, without a plugin failure.
+            End::Disconnected => return timeout(),
+        };
+        // The caller can leave during the last receive or a schema check. A renderer
+        // can also report expiration just before our own deadline.
+        let timed_out = response
+            .error
+            .as_ref()
+            .is_some_and(|e| e.code == ErrorCode::Timeout);
+        if !timed_out || pipe::peer_connected(connection) {
+            self.state.log_result(&response);
+        }
         response
-            .filter(|_| Instant::now() < self.deadline)
-            .unwrap_or_else(|| Response::err(IpcError::plugin_timeout(old == DISPATCHED)))
     }
 }
 
@@ -408,8 +482,7 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
         Ok(request) => {
             let method = request.method.name();
             let is_stream = request.method.is_stream();
-            let plugin = matches!(request.method, pecofence_ipc::Method::PluginsCall { .. })
-                .then(|| MethodConnection::new(&request));
+            let plugin = MethodConnection::for_request(&request);
             let slot = plugin.is_some().then(PluginSlot::take);
             let timeout = Duration::from_millis(u64::from(request.timeout_ms)) + REPLY_GRACE;
             let (tx, rx) = mpsc::channel();
@@ -776,12 +849,134 @@ mod tests {
         read
     }
 
+    fn plugin_request() -> Request {
+        Request::new(Method::PluginsCall {
+            plugin_id: "me-light".into(),
+            method: "echo".into(),
+            fence: "one".into(),
+            args: serde_json::json!({}),
+        })
+        .with_timeout(30_000)
+    }
+
+    fn capture_method_log(run: impl FnOnce()) -> String {
+        let path = std::env::temp_dir().join(format!("pf-method-{}.log", uuid::Uuid::new_v4()));
+        let log = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(Mutex::new(File::create_new(&path).unwrap()))
+            .finish();
+        tracing::subscriber::with_default(log, run);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        text
+    }
+
+    #[test]
+    fn a_plugin_call_logs_only_the_outcome_chosen_by_the_pipe() {
+        let fence = uuid::Uuid::new_v4();
+        let (server, client) = pipe_pair();
+        let request = plugin_request();
+        let rejected = || IpcError::new(ErrorCode::ValidationFailed, "invalid input");
+        let text = capture_method_log(|| {
+            // A runtime change can race the validation reply. Only the first result wins.
+            let (call, work) = MethodConnection::for_request(&request).unwrap();
+            call.resolved_fence(fence);
+            call.respond(Err(rejected()));
+            call.respond(Err(IpcError::new(ErrorCode::PluginRuntimeGone, "stopped")));
+            let response = call.clone().wait(&server, work);
+            assert_eq!(response.error.unwrap().code, ErrorCode::ValidationFailed);
+            assert!(!call.active() && !call.begin_dispatch());
+
+            // A check that runs past the deadline cannot log its discarded result.
+            let (late, work) =
+                MethodConnection::for_request(&plugin_request().with_timeout(100)).unwrap();
+            let end = late.deadline;
+            late.check(Box::new(move || {
+                std::thread::sleep(
+                    end.saturating_duration_since(Instant::now()) + Duration::from_millis(5),
+                );
+                Some(Response::err(rejected()))
+            }));
+            let error = late.wait(&server, work).error.unwrap();
+            assert_eq!(error.code, ErrorCode::Timeout);
+            assert_eq!(error.details.unwrap()["outcome"], "not_dispatched");
+
+            // Disconnect after dispatch. Keep the wire fallback, without logging a timeout.
+            let (abandoned, work) = MethodConnection::for_request(&request).unwrap();
+            assert!(abandoned.begin_dispatch());
+            drop(client);
+            let _ = abandoned.wait(&server, work);
+        });
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("plugin method: failed"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(
+            lines[0].contains(&format!("fence={fence} outcome=ValidationFailed")),
+            "{text}"
+        );
+        assert!(lines[1].contains("outcome=Timeout"), "{text}");
+    }
+
+    #[test]
+    fn a_disconnect_during_the_last_wait_is_not_a_plugin_timeout() {
+        let request = plugin_request().with_timeout(100);
+        let connected = uuid::Uuid::new_v4();
+        let text = capture_method_log(|| {
+            // Close after the first pipe probe and cross the deadline before the next
+            // one. Exercise both a return to the wait loop and a late reply.
+            for reply in [None, Some(Response::ok(serde_json::Value::Null))] {
+                let (server, client) = pipe_pair();
+                let (call, work) = MethodConnection::for_request(&request).unwrap();
+                assert!(call.begin_dispatch());
+                let end = call.deadline;
+                call.check(Box::new(move || {
+                    drop(client);
+                    std::thread::sleep(end.saturating_duration_since(Instant::now()));
+                    reply
+                }));
+                let error = call.clone().wait(&server, work).error.unwrap();
+                assert_eq!(error.code, ErrorCode::Timeout);
+                assert_eq!(error.details.unwrap()["outcome"], "unknown");
+                assert!(!call.active() && !call.begin_dispatch());
+            }
+
+            // A renderer can report expiration while the pipe still has time left.
+            let (server, client) = pipe_pair();
+            let (call, work) = MethodConnection::for_request(&plugin_request()).unwrap();
+            assert!(call.begin_dispatch());
+            call.check(Box::new(move || {
+                drop(client);
+                Some(Response::err(IpcError::plugin_timeout(true)))
+            }));
+            let error = call.wait(&server, work).error.unwrap();
+            assert_eq!(error.code, ErrorCode::Timeout);
+            assert_eq!(error.details.unwrap()["outcome"], "unknown");
+
+            // A silent plugin with a caller still waiting must log exactly one timeout.
+            let (server, _client) = pipe_pair();
+            let (call, work) = MethodConnection::for_request(&request).unwrap();
+            call.resolved_fence(connected);
+            assert!(call.begin_dispatch());
+            let error = call.wait(&server, work).error.unwrap();
+            assert_eq!(error.code, ErrorCode::Timeout);
+            assert_eq!(error.details.unwrap()["outcome"], "unknown");
+        });
+        assert_eq!(text.matches("plugin method: failed").count(), 1, "{text}");
+        assert!(
+            text.contains(&format!("fence={connected} outcome=Timeout")),
+            "{text}"
+        );
+    }
+
     #[test]
     fn plugin_deadline_includes_connection_time_and_an_abandoned_caller_releases_its_slot() {
         let (server, client) = pipe_pair();
-        let mut request = Request::new(Method::StatusGet).with_timeout(30_000);
+        let mut request = plugin_request();
         request.deadline_uptime_ms = Some(0);
-        let (expired, work) = MethodConnection::new(&request);
+        let (expired, work) = MethodConnection::for_request(&request).unwrap();
         assert!(!expired.begin_dispatch());
         assert_eq!(
             expired.wait(&server, work).error.unwrap().details.unwrap()["outcome"],
@@ -789,7 +984,7 @@ mod tests {
         );
 
         request.deadline_uptime_ms = None;
-        let (call, work) = MethodConnection::new(&request);
+        let (call, work) = MethodConnection::for_request(&request).unwrap();
         assert!(call.begin_dispatch());
         assert!(!call.begin_dispatch());
         let waiting = call.clone();

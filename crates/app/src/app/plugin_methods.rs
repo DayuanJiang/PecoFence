@@ -25,8 +25,6 @@ impl PartialEq for Runtime {
 }
 
 pub(super) struct PendingMethod {
-    plugin: String,
-    method: String,
     fence: FenceId,
     runtime: Runtime,
     output: MethodSchema,
@@ -36,26 +34,8 @@ pub(super) struct PendingMethod {
 }
 
 impl PendingMethod {
-    /// Answers the caller without the plugin, with the line for the log.
     fn end(self, error: IpcError) {
-        log_call(&self.plugin, &self.method, &self.fence, Some(&error));
         self.client.respond(Err(error));
-    }
-}
-
-/// One line for each call that failed (one that went well only at debug: a script may ask every
-/// second for weeks).
-pub(super) fn log_call(
-    plugin: &str,
-    method: &str,
-    fence: &dyn std::fmt::Display,
-    error: Option<&IpcError>,
-) {
-    match error {
-        None => tracing::debug!(plugin, method, %fence, "plugin method: answered"),
-        Some(e) => {
-            tracing::info!(plugin, method, %fence, outcome = ?e.code, error = %e.message, "plugin method: failed")
-        }
     }
 }
 
@@ -180,8 +160,7 @@ impl App {
         }
         let runtime = self.method_runtime(fence).map_err(not_ready)?;
         let (input, output) = (method.input_schema.clone(), method.output_schema.clone());
-        let (plugin, method) = (plugin.to_string(), name.clone());
-        let says = (plugin.clone(), method.clone());
+        client.resolved_fence(fence);
         let id = uuid::Uuid::new_v4().to_string();
         let jobs = self.light.jobs.clone();
         let control = self.control.hwnd().0 as isize;
@@ -193,7 +172,6 @@ impl App {
             }
             if let Err(e) = input.validate(&args) {
                 let error = mismatch("The arguments do", "inputSchema", e);
-                log_call(&says.0, &says.1, &fence, Some(&error));
                 return Some(Response::err(error));
             }
             Self::post_job(&jobs, control, Box::new(move |app| app.dispatch_method(&key, name, args)));
@@ -205,8 +183,6 @@ impl App {
         self.plugin_calls.insert(
             id,
             PendingMethod {
-                plugin,
-                method,
                 fence,
                 runtime,
                 output,
@@ -219,14 +195,9 @@ impl App {
     }
 
     pub(super) fn expire_methods(&mut self) {
-        self.plugin_calls.retain(|_, p| {
-            let active = p.client.active();
-            if !active {
-                let late = IpcError::plugin_timeout(true);
-                log_call(&p.plugin, &p.method, &p.fence, Some(&late));
-            }
-            active
-        });
+        // A validation error also closes the connection. Only wait() knows the final
+        // result. Here we just release the pending entry and its runtime liveness token.
+        self.plugin_calls.retain(|_, p| p.client.active());
         let ended: Vec<_> = self
             .plugin_calls
             .iter()
@@ -375,8 +346,6 @@ impl App {
                     "The plugin's result is no JSON value, or it is larger than 1 MB",
                 )),
             };
-            let error = response.as_ref().err();
-            log_call(&p.plugin, &p.method, &fence, error);
             Some(Response::from(response))
         }));
     }
