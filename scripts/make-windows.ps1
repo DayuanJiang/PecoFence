@@ -85,11 +85,15 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "License notice generation failed" }
 
   $modes = switch ($Format) { "All" { "portable"; "installed" }; "Portable" { "portable" }; "Installer" { "installed" } }
-  $previous = $ErrorActionPreference
-  $ErrorActionPreference = "Continue"
-  $isccHeader = & $Iscc /? 2>&1 | Out-String
-  $ErrorActionPreference = $previous
-  $iscc7 = $isccHeader -match 'Inno Setup 7 Command-Line Compiler'
+  # The ZIP alone needs no compiler ($Iscc is empty then).
+  $iscc7 = $false
+  if ($Format -ne "Portable") {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $isccHeader = & $Iscc /? 2>&1 | Out-String
+    $ErrorActionPreference = $previous
+    $iscc7 = $isccHeader -match 'Inno Setup 7 Command-Line Compiler'
+  }
   $quiet = if ($iscc7) { "--quiet" } else { "/Q" }
   foreach ($mode in $modes) {
     $stage = Join-Path $stagingRoot "$baseName-$mode"

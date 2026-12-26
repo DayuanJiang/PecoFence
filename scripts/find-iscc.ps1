@@ -6,13 +6,13 @@ function Find-Iscc([string]$Path = "") {
     if ($command) { $Path = $command.Source }
   }
   if (-not $Path) {
-    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))) {
-      if ($base) {
-        foreach ($edition in @("Inno Setup 7", "Inno Setup 6")) {
+    # 7 wherever it is installed comes before 6: releases are built with 7.
+    foreach ($edition in @("Inno Setup 7", "Inno Setup 6")) {
+      foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+        if ($base -and -not $Path) {
           $candidate = Join-Path $base "$edition/ISCC.exe"
-          if (Test-Path -LiteralPath $candidate -PathType Leaf) { $Path = $candidate; break }
+          if (Test-Path -LiteralPath $candidate -PathType Leaf) { $Path = $candidate }
         }
-        if ($Path) { break }
       }
     }
   }
