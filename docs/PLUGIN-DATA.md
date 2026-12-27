@@ -1,4 +1,4 @@
-# Plugin files, settings actions and data retention
+# Plugin files and settings actions
 
 Use API 3 and set `minPecoFence` to at least `0.5.8` for these features. This is the proposed
 first release in this branch. A stock 0.5.7 host supports [methods](PLUGIN-METHODS.md) but
@@ -29,25 +29,18 @@ the same handler in `main.js`.
       "type": "action",
       "label": { "en": "Export PNG", "zh-TW": "匯出 PNG", "zh-CN": "导出 PNG" }
     }
-  ],
-  "dataRetention": {
-    "deleteOnUninstallLabel": {
-      "en": "Delete my journal and path history on uninstall",
-      "zh-TW": "解除安裝時自動刪除隨手記與路徑紀錄",
-      "zh-CN": "卸载时自动删除随手记和路径记录"
-    }
-  }
+  ]
 }
 ```
 
 Only `pf.folder.reveal` in this example needs `folders`. Omit it for a plugin that works
 entirely with private files and native import and export dialogs. None of these features
-requires `system`. The settings actions and `dataRetention` are independent and optional.
+requires `system`.
 
 ## One button per fence
 
 ```js
-const picture = pf.fence.dataId + "-cover.png";
+const picture = pf.fence.id + "-cover.png";
 
 pf.on("settingsAction", async event => {
   if (event.key === "importImage") {
@@ -112,30 +105,6 @@ Up to two transfers per fence and eight overall may be active. Keep individual f
 Private image writes support decodable PNG, JPEG, GIF and WebP up to 4096 pixels per side,
 subject to the installed Windows codecs. They store the original bytes.
 
-## Uninstall and reinstall
-
-The checkbox in plugin details applies to **all** fences of the plugin. Only the user
-controls it. Without a declaration, the previous uninstall behavior applies.
-
-* Unchecked by default, PecoFence moves the private file directory aside and keeps each
-  instance's data identifier, title and native note. Store drafts, images and path history
-  in `pf.data` before uninstall. A path string is only a hint. Ask the user to grant access
-  again. Keep credentials in secret settings and out of these files.
-* Reinstalling the same store plugin with the same ID and author restores its data.
-  A locally approved plugin also needs the same source directory. Local and store installs
-  have separate archives. Each saved instance gets a fence on the current layout. Use
-  `pf.fence.dataId` for persistent file names. It initially equals `pf.fence.id` and follows
-  the data when the runtime fence ID changes. Use `pf.fence.id` for runtime addressing.
-* Retention does not preserve folder grants, plugin settings, secrets, cookies, IndexedDB,
-  localStorage or a WebView profile. Migrate browser-only content into private files before
-  uninstall. A normal upgrade keeps the existing profile. A change of owner or removal of the
-  declaration requires removing the old installation first.
-* If preservation fails, uninstall stops and reports an error. An interrupted move leaves a
-  recovery record. Recovery refuses to overwrite an existing data directory.
-* With the box checked, confirmation deletes private files, native notes and the matching
-  retained archive. The host never follows stored paths to delete external projects or
-  exported backups.
-
 ## Store validator coordination
 
 In PecoFence-plugins, accept and preserve the new fields in the signed index, compare them
@@ -144,9 +113,7 @@ the rest of the index when they skip an unsupported entry.
 
 * Accept `action` among the 20 settings. Require a unique 1–32 character ASCII alphanumeric
   key and localized labels up to 60 characters. Reject `default` and `options` even if empty.
-* Accept `dataRetention` with only `deleteOnUninstallLabel`, up to 160 characters per locale.
-  Both kinds of labels require English and nonblank translations without control characters.
-* Add the public methods above, `pf.fence.dataId` and `settingsAction` to any API allowlists
+* Add the public methods above and `settingsAction` to any API allowlists
   and browser mocks. Exercise each declared action, including picker cancellation. Keep
   private transport calls out of the public manifest and CLI method list.
 * Use the updated `pecofence-plugin-check` for light plugins. It simulates a cancelled

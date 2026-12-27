@@ -859,7 +859,7 @@ fn check(a: Args) -> Result<bool, String> {
         code,
         init: json!({
             "lang": a.lang, "theme": "dark", "settings": settings,
-            "fence": { "id": fence.to_string(), "dataId": fence, "width": 320.0, "height": 240.0 },
+            "fence": { "id": fence.to_string(), "width": 320.0, "height": 240.0 },
         }),
         shown: true,
         cache: None,
@@ -1285,7 +1285,7 @@ mod tests {
             r#"
             pf.show({ rows: [{ text: "ready" }] });
             pf.on("settingsAction", async event => {
-              if (event.key !== "import" || "import" in pf.settings || !pf.fence.dataId) throw Error();
+              if (event.key !== "import" || "import" in pf.settings) throw Error();
               if (await event.openFile({extensions:["json"]}) !== null) throw Error();
             });
         "#,

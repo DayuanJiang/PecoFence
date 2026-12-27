@@ -490,14 +490,6 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default)]
     pub methods: Vec<PluginMethod>,
-    #[serde(default, rename = "dataRetention")]
-    pub data_retention: Option<DataRetention>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DataRetention {
-    pub delete_on_uninstall_label: BTreeMap<String, String>,
 }
 
 /// What the plugin offers other programs through `pecofence-cli plugin call`: main.js (or the
@@ -996,18 +988,11 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
                 .values()
                 .all(|v| !v.trim().is_empty() && !v.chars().any(char::is_control))
     };
-    if (m.data_retention.is_some() || m.settings.iter().any(|s| s.kind == "action"))
-        && !m.supports_data()
-    {
+    if m.settings.iter().any(|s| s.kind == "action") && !m.supports_data() {
         return Err(format!(
-            "{}: dataRetention and action need api 3 and minPecoFence {DATA_RELEASE}",
+            "{}: a setting of type action needs api 3 and minPecoFence {DATA_RELEASE}",
             m.id
         ));
-    }
-    if let Some(r) = &m.data_retention
-        && (!label(&r.delete_on_uninstall_label) || !short(&r.delete_on_uninstall_label, 160))
-    {
-        return Err(format!("{}: bad deleteOnUninstallLabel", m.id));
     }
     let kinds = [
         "switch", "text", "number", "choice", "secret", "device", "action",
@@ -1107,14 +1092,9 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
             file_manager: p.file_manager.clone(),
             ..Default::default()
         };
-        if *p != alone
-            || m.layer != "light"
-            || !m.settings.is_empty()
-            || !m.methods.is_empty()
-            || m.data_retention.is_some()
-        {
+        if *p != alone || m.layer != "light" || !m.settings.is_empty() || !m.methods.is_empty() {
             return Err(format!(
-                "{}: a plugin with fileManager is a light one without other permissions, settings, methods or dataRetention",
+                "{}: a plugin with fileManager is a light one without other permissions, settings and methods",
                 m.id
             ));
         }
@@ -1380,7 +1360,6 @@ pub fn update_kind(installed: &Manifest, entry: &Manifest, app: &str) -> Update 
     } else if !new.system.is_empty()
         || installed.layer != entry.layer
         || installed.author != entry.author
-        || installed.data_retention.is_some() != entry.data_retention.is_some()
         || !more_permissions(old, new).is_empty()
     {
         Update::Confirm
@@ -1394,18 +1373,14 @@ pub fn update_kind(installed: &Manifest, entry: &Manifest, app: &str) -> Update 
 /// changed while the warning was open, so the warning is shown again. A local plugin's approval
 /// keeps this text: it is the one of 0.5.7 for every plugin without a file manager.
 pub fn shown_key(m: &Manifest) -> String {
-    let mut key = format!(
+    let key = format!(
         "{} {} {:?} {:?}",
         m.version, m.layer, m.author, m.permissions
     );
-    // Preserve the 0.5.7 approval text before adding any retention declaration.
-    if let Some(before) = key.strip_suffix(", file_manager: None }") {
-        key = format!("{before} }}");
+    match key.strip_suffix(", file_manager: None }") {
+        Some(before) => format!("{before} }}"),
+        None => key,
     }
-    if let Some(r) = &m.data_retention {
-        key.push_str(&format!(" {r:?}"));
-    }
-    key
 }
 
 /// The text for UI language `lang` ("zh-CN"): that language, another one of the same family,
@@ -1497,7 +1472,7 @@ mod tests {
     }
 
     #[test]
-    fn data_manifest_matches_the_documented_example_and_requires_an_explicit_upgrade() {
+    fn the_manifest_in_the_guide_to_files_and_actions_is_accepted() {
         let demo = include_str!("../../../docs/PLUGIN-DATA.md")
             .split("```json")
             .nth(1)
@@ -1510,11 +1485,8 @@ mod tests {
         assert!(!needs_newer_app(&new, running_version()));
         let mut old = new.clone();
         old.version = "0.9.0".into();
-        old.data_retention = None;
         old.settings.clear();
         old.min_pecofence = "0.5.7".into();
-        assert_eq!(update_kind(&old, &new, running_version()), Update::Confirm);
-        old.data_retention = new.data_retention.clone();
         assert_eq!(update_kind(&old, &new, running_version()), Update::Auto);
         let raw: serde_json::Value = serde_json::from_str(demo).unwrap();
         for (key, bad) in [("default", json!(null)), ("options", json!([]))] {
@@ -1525,12 +1497,11 @@ mod tests {
     }
 
     #[test]
-    fn actions_have_no_value_and_retention_requires_the_data_release() {
+    fn an_action_has_no_value_and_needs_its_release() {
         let mut m = manifest(|v| {
             v["api"] = json!(3);
             v["minPecoFence"] = json!(DATA_RELEASE);
             v["settings"] = json!([{"key":"import", "type":"action","label":{"en":"Import"}}]);
-            v["dataRetention"] = json!({"deleteOnUninstallLabel":{"en":"Delete data"}});
         });
         check_manifest(&m).unwrap();
         let mut saved = serde_json::Map::new();
@@ -1539,7 +1510,7 @@ mod tests {
         assert!(!fits(&m.settings[0], &json!("click")));
         m.settings[0].default = json!(false);
         assert!(check_manifest(&m).is_err());
-        m.settings.clear();
+        m.settings[0].default = serde_json::Value::Null;
         m.api = 2;
         assert!(check_manifest(&m).is_err());
         m.api = 3;
@@ -2727,7 +2698,6 @@ mod tests {
             |v| v["permissions"]["fileManager"]["window"] = "CabinetWClass".into(),
             |v| v["permissions"]["fileManager"]["encoding"] = "ansi".into(),
             |v| v["settings"] = json!([{ "key": "a", "type": "switch", "default": true }]),
-            |v| v["dataRetention"] = json!({"deleteOnUninstallLabel":{"en":"Delete my data"}}),
         ] {
             assert!(file_manager(bad).is_err());
         }
