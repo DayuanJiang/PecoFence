@@ -312,6 +312,8 @@ plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
 # What a plugin offers other programs (pecofence-cli plugin list, describe, call; pull request #316), a light and a web plugin: errors, calls that wait, rolled-up, hidden and suspended fences, a handler that never comes back.
 plugin-methods     2   ec2    release plugin-methods.ps1
+# Buttons in a plugin's settings (type "action"), pf.data.writeBytes and readBytes, and a file shown in File Explorer after a click (pf.data.reveal, pf.folder.reveal), for a web and a light plugin; the web one runs the example of docs/PLUGIN-DATA.md.
+plugin-data        3   ec2    debug   plugin-data.ps1
 # Plugin interface 3, lifted limits (L8 to L11): 127.0.0.1 and localhost in network, refused
 # ports for any host, a 1.5 MB answer, folders any with the Mark of the Web, batch files and
 # scripts with their arguments as text, no program from the web or the picked folder.
