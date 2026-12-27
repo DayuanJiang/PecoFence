@@ -3,6 +3,8 @@
 ## Unreleased
 
 - 「重新启动插件」 in the menu of a web plugin, and `pecofence-cli fence refresh`, load its page and its `main.js` again (GitHub #373 by @lisiwen). They did nothing: an edited page showed only after PecoFence was started again.
+- The shortcut of a web plugin puts the keyboard into its page, so typing starts at once (GitHub #375 by @lisiwen). The fence came up and the letters went nowhere until its text box was clicked. The shortcut again or Esc closes it, and the keyboard is back in the window it was in. After a click in the page of a web plugin in 速览, Esc closes 速览 too, and what is typed after 速览 no longer goes into the page behind the windows. A page keeps Esc for itself with `preventDefault()`.
+  - Desktop test: the new steps file `web-plugin-shortcut.ps1` (the line `web-plugin-keys`).
 
 ## 0.5.7
 

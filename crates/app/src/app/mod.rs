@@ -873,6 +873,9 @@ pub struct App {
     /// (`end_peek_now`).
     peek_from: Option<HWND>,
     peek_back: Option<HWND>,
+    /// The window in front when the Peek opened, of any program: a web plugin's page gives the
+    /// keyboard back to it (`end_peek_now`).
+    peek_front: Option<HWND>,
     /// The hidden owner of an open that was made with a window of the Peek in front (Enter on
     /// a search result): when the Peek begins to end it stands alone and takes the foreground
     /// (`peek_open_stands_alone`).
@@ -3187,6 +3190,7 @@ impl App {
             peek_raise_in: None,
             peek_rest_in: None,
             peek_from: None,
+            peek_front: None,
             peek_back: None,
             peek_open: None,
             peek_by_key: false,

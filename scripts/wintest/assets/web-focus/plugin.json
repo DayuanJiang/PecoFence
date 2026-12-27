@@ -1,0 +1,11 @@
+{
+  "id": "web-focus",
+  "version": "1.0.0",
+  "api": 3,
+  "layer": "web",
+  "name": { "en": "Web focus" },
+  "description": { "en": "Test page: a text box that its shortcut brings up." },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.1",
+  "permissions": { "commands": [{ "id": "add", "title": { "en": "Add" } }] }
+}
