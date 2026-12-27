@@ -65,7 +65,7 @@ pub const ERRORS_TOLD: u32 = 3;
 /// The last view goes into the fence's cache file at most this often (and when it stops).
 const CACHE_GAP: Duration = Duration::from_secs(60);
 /// The events PecoFence sends ([`Command::Event`] takes one of these names).
-pub const EVENTS: [&str; 33] = [
+pub const EVENTS: [&str; 34] = [
     "start",
     "show",
     "hide",
@@ -119,6 +119,8 @@ pub const EVENTS: [&str; 33] = [
     // A key went down in a fence that has the keyboard, one PecoFence does not keep for itself
     // ({key, ctrlKey, shiftKey, altKey, repeat}, as the DOM's).
     "keydown",
+    // A button of the plugin's settings (a setting of type `action`) was pressed ({key}).
+    "settingsAction",
 ];
 
 /// What the user does on the fence: such an event waits for its turn in the plugin's queue,
@@ -145,6 +147,7 @@ fn user_event(name: &str) -> bool {
             | "pointerup"
             | "contextmenu"
             | "keydown"
+            | "settingsAction"
     )
 }
 /// `enter` and `leave` reach a plugin at most 10 times a second, `wheel` 20 times: what comes
@@ -181,8 +184,6 @@ pub struct Start {
 }
 
 pub const METHOD_REGISTRY: &str = include_str!("methods.js");
-/// Private bridge used by both QuickJS and the web page.
-pub const DATA_BRIDGE: &str = include_str!("data.js");
 
 pub enum Command {
     Method {
@@ -644,8 +645,6 @@ impl Plugin {
             let n = Object::new(ctx.clone())?;
             let registry: Function = ctx.eval(METHOD_REGISTRY)?;
             n.set("methodRegistry", registry)?;
-            let data: Function = ctx.eval(DATA_BRIDGE)?;
-            n.set("dataBridge", data)?;
             let answers = shared.clone();
             n.set("methodReply", Function::new(ctx.clone(), move |id: String, json: String| {
                 answers.borrow_mut().queue_method_reply(id, json)
@@ -758,6 +757,7 @@ impl Plugin {
                 if refused.is_none() && by_user && !click.get() {
                     refused = Some(format!("pf.{name} works only in a click, dblclick, command or submit handler"));
                 }
+                // One window of File Explorer for a click.
                 if reveal { click.set(false); }
                 if name == "launch.add" {
                     match dropping.get() {
@@ -954,7 +954,7 @@ impl Plugin {
         let data = (!data.is_null()).then(|| data.to_string());
         self.click.set(matches!(
             name,
-            "click" | "dblclick" | "command" | "submit" | "keydown"
+            "click" | "dblclick" | "command" | "submit" | "keydown" | "settingsAction"
         ));
         self.dropping.set(drop.filter(|_| name == "drop"));
         let result = self.emit(name, data);
@@ -1575,37 +1575,39 @@ mod tests {
     }
 
     #[test]
-    fn settings_action_uses_its_own_dispatch_and_a_method_cannot_reveal() {
+    fn a_settings_action_may_show_one_file_and_a_method_none() {
+        let code = r#"
+            pf.on("settingsAction", (e) => {
+                const out = [e.key];
+                for (const name of ["a.png", "b.png"]) {
+                    try { pf.data.reveal(name); out.push("shown"); } catch { out.push("refused"); }
+                }
+                pf.show({ rows: [{ text: out.join(" ") }] });
+            });
+            pf.methods.handle("probe", async () => {
+                try { await pf.data.reveal("a.png"); } catch { return "refused"; }
+                return "shown";
+            });
+        "#;
         let live = Arc::new(());
-        let call = |name: &str| Command::Method {
+        let method = Command::Method {
             live: Arc::downgrade(&live),
             generation: 7,
-            id: name.into(),
-            name: name.into(),
-            args: json!({"key":"probe"}),
+            id: "1".into(),
+            name: "probe".into(),
+            args: json!({}),
             fence: FenceId::new_v4(),
             deadline: Instant::now() + Duration::from_secs(10),
         };
-        let out = outputs(
-            r#"
-            pf.on("settingsAction", async event => {
-                if(event.key !== "probe" || !event.openFile || !event.saveFile) throw Error();
-                await Promise.resolve();
-            });
-            pf.methods.handle("probe", async () => {
-                try { await pf.data.reveal("secret.txt"); } catch (_) { return true; }
-                return false;
-            });
-        "#,
-            true,
-            10,
-            vec![call("@settings"), call("probe")],
+        let action = Command::Event(
+            FenceId::new_v4(),
+            "settingsAction",
+            json!({ "key": "show" }),
         );
+        let out = outputs(code, true, 10, vec![action, method]);
+        assert_eq!(texts(&out), ["show shown refused"]);
         assert!(out.iter().any(
-            |o| matches!(o, Output::MethodReply(_,_,id,a) if id=="@settings" && a["status"]=="ok")
-        ));
-        assert!(out.iter().any(
-            |o| matches!(o, Output::MethodReply(_,_,id,a) if id=="probe" && a["result"]==true)
+            |o| matches!(o, Output::MethodReply(_, _, _, a) if a["result"] == json!("refused"))
         ));
     }
 

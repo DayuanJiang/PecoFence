@@ -58,14 +58,14 @@ const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
 /// `MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2`.
 const MK_BUTTONS: usize = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040;
-/// `pf.open` and the fence's menu need a press in the page this recently.
+/// `pf.open`, `pf.data.reveal` and the fence's menu need a press in the page this recently.
 const PRESS_GRACE: Duration = Duration::from_secs(1);
 /// The `pf.*` calls a page has, all answered by the app (`App::web_call`) with a Promise.
-const CALLS: &str = "time.now time.format http.get http.post data.read data.write data.list \
-    data.remove data.reveal folder.reveal clipboard.text clipboard.files clipboard.image clipboard.setText \
-    clipboard.setFiles clipboard.setImage sys.cpu sys.memory sys.drives sys.ip sys.network \
-    sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
-    folder.trash folder.writeBytes folder.url folder.pickFile notify launch.list \
+const CALLS: &str = "time.now time.format http.get http.post data.read data.write data.readBytes \
+    data.writeBytes data.list data.remove data.reveal clipboard.text clipboard.files \
+    clipboard.image clipboard.setText clipboard.setFiles clipboard.setImage \
+    sys.cpu sys.memory sys.drives sys.ip sys.network sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
+    folder.trash folder.writeBytes folder.url folder.pickFile folder.reveal notify launch.list \
     launch.open launch.pick launch.remove media.current media.control apps.running apps.front \
     drop.read drop.text drop.save pointer focus caret mediakeys";
 
@@ -940,6 +940,11 @@ impl WebFence {
         }
     }
 
+    /// A button of the plugin's settings was pressed, which counts as a press in the page.
+    pub fn count_press(&self) {
+        self.pressed.set(Some(Instant::now()));
+    }
+
     /// A method call is on its way to a hidden page: it goes on if it was suspended, and is
     /// suspended again 30 s after the call's time.
     pub fn wake_for(&self, call: Duration) {
@@ -1383,13 +1388,12 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     if (e.key === "Escape" && !e.repeat && !e.isComposing)
       setTimeout(() => {{ if (!e.defaultPrevented) wv.postMessage({{ call: "escaped", args: [] }}); }});
   }}, true);
-  const answerHost = (id, answer) => {{
+  const methods = ({method_registry})((id, answer) => {{
     const msg = {{call: "methods.reply", id, args: answer}};
     if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
     wv.postMessage(msg);
     return true;
-  }};
-  const methods = ({method_registry})(answerHost);
+  }});
   const now = performance.now.bind(performance);
   addEventListener("DOMContentLoaded", () => wv.postMessage({{call:"methods.ready"}}), {{once:true}});
   wv.addEventListener("message", e => {{
@@ -1401,7 +1405,6 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     if (m && m.methodCall) {{
       if (now() - m.since >= m.remaining)
         wv.postMessage({{call:"methods.reply", id:m.methodCall, args:'{{"status":"expired"}}'}});
-      else if (m.name === "@settings") data.dispatch(m.methodCall, m.args.key);
       else methods.dispatch(m.methodCall, m.name, m.args);
       return;
     }}
@@ -1433,8 +1436,6 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     const [a, b] = name.split("."), f = (...args) => call(name, args);
     if (b) (pf[a] = pf[a] || {{}})[b] = f; else pf[a] = f;
   }}
-  const data = ({data_bridge})(call, handlers, answerHost);
-  Object.assign(pf.data, data.pictures);
   for (const k of Object.keys(pf)) if (typeof pf[k] === "object") Object.freeze(pf[k]);
   for (const k of ["lang", "theme", "settings", "fence"]) Object.defineProperty(pf, k, {{ get: () => state[k], enumerable: true }});
   Object.defineProperty(window, "pf", {{ value: Object.freeze(pf) }});
@@ -1449,7 +1450,6 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
 }})();"#,
         calls = CALLS,
         method_registry = pecofence_plugin_host::METHOD_REGISTRY,
-        data_bridge = pecofence_plugin_host::DATA_BRIDGE,
         max = pecofence_plugin_host::MAX_POST,
         no_drags = no_drags,
     )

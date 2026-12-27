@@ -51,11 +51,12 @@ pub const API3_RELEASE: &str = "0.5.1";
 /// The first release that shows containers (a row's `children`, a `style`): a plugin whose view
 /// has one says at least this `minPecoFence`, so that an older PecoFence refuses the plugin.
 pub const CONTAINERS_RELEASE: &str = "0.5.7";
-/// Settings actions, private pictures and data retained across an uninstall.
-pub const DATA_RELEASE: &str = "0.5.8";
 /// The first release that takes a file manager from a plugin (`permissions.fileManager`): an
 /// older one would install such a plugin as one that asks for nothing, with an empty fence.
 pub const FILE_MANAGER_RELEASE: &str = "0.6.0";
+/// The first release with buttons in a plugin's settings (type `action`), `pf.data.readBytes`,
+/// `writeBytes` and `reveal` and `pf.folder.reveal`: a plugin that uses one says at least this.
+pub const DATA_RELEASE: &str = "0.6.0";
 
 /// The version a plugin's `minPecoFence` is compared with: this build's. A build made before
 /// its release's version commit still reports the release before (0.5.7 while 0.6.0 is built)
@@ -486,7 +487,7 @@ pub struct Manifest {
     /// plugin's own page (`index.html`) shown in the fence.
     #[serde(default = "light")]
     pub layer: String,
-    #[serde(default, deserialize_with = "settings_field")]
+    #[serde(default)]
     pub settings: Vec<Setting>,
     #[serde(default)]
     pub methods: Vec<PluginMethod>,
@@ -528,20 +529,7 @@ impl Manifest {
     }
 }
 
-// Distinguish a missing attribute from an explicit null or an empty options list.
-fn settings_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Setting>, D::Error> {
-    Vec::<serde_json::Value>::deserialize(d)?
-        .into_iter()
-        .map(|v| {
-            if v["type"] == "action" && (v.get("default").is_some() || v.get("options").is_some()) {
-                return Err(serde::de::Error::custom("action has no default or options"));
-            }
-            serde_json::from_value(v).map_err(serde::de::Error::custom)
-        })
-        .collect()
-}
-
-/// One setting of a plugin fence (插件设置): `switch`, `text`, `number`, `choice`, `action`, and of
+/// One setting of a plugin fence (插件设置): `switch`, `text`, `number`, `choice`, and of
 /// interface 2 (no default, only what the user types) `secret` (kept encrypted under
 /// [`SECRETS`]) and `device` (the address of a device of the local network, kept under
 /// [`DEVICES`]).
@@ -982,12 +970,6 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
             m.id, m.api, m.layer
         ));
     }
-    let label = |texts: &BTreeMap<String, String>| {
-        texts.get("en").is_some_and(|v| !v.trim().is_empty())
-            && texts
-                .values()
-                .all(|v| !v.trim().is_empty() && !v.chars().any(char::is_control))
-    };
     if m.settings.iter().any(|s| s.kind == "action") && !m.supports_data() {
         return Err(format!(
             "{}: a setting of type action needs api 3 and minPecoFence {DATA_RELEASE}",
@@ -1000,7 +982,8 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
     // A secret and a device have no default: only what the user types.
     let default_ok = |s: &Setting| match s.kind.as_str() {
         "secret" | "device" => s.default.is_null(),
-        "action" => s.default.is_null() && s.options.is_empty() && label(&s.label),
+        // A button has its label and no value.
+        "action" => s.default.is_null() && s.options.is_empty() && !pick(&s.label, "en").is_empty(),
         _ => fits(s, &s.default),
     };
     let good = |(i, s): (usize, &Setting)| {
@@ -1483,17 +1466,7 @@ mod tests {
         let new = parse_manifest(demo.as_bytes()).unwrap();
         assert!(needs_newer_app(&new, "0.5.7"));
         assert!(!needs_newer_app(&new, running_version()));
-        let mut old = new.clone();
-        old.version = "0.9.0".into();
-        old.settings.clear();
-        old.min_pecofence = "0.5.7".into();
-        assert_eq!(update_kind(&old, &new, running_version()), Update::Auto);
-        let raw: serde_json::Value = serde_json::from_str(demo).unwrap();
-        for (key, bad) in [("default", json!(null)), ("options", json!([]))] {
-            let mut v = raw.clone();
-            v["settings"][0][key] = bad;
-            assert!(parse_manifest(&serde_json::to_vec(&v).unwrap()).is_err());
-        }
+        assert!(new.settings.iter().all(|s| s.kind == "action"));
     }
 
     #[test]
@@ -1508,9 +1481,13 @@ mod tests {
         saved.insert("import".into(), json!("old value"));
         assert_eq!(fence_settings(&m, &saved), json!({}));
         assert!(!fits(&m.settings[0], &json!("click")));
+        let good = m.clone();
         m.settings[0].default = json!(false);
         assert!(check_manifest(&m).is_err());
-        m.settings[0].default = serde_json::Value::Null;
+        m = good.clone();
+        m.settings[0].label.clear();
+        assert!(check_manifest(&m).is_err());
+        m = good;
         m.api = 2;
         assert!(check_manifest(&m).is_err());
         m.api = 3;

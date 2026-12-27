@@ -1844,6 +1844,33 @@ impl App {
         self.push_settings_state();
     }
 
+    /// A button of a plugin fence's settings (a setting of type `action`) was pressed: its plugin
+    /// gets `settingsAction`, which counts as a click in the fence. Nothing is saved.
+    fn plugin_settings_action(&mut self, id: &str, v: &serde_json::Value) {
+        let fence = v["fence"]
+            .as_str()
+            .and_then(|f| uuid::Uuid::parse_str(f).ok());
+        let Some(fence) = fence.filter(|f| self.plugin_fences(id).contains(f)) else {
+            return tracing::warn!(id, "plugins: settings action for no fence of the plugin");
+        };
+        let key = v["key"].as_str().unwrap_or_default();
+        let settings = self.plugin(id).map(|p| p.manifest.settings.as_slice());
+        let mut settings = settings.unwrap_or_default().iter();
+        if !settings.any(|s| s.kind == "action" && s.key == key) {
+            return tracing::warn!(id, %fence, "plugins: settings action the plugin does not have");
+        }
+        if self.method_runtime(fence).is_err() {
+            tracing::info!(id, %fence, "plugins: settings action refused, the plugin does not run");
+            return self.settings_error(i18n::text("插件未运行，请先启动它。"));
+        }
+        if let Some(web) = self.window_for(fence).and_then(|w| w.web_of(fence)) {
+            // A page in a hidden fence is suspended.
+            web.wake_for(std::time::Duration::from_secs(30));
+            web.count_press();
+        }
+        self.plugin_event(fence, "settingsAction", serde_json::json!({ "key": key }));
+    }
+
     /// A setting of a plugin fence changed on the page: saved with the fence, and its plugin
     /// gets `settings`.
     fn set_plugin_setting(&mut self, v: &serde_json::Value) {
@@ -2332,6 +2359,7 @@ impl App {
                 self.uninstall_plugin(id, asked)
             }
             ("pluginSetting", _) => self.set_plugin_setting(v),
+            ("pluginAction", Some(id)) => self.plugin_settings_action(id, v),
             ("pluginKey" | "pluginItemRemove", _) => self.launch_page_action(name, v),
             ("pluginPage", Some(id)) => {
                 if let Some(index) = self.plugins.index.as_ref().filter(|i| {
@@ -2413,7 +2441,6 @@ impl App {
                 let extra = serde_json::json!({
                     "authorBefore": before, "installed": mine.is_some(), "localSource": local,
                     "localPath": self.state.config.plugins.local.get(id).map(|r| &r.path),
-                    "installedVersion": mine.map(|p| &p.manifest.version),
                     "state": state, "reason": reason, "page": !local && index.is_some(),
                     "picture": index.filter(|_| !local).and_then(|i| i.offer(id)?.picture(lang)).map(|f| &f.sha256),
                     "notes": notes, "removalPrompt": notes.map(|n| self.plugin_removal_prompt(id, local, n)),

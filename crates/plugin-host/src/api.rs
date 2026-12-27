@@ -121,8 +121,8 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             writes && valid_plain_name(arg(0)),
             "clipboard write and a data name".into(),
         ),
-        "data.read" | "data.write" | "data.remove" | "data.reveal" | "image.start"
-        | "image.read" => (
+        "data.read" | "data.write" | "data.readBytes" | "data.writeBytes" | "data.remove"
+        | "data.reveal" => (
             valid_plain_name(arg(0)),
             "a name of letters, digits, . _ - (at most 64, no dot first)".into(),
         ),
@@ -131,15 +131,6 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             let declared = p.system.iter().any(|s| s.eq_ignore_ascii_case(program));
             (declared, format!("{program} in permissions.system"))
         }
-        "folder.reveal" => (
-            p.folders.reads() && args[0].is_string(),
-            "permissions.folders and a path".into(),
-        ),
-        "transfer.next" | "transfer.append" | "transfer.finish" | "transfer.abort"
-        | "action.open" | "action.save" => (
-            arg(0).len() == 36 && FenceId::try_parse(arg(0)).is_ok(),
-            "a live transfer or settings action".into(),
-        ),
         "folder.pick" | "folder.list" | "folder.read" => {
             (p.folders.reads(), "permissions.folders".into())
         }
@@ -149,8 +140,9 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             p.folders.reads() && pecofence_core::web_files::pick_kinds(&args[0]).is_some(),
             "permissions.folders and a list of 1 to 16 kinds of files (m3u, mp3, ...)".into(),
         ),
-        // A web page's: the address of a file of a picked folder, for `<audio>` and `<video>`.
-        "folder.url" => (
+        // `folder.url` is a web page's: the address of a file of a picked folder, for `<audio>` and
+        // `<video>`. `folder.reveal` shows one in File Explorer.
+        "folder.url" | "folder.reveal" => (
             p.folders.reads() && args.get(0).is_some_and(Value::is_string),
             "permissions.folders and a path".into(),
         ),
@@ -438,15 +430,12 @@ mod tests {
         assert!(refusal(&p, "folder.reveal", &path).is_some());
         assert!(refusal(&p, "data.reveal", &json!(["cover.png"])).is_none());
         for name in ["../file", "CON", "a:b", ".secret", "sub/file"] {
-            for call in ["data.reveal", "image.start", "image.read"] {
+            for call in ["data.reveal", "data.readBytes", "data.writeBytes"] {
                 assert!(refusal(&p, call, &json!([name])).is_some());
             }
         }
         p.folders = pecofence_core::plugins::Folders::Read;
         assert!(refusal(&p, "folder.reveal", &path).is_none());
-        for call in ["action.open", "action.save", "transfer.next"] {
-            assert!(refusal(&p, call, &json!(["import"])).is_some());
-        }
     }
 
     #[test]

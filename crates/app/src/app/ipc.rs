@@ -730,8 +730,9 @@ impl App {
                         args,
                     } = request.method
                     && let Err(e) =
-                        self.start_method(&plugin_id, method, &fence, args, call.clone())
+                        self.start_method(&plugin_id, method.clone(), &fence, args, call.clone())
                 {
+                    super::plugin_methods::log_call(&plugin_id, &method, &fence, Some(&e));
                     call.respond(Err(e));
                 }
                 continue;

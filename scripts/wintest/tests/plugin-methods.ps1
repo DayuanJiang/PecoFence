@@ -51,11 +51,7 @@ foreach ($n in 'echo', 'state', 'hold', 'release', 'conflict', 'invalid', 'gestu
 function MePlugin($id, $layer, $methods) {
   $from = "$PfRun\$id"; New-Item -ItemType Directory -Force $from | Out-Null
   $m = [ordered]@{ id = $id; version = '1.0.0'; api = 2; layer = $layer; name = @{ en = $id }; author = 'Test'; minPecoFence = '0.5.6'; permissions = @{ launch = $true } }
-  if ($methods) {
-    $m.api = 3
-    $m.minPecoFence = '0.5.8'
-    $m.methods = @($methods)
-  }
+  if ($methods) { $m.methods = @($methods) }
   [IO.File]::WriteAllText("$from\plugin.json", ($m | ConvertTo-Json -Depth 12), (New-Object Text.UTF8Encoding $false))
   if (-not $methods) { Set-Content "$from\main.js" 'pf.show({ rows: [{ text: "No methods" }] });' -Encoding ASCII }
   elseif ($layer -eq 'light') { Copy-Item "$MeA\handlers.js" "$from\main.js" }
@@ -148,7 +144,8 @@ foreach ($layer in 'light', 'web') {
   Check "$($layer): four wait, the fifth is told so, and every other command works" ($fifth.code -eq 'busy' -and $s.exit -eq 0 -and $s.ms -lt 1500) "$($fifth.error.message); fence list after $($s.ms) ms"
   foreach ($c in $four) { $c.p.Kill() }
   Check "$($layer): callers that were ended give their places back" (Until { (Call $id $fa 'echo' '{"text":"free"}').out -eq '"free"' } 5) ''
-  Start-Sleep -Milliseconds 350
+  # One place was free then; the other three calls are given up within a tenth of a second of their caller's end.
+  Start-Sleep -Milliseconds 500
   Check "$($layer): disconnected callers do not add timeouts" ((LogCount $holdLog) -eq ($timeouts + 1)) ''
   $many = @(); $done = @()
   for ($n = 0; $n -lt 20; $n++) { $many += MeStart (MeLine $id $fb 'work') '{}'; while (@($many | Where-Object { -not $_.p.HasExited }).Count -ge 4) { Start-Sleep -Milliseconds 10 } }

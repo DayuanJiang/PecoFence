@@ -122,11 +122,6 @@ impl Host for Fake {
         let arg = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
         let mut log = self.log();
         match name {
-            "data.reveal" | "folder.reveal" | "transfer.abort" | "transfer.append"
-            | "transfer.finish" | "transfer.next" | "action.open" | "action.save" => {
-                Ok(Value::Null)
-            }
-            "image.start" | "image.read" => Ok(json!({"id":FenceId::new_v4()})),
             "http.get" | "http.post" | "http.save" => {
                 let url = arg(0);
                 if args[1]["local"] == "lan" && !self.devices.contains(&url_host(url)) {
@@ -167,6 +162,19 @@ impl Host for Fake {
                 log.data.insert(arg(0).to_string(), text);
                 Ok(Value::Null)
             }
+            // Bytes are kept as the base64 they came in.
+            "data.writeBytes" => {
+                folder_write::decode_base64(arg(1)).ok_or_else(|| format!("{name}: not base64"))?;
+                log.data.insert(arg(0).to_string(), arg(1).to_string());
+                Ok(Value::Null)
+            }
+            "data.readBytes" => {
+                let kept = log.data.get(arg(0));
+                Ok(json!(
+                    kept.filter(|t| folder_write::decode_base64(t).is_some())
+                ))
+            }
+            "data.reveal" | "folder.reveal" => Ok(Value::Null),
             "data.list" => Ok(json!(log.data.keys().collect::<Vec<_>>())),
             "data.remove" => Ok(log
                 .data
@@ -944,6 +952,8 @@ fn check(a: Args) -> Result<bool, String> {
     if !p.apps.is_empty() {
         clicks.push(("apps", json!({ "running": [&p.apps[0]], "front": null })));
     }
+    let buttons = manifest.settings.iter().filter(|s| s.kind == "action");
+    clicks.extend(buttons.map(|s| ("settingsAction", json!({ "key": s.key }))));
     let clicked = clicks.len();
     for (name, data) in clicks {
         send(Command::Event(fence, name, data));
@@ -956,23 +966,6 @@ fn check(a: Args) -> Result<bool, String> {
     let light = manifest.layer == "light";
     let called: Vec<_> = manifest.methods.iter().filter(|_| light).collect();
     let live = Arc::new(());
-    let actions: Vec<_> = manifest
-        .settings
-        .iter()
-        .filter(|s| light && s.kind == "action")
-        .map(|s| (FenceId::new_v4().to_string(), s.key.clone()))
-        .collect();
-    for (id, key) in &actions {
-        send(Command::Method {
-            fence,
-            generation: 1,
-            id: id.clone(),
-            name: "@settings".into(),
-            args: json!({"key":key}),
-            deadline: begun + Duration::from_secs_f64(a.seconds),
-            live: Arc::downgrade(&live),
-        });
-    }
     for method in &called {
         send(Command::Method {
             fence,
@@ -994,6 +987,7 @@ fn check(a: Args) -> Result<bool, String> {
 
     let (mut shows, mut stops) = (Vec::new(), Vec::new());
     let mut answers = BTreeMap::new();
+    let mut listens = Vec::new();
     for (at, o) in out_rx.try_iter() {
         match o {
             Output::MethodReply(_, _, id, answer) => _ = answers.insert(id, answer),
@@ -1004,35 +998,14 @@ fn check(a: Args) -> Result<bool, String> {
             }
             Output::Stopped(_, _, Stopped::TooMuchMemory) => stops.push("it used over 8 MB".into()),
             Output::Stopped(_, _, Stopped::Error(e)) => stops.push(format!("an error: {e}")),
-            // A web plugin's main.js posting to its page, an error the notes have already, and
-            // the events it has handlers for.
-            Output::Post(..) | Output::Errored(..) | Output::Listens(..) => {}
+            Output::Listens(_, _, names) => listens = names,
+            // A web plugin's main.js posting to its page, and an error the notes have already.
+            Output::Post(..) | Output::Errored(..) => {}
         }
     }
     let log = fake.log();
     let m = &manifest;
     let (mut fails, mut warns, mut info) = (drag_refused, Vec::new(), Vec::new());
-    for (id, key) in actions {
-        match answers.get(&id).and_then(|a| a["status"].as_str()) {
-            Some("ok" | "cancelled") => info.push(format!("settings action {key} handled")),
-            _ => fails.push(format!(
-                "settings action {key} failed or has no settingsAction handler"
-            )),
-        }
-    }
-    if !m.supports_data()
-        && log.calls.keys().any(|n| {
-            matches!(
-                n.as_str(),
-                "image.start" | "image.read" | "data.reveal" | "folder.reveal"
-            )
-        })
-    {
-        fails.push(format!(
-            "plugin data calls need api 3 and minPecoFence {}",
-            pecofence_core::plugins::DATA_RELEASE
-        ));
-    }
     for method in called {
         let args = method.input_schema.sample();
         let said = answers.get(&method.name).map(|a| (a["status"].as_str(), a));
@@ -1175,6 +1148,31 @@ fn check(a: Args) -> Result<bool, String> {
             .iter()
             .map(|s| format!("PecoFence stopped the plugin: {s}")),
     );
+    // Buttons in the settings, and the calls that came with them.
+    if light
+        && m.settings.iter().any(|s| s.kind == "action")
+        && !listens.iter().any(|n| n == "settingsAction")
+    {
+        fails.push(
+            "plugin.json has a button in the settings (type action), but main.js has no handler \
+             for it (pf.on(\"settingsAction\"))"
+                .into(),
+        );
+    }
+    let newer = [
+        "data.readBytes",
+        "data.writeBytes",
+        "data.reveal",
+        "folder.reveal",
+    ];
+    if !m.supports_data()
+        && let Some(name) = newer.iter().find(|n| log.calls.contains_key(**n))
+    {
+        fails.push(format!(
+            "pf.{name} is there from PecoFence {0} on: plugin.json must say api 3 and minPecoFence {0}",
+            pecofence_core::plugins::DATA_RELEASE
+        ));
+    }
     // Containers: an older PecoFence would show the view without what is in them, so the plugin
     // must be refused there; and a container PecoFence does not show is a hole in the view.
     let first = pecofence_core::plugins::CONTAINERS_RELEASE;
@@ -1278,24 +1276,34 @@ mod tests {
                         children: [{ text: 'in the card' }, { text: 'a button', id: 'inner' }] }";
 
     #[test]
-    fn settings_action_is_dispatched_with_a_cancelled_picker() {
-        let (ok, report) = run_with(
-            "action",
-            "0.5.8",
-            r#"
-            pf.show({ rows: [{ text: "ready" }] });
-            pf.on("settingsAction", async event => {
-              if (event.key !== "import" || "import" in pf.settings) throw Error();
-              if (await event.openFile({extensions:["json"]}) !== null) throw Error();
-            });
-        "#,
-            |m| {
-                m["api"] = json!(3);
-                m["settings"] = json!([{"type":"action","key":"import","label":{"en":"Import"}}]);
-            },
+    fn a_settings_button_is_pressed_and_needs_a_handler() {
+        let with_button = |m: &mut Value| {
+            m["api"] = json!(3);
+            m["settings"] = json!([{ "type": "action", "key": "save", "label": { "en": "Save" } }]);
+        };
+        let first = pecofence_core::plugins::DATA_RELEASE;
+        let show = "pf.on('start', () => pf.show({ rows: [{ text: 'ready' }] }));";
+        let main = format!(
+            "{show} pf.on('settingsAction', async (e) => {{
+                 await pf.data.writeBytes(e.key + '.png', 'iVBORw==');
+                 pf.show({{ rows: [{{ text: await pf.data.readBytes(e.key + '.png') }}] }});
+                 }});"
         );
-        assert!(ok, "{report}");
-        assert_eq!(report["calls"]["action.open"], 1, "{report}");
+        let (passed, json) = run_with("button", first, &main, with_button);
+        assert!(
+            passed && json["lastView"].to_string().contains("iVBORw=="),
+            "{json}"
+        );
+        let (passed, json) = run_with("no-handler", first, show, with_button);
+        let fails = json["failures"].to_string();
+        assert!(!passed && fails.contains("no handler for it"), "{fails}");
+        let old = format!("{show} pf.on('start', () => pf.data.readBytes('a.png'));");
+        let (passed, json) = run("old", "0.5.7", &old);
+        let fails = json["failures"].to_string();
+        assert!(
+            !passed && fails.contains("api 3 and minPecoFence"),
+            "{fails}"
+        );
     }
 
     #[test]

@@ -634,9 +634,8 @@ async function runTests() {
     const city = forms[1].querySelector('input[type=text]');
     const action = forms[1].querySelector('.pl-action');
     assert(action.textContent === '导入数据' && forms[0].querySelector('.pl-action'), 'Action for each fence');
-    const beforeAction = last();
     action.click();
-    assert(last() === beforeAction, 'A synthetic click must never grant a file picker');
+    assert(last().name === 'pluginAction' && last().id === 'weather' && last().fence === 'f-2' && last().key === 'importData', 'Its press names the fence and the key: ' + JSON.stringify(last()));
     assert(city.value === 'Osaka' && forms[0].querySelector('input[type=text]').value === 'Tokyo', 'City boxes: ' + city.value);
     city.focus();
     city.value = 'Kyoto';
