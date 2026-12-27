@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The shortcut of a web plugin puts the keyboard into its page, so typing starts at once (GitHub #375 by @lisiwen). The fence came up and the letters went nowhere until its text box was clicked. The shortcut again or Esc closes it, and the keyboard is back in the window it was in. After a click in the page of a web plugin in 速览, Esc closes 速览 too, and what is typed after 速览 no longer goes into the page behind the windows. A page keeps Esc for itself with `preventDefault()`.
+  - Desktop test: the new steps file `web-plugin-shortcut.ps1` (the line `web-plugin-keys`).
+
 ## 0.5.7
 
 - The right-click menu of an icon can look like Windows 11's own (GitHub #180 by @the-phuctran, #246 by @EsuRt, #345 by @suningnet, #354 by @DahaSakinOlamazdim; feedback #144, #251 and others: 「希望右键菜单能实现win11原生样式，现在右键桌面和右键pecofence整理的文件夹图标显示不一样的ui有些怪异」). Settings › 常规 › 外观 › 「菜单样式」 「Windows 11」 now counts for this menu too, and for the menu of a result in the Peek's search list. 剪切, 复制, 重命名, 共享 and 删除 are buttons side by side, each an icon over its name, at the top of the menu or, when it comes up over the icon, at its bottom, beside the pointer; under them every row of the compact menu, one list without a 「显示更多选项」: PecoFence's own rows, those of Windows and those of other programs with their own pictures. The icons are File Explorer's own, dark lines with a part in blue, in the fence menu and the tray menu too. 「紧凑」, Windows 10 and a high-contrast theme keep the menu as it was.
