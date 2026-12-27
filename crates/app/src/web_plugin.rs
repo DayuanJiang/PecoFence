@@ -1379,6 +1379,11 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   const failed = () => {{ if (++errors <= 3) wv.postMessage({{ call: "errored", args: [] }}); }};
   addEventListener("error", failed);
   addEventListener("unhandledrejection", failed);
+  // Esc the page has no use for (no `preventDefault`) ends the Peek it is shown in.
+  addEventListener("keydown", e => {{
+    if (e.key === "Escape" && !e.repeat && !e.isComposing)
+      setTimeout(() => {{ if (!e.defaultPrevented) wv.postMessage({{ call: "escaped", args: [] }}); }});
+  }}, true);
   const answerHost = (id, answer) => {{
     const msg = {{call: "methods.reply", id, args: answer}};
     if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
