@@ -118,7 +118,7 @@ impl App {
 
     /// The run of the plugin on `fence` that a call goes to, or why there is none. A fence that
     /// is rolled up or hidden has one: its light plugin waits, its page is woken for the call.
-    fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
+    pub(super) fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
         let spec = self.state.config.scripts.get(&fence).ok_or(NOT_STARTED)?;
         if !self.state.config.settings.tools.enabled {
             return Err("Tools are switched off (settings set tools.enabled true)");
@@ -187,12 +187,13 @@ impl App {
         let control = self.control.hwnd().0 as isize;
         let key = id.clone();
         client.check(Box::new(move || {
-            if !integers_round_trip(&args) {
-                return Some(Response::err(IpcError::new(ErrorCode::ValidationFailed,
-                    "The arguments hold an integer that JavaScript cannot keep exactly (over 2^53): give it as a string")));
-            }
-            if let Err(e) = input.validate(&args) {
-                let error = mismatch("The arguments do", "inputSchema", e);
+            let refused = if integers_round_trip(&args) {
+                input.validate(&args).err().map(|e| mismatch("The arguments do", "inputSchema", e))
+            } else {
+                Some(IpcError::new(ErrorCode::ValidationFailed,
+                    "The arguments hold an integer that JavaScript cannot keep exactly (over 2^53): give it as a string"))
+            };
+            if let Some(error) = refused {
                 log_call(&says.0, &says.1, &fence, Some(&error));
                 return Some(Response::err(error));
             }
@@ -221,7 +222,8 @@ impl App {
     pub(super) fn expire_methods(&mut self) {
         self.plugin_calls.retain(|_, p| {
             let active = p.client.active();
-            if !active {
+            // Over before its time: refused, which is logged there, or its caller is gone.
+            if !active && Instant::now() >= p.client.deadline {
                 let late = IpcError::plugin_timeout(true);
                 log_call(&p.plugin, &p.method, &p.fence, Some(&late));
             }
@@ -347,6 +349,11 @@ impl App {
         }
         let p = self.plugin_calls.remove(id).expect("call checked above");
         if !p.client.active() {
+            // An answer too late, and the timer has not looked since: the timeout has no line yet.
+            if Instant::now() >= p.client.deadline {
+                let late = IpcError::plugin_timeout(true);
+                log_call(&p.plugin, &p.method, &p.fence, Some(&late));
+            }
             return;
         }
         let from_page = matches!(p.runtime, Runtime::Web(_));

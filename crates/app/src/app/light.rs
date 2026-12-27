@@ -597,7 +597,7 @@ impl App {
         let Some(name) = host::EVENTS.iter().find(|e| **e == name).copied() else {
             return tracing::warn!(%fence, name, "plugin event of an unknown name dropped");
         };
-        if name == "settings" {
+        if matches!(name, "settings" | "settingsAction") {
             // A web plugin's page hears of its settings too.
             self.web_event(fence, name, data.clone());
         }

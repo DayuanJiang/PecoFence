@@ -28,6 +28,8 @@ pf.methods.handle("serializeOnce", () => {
   return { toJSON() { return String(++serializations); } };
 });
 pf.methods.handle("gesture", async () => {
+  try { await pf.data.reveal("test.txt"); return "revealed"; }
+  catch (e) { if (!String(e.message).includes("click")) return "wrong refusal"; }
   try { await pf.launch.open("no-such-test-entry"); }
   catch (e) { return String(e.message); }
   return "allowed";

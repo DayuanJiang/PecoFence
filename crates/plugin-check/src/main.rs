@@ -162,6 +162,19 @@ impl Host for Fake {
                 log.data.insert(arg(0).to_string(), text);
                 Ok(Value::Null)
             }
+            // Bytes are kept as the base64 they came in.
+            "data.writeBytes" => {
+                folder_write::decode_base64(arg(1)).ok_or_else(|| format!("{name}: not base64"))?;
+                log.data.insert(arg(0).to_string(), arg(1).to_string());
+                Ok(Value::Null)
+            }
+            "data.readBytes" => {
+                let kept = log.data.get(arg(0));
+                Ok(json!(
+                    kept.filter(|t| folder_write::decode_base64(t).is_some())
+                ))
+            }
+            "data.reveal" | "folder.reveal" => Ok(Value::Null),
             "data.list" => Ok(json!(log.data.keys().collect::<Vec<_>>())),
             "data.remove" => Ok(log
                 .data
@@ -939,6 +952,8 @@ fn check(a: Args) -> Result<bool, String> {
     if !p.apps.is_empty() {
         clicks.push(("apps", json!({ "running": [&p.apps[0]], "front": null })));
     }
+    let buttons = manifest.settings.iter().filter(|s| s.kind == "action");
+    clicks.extend(buttons.map(|s| ("settingsAction", json!({ "key": s.key }))));
     let clicked = clicks.len();
     for (name, data) in clicks {
         send(Command::Event(fence, name, data));
@@ -972,6 +987,7 @@ fn check(a: Args) -> Result<bool, String> {
 
     let (mut shows, mut stops) = (Vec::new(), Vec::new());
     let mut answers = BTreeMap::new();
+    let mut listens = Vec::new();
     for (at, o) in out_rx.try_iter() {
         match o {
             Output::MethodReply(_, _, id, answer) => _ = answers.insert(id, answer),
@@ -982,9 +998,9 @@ fn check(a: Args) -> Result<bool, String> {
             }
             Output::Stopped(_, _, Stopped::TooMuchMemory) => stops.push("it used over 8 MB".into()),
             Output::Stopped(_, _, Stopped::Error(e)) => stops.push(format!("an error: {e}")),
-            // A web plugin's main.js posting to its page, an error the notes have already, and
-            // the events it has handlers for.
-            Output::Post(..) | Output::Errored(..) | Output::Listens(..) => {}
+            Output::Listens(_, _, names) => listens = names,
+            // A web plugin's main.js posting to its page, and an error the notes have already.
+            Output::Post(..) | Output::Errored(..) => {}
         }
     }
     let log = fake.log();
@@ -1132,6 +1148,31 @@ fn check(a: Args) -> Result<bool, String> {
             .iter()
             .map(|s| format!("PecoFence stopped the plugin: {s}")),
     );
+    // Buttons in the settings, and the calls that came with them.
+    if light
+        && m.settings.iter().any(|s| s.kind == "action")
+        && !listens.iter().any(|n| n == "settingsAction")
+    {
+        fails.push(
+            "plugin.json has a button in the settings (type action), but main.js has no handler \
+             for it (pf.on(\"settingsAction\"))"
+                .into(),
+        );
+    }
+    let newer = [
+        "data.readBytes",
+        "data.writeBytes",
+        "data.reveal",
+        "folder.reveal",
+    ];
+    if !m.supports_data()
+        && let Some(name) = newer.iter().find(|n| log.calls.contains_key(**n))
+    {
+        fails.push(format!(
+            "pf.{name} is there from PecoFence {0} on: plugin.json must say api 3 and minPecoFence {0}",
+            pecofence_core::plugins::DATA_RELEASE
+        ));
+    }
     // Containers: an older PecoFence would show the view without what is in them, so the plugin
     // must be refused there; and a container PecoFence does not show is a hole in the view.
     let first = pecofence_core::plugins::CONTAINERS_RELEASE;
@@ -1195,13 +1236,23 @@ mod tests {
     /// Runs the checker for five seconds (its shortest run) on a plugin with this
     /// `minPecoFence` and `main.js`: whether it passed, and its run.json.
     fn run(case: &str, min: &str, main: &str) -> (bool, Value) {
+        run_with(case, min, main, |_| {})
+    }
+
+    fn run_with(
+        case: &str,
+        min: &str,
+        main: &str,
+        configure: impl FnOnce(&mut Value),
+    ) -> (bool, Value) {
         let dir = std::env::temp_dir().join(format!("pf-check-{}-{case}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let manifest = json!({
+        let mut manifest = json!({
             "id": "probe", "version": "1.0.0", "api": 1, "layer": "light", "name": { "en": "Probe" },
             "description": { "en": "A test." }, "author": "someone", "minPecoFence": min,
             "permissions": {},
         });
+        configure(&mut manifest);
         std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
         std::fs::write(dir.join("main.js"), main).unwrap();
         let json = dir.join("run.json");
@@ -1223,6 +1274,37 @@ mod tests {
 
     const CARD: &str = "{ id: 'card', style: { flexDirection: 'column', padding: 8 }, \
                         children: [{ text: 'in the card' }, { text: 'a button', id: 'inner' }] }";
+
+    #[test]
+    fn a_settings_button_is_pressed_and_needs_a_handler() {
+        let with_button = |m: &mut Value| {
+            m["api"] = json!(3);
+            m["settings"] = json!([{ "type": "action", "key": "save", "label": { "en": "Save" } }]);
+        };
+        let first = pecofence_core::plugins::DATA_RELEASE;
+        let show = "pf.on('start', () => pf.show({ rows: [{ text: 'ready' }] }));";
+        let main = format!(
+            "{show} pf.on('settingsAction', async (e) => {{
+                 await pf.data.writeBytes(e.key + '.png', 'iVBORw==');
+                 pf.show({{ rows: [{{ text: await pf.data.readBytes(e.key + '.png') }}] }});
+                 }});"
+        );
+        let (passed, json) = run_with("button", first, &main, with_button);
+        assert!(
+            passed && json["lastView"].to_string().contains("iVBORw=="),
+            "{json}"
+        );
+        let (passed, json) = run_with("no-handler", first, show, with_button);
+        let fails = json["failures"].to_string();
+        assert!(!passed && fails.contains("no handler for it"), "{fails}");
+        let old = format!("{show} pf.on('start', () => pf.data.readBytes('a.png'));");
+        let (passed, json) = run("old", "0.5.7", &old);
+        let fails = json["failures"].to_string();
+        assert!(
+            !passed && fails.contains("api 3 and minPecoFence"),
+            "{fails}"
+        );
+    }
 
     #[test]
     fn a_container_shown_for_a_moment_under_the_floor_fails() {

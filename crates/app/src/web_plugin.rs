@@ -58,14 +58,14 @@ const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
 /// `MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2`.
 const MK_BUTTONS: usize = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040;
-/// `pf.open` and the fence's menu need a press in the page this recently.
+/// `pf.open`, `pf.data.reveal` and the fence's menu need a press in the page this recently.
 const PRESS_GRACE: Duration = Duration::from_secs(1);
 /// The `pf.*` calls a page has, all answered by the app (`App::web_call`) with a Promise.
-const CALLS: &str = "time.now time.format http.get http.post data.read data.write data.list \
-    data.remove clipboard.text clipboard.files clipboard.image clipboard.setText \
-    clipboard.setFiles clipboard.setImage sys.cpu sys.memory sys.drives sys.ip sys.network \
-    sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
-    folder.trash folder.writeBytes folder.url folder.pickFile notify launch.list \
+const CALLS: &str = "time.now time.format http.get http.post data.read data.write data.readBytes \
+    data.writeBytes data.list data.remove data.reveal clipboard.text clipboard.files \
+    clipboard.image clipboard.setText clipboard.setFiles clipboard.setImage \
+    sys.cpu sys.memory sys.drives sys.ip sys.network sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
+    folder.trash folder.writeBytes folder.url folder.pickFile folder.reveal notify launch.list \
     launch.open launch.pick launch.remove media.current media.control apps.running apps.front \
     drop.read drop.text drop.save pointer focus caret mediakeys";
 
@@ -938,6 +938,11 @@ impl WebFence {
                 .is_ok();
             tracing::debug!(plugin = %self.plugin.id, fence = %self.fence, name, ok, "web plugin: event to the page");
         }
+    }
+
+    /// A button of the plugin's settings was pressed, which counts as a press in the page.
+    pub fn count_press(&self) {
+        self.pressed.set(Some(Instant::now()));
     }
 
     /// A method call is on its way to a hidden page: it goes on if it was suspended, and is

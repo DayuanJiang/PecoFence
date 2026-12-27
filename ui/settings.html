@@ -2337,6 +2337,13 @@
     box.append(plEl('div', 't', tf("栅栏“{0}”的设置", f.title || p.name)));
     for (const s of p.settings) {
       const row = plEl('div', 'pl-field'), v = f.values[s.key];
+      if (s.type === 'action') {
+        const button = plEl('button', 'pl-action', s.label || s.key);
+        button.onclick = () => send({ type: 'action', name: 'pluginAction', id: p.id, fence: f.id, key: s.key });
+        row.append(button);
+        box.append(row);
+        continue;
+      }
       const set = (value) => send({ type: 'action', name: 'pluginSetting', id: p.id, fence: f.id, key: s.key, value });
       let c;
       if (s.type === 'switch') {

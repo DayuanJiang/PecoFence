@@ -9,6 +9,7 @@
 - [Windows installer instructions](INSTALLER.md)
 - [Command-line control for terminals and AI agents](CLI.md)
 - [Methods a plugin offers to scripts and agents](PLUGIN-METHODS.md)
+- [Pictures, File Explorer and buttons in a plugin's settings](PLUGIN-DATA.md)
 - [Product website: build and publishing](WEBSITE.md)
 - [Custom themes: the theme file format](THEMES.md)
 - [Usage statistics: what is sent and how to switch it off](USAGE_STATS.md)

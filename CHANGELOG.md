@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Plugins can have buttons in the settings of each fence and show a file in File Explorer (GitHub #376 by @LunaticGhoulPiano). A button (`"type": "action"`) is an event for the plugin of that fence. `pf.data.reveal` and `pf.folder.reveal` open File Explorer with one of the plugin's own files selected, or a file of a folder the user picked for it, and need a click. `pf.data.writeBytes` and `readBytes` keep a picture or another file with the plugin's data. Nothing changes for the plugins there are. For plugin authors: [docs/PLUGIN-DATA.md](docs/PLUGIN-DATA.md).
+  - `pf.folder.writeBytes` with something that is no text (0.5.1 to 0.5.7) is refused. It emptied the file.
+  - Desktop test: the new steps file `plugin-data.ps1` (the line `plugin-data`).
+- A call of a plugin's method that was refused is in the log once (0.5.7; found and reported with its cause by @LunaticGhoulPiano in GitHub #376). A second line called it a timeout, also when the program that asked had gone.
 - 「重新启动插件」 in the menu of a web plugin, and `pecofence-cli fence refresh`, load its page and its `main.js` again (GitHub #373 by @lisiwen). They did nothing: an edited page showed only after PecoFence was started again.
 - The shortcut of a web plugin puts the keyboard into its page, so typing starts at once (GitHub #375 by @lisiwen). The fence came up and the letters went nowhere until its text box was clicked. The shortcut again or Esc closes it, and the keyboard is back in the window it was in. After a click in the page of a web plugin in 速览, Esc closes 速览 too, and what is typed after 速览 no longer goes into the page behind the windows. A page keeps Esc for itself with `preventDefault()`.
   - Desktop test: the new steps file `web-plugin-shortcut.ps1` (the line `web-plugin-keys`).

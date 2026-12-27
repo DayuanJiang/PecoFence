@@ -54,6 +54,9 @@ pub const CONTAINERS_RELEASE: &str = "0.5.7";
 /// The first release that takes a file manager from a plugin (`permissions.fileManager`): an
 /// older one would install such a plugin as one that asks for nothing, with an empty fence.
 pub const FILE_MANAGER_RELEASE: &str = "0.6.0";
+/// The first release with buttons in a plugin's settings (type `action`), `pf.data.readBytes`,
+/// `writeBytes` and `reveal` and `pf.folder.reveal`: a plugin that uses one says at least this.
+pub const DATA_RELEASE: &str = "0.6.0";
 
 /// The version a plugin's `minPecoFence` is compared with: this build's. A build made before
 /// its release's version commit still reports the release before (0.5.7 while 0.6.0 is built)
@@ -511,6 +514,10 @@ fn light() -> String {
 }
 
 impl Manifest {
+    pub fn supports_data(&self) -> bool {
+        self.api >= 3 && !crate::updates::is_newer(DATA_RELEASE, &self.min_pecofence)
+    }
+
     /// The file the plugin starts from: a light plugin runs `main.js`, a web plugin shows
     /// `index.html` (its `main.js` is optional).
     pub fn main_file(&self) -> &'static str {
@@ -551,6 +558,7 @@ pub struct Choice {
 /// of at most 4,000 characters.
 pub fn fits(s: &Setting, v: &serde_json::Value) -> bool {
     match s.kind.as_str() {
+        "action" => false,
         "switch" => v.is_boolean(),
         "number" => v.is_number(),
         "choice" => s.options.iter().any(|o| v.as_str() == Some(&o.value)),
@@ -582,7 +590,13 @@ pub fn fence_settings(
         };
         (s.key.clone(), kept.unwrap_or(&s.default).clone())
     };
-    serde_json::Value::Object(m.settings.iter().map(value).collect())
+    serde_json::Value::Object(
+        m.settings
+            .iter()
+            .filter(|s| s.kind != "action")
+            .map(value)
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -956,10 +970,20 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
             m.id, m.api, m.layer
         ));
     }
-    let kinds = ["switch", "text", "number", "choice", "secret", "device"];
+    if m.settings.iter().any(|s| s.kind == "action") && !m.supports_data() {
+        return Err(format!(
+            "{}: a setting of type action needs api 3 and minPecoFence {DATA_RELEASE}",
+            m.id
+        ));
+    }
+    let kinds = [
+        "switch", "text", "number", "choice", "secret", "device", "action",
+    ];
     // A secret and a device have no default: only what the user types.
     let default_ok = |s: &Setting| match s.kind.as_str() {
         "secret" | "device" => s.default.is_null(),
+        // A button has its label and no value.
+        "action" => s.default.is_null() && s.options.is_empty() && !pick(&s.label, "en").is_empty(),
         _ => fits(s, &s.default),
     };
     let good = |(i, s): (usize, &Setting)| {
@@ -1428,6 +1452,47 @@ mod tests {
         let mut v = entry("countdown");
         f(&mut v);
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn the_manifest_in_the_guide_to_files_and_actions_is_accepted() {
+        let demo = include_str!("../../../docs/PLUGIN-DATA.md")
+            .split("```json")
+            .nth(1)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap();
+        let new = parse_manifest(demo.as_bytes()).unwrap();
+        assert!(needs_newer_app(&new, "0.5.7"));
+        assert!(!needs_newer_app(&new, running_version()));
+        assert!(new.settings.iter().all(|s| s.kind == "action"));
+    }
+
+    #[test]
+    fn an_action_has_no_value_and_needs_its_release() {
+        let mut m = manifest(|v| {
+            v["api"] = json!(3);
+            v["minPecoFence"] = json!(DATA_RELEASE);
+            v["settings"] = json!([{"key":"import", "type":"action","label":{"en":"Import"}}]);
+        });
+        check_manifest(&m).unwrap();
+        let mut saved = serde_json::Map::new();
+        saved.insert("import".into(), json!("old value"));
+        assert_eq!(fence_settings(&m, &saved), json!({}));
+        assert!(!fits(&m.settings[0], &json!("click")));
+        let good = m.clone();
+        m.settings[0].default = json!(false);
+        assert!(check_manifest(&m).is_err());
+        m = good.clone();
+        m.settings[0].label.clear();
+        assert!(check_manifest(&m).is_err());
+        m = good;
+        m.api = 2;
+        assert!(check_manifest(&m).is_err());
+        m.api = 3;
+        m.min_pecofence = "0.5.7".into();
+        assert!(check_manifest(&m).is_err());
     }
 
     #[test]

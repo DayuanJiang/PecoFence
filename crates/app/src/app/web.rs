@@ -357,6 +357,8 @@ impl App {
         let gated = [
             "menu",
             "open",
+            "data.reveal",
+            "folder.reveal",
             "launch.open",
             "launch.pick",
             "media.control",

@@ -1035,7 +1035,7 @@ fn scroll_top(top: usize, sel: usize, results: usize, window: usize) -> usize {
 }
 
 /// Explorer with `path` selected in its folder.
-fn open_containing_folder(path: &Path) {
+pub(super) fn open_containing_folder(path: &Path) {
     let before = pecofence_platform::dialogs::explorer_windows();
     // `/select,"<path>"`: quoted as a whole.
     let spawned = std::process::Command::new("explorer.exe")
