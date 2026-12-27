@@ -13,6 +13,9 @@
 //! (exit code 0 or 1); WARN lines are the soft rules of the repository's AGENTS.md, and what
 //! PecoFence left out of a view (`left_out.rs`: a key it does not know, a field of the wrong
 //! type, a style property or value it does not read), each with its place and the name meant.
+//!
+//! The plugin of a file manager (`permissions.fileManager`) has no fence: its main.js reads the
+//! answers in README.md instead (a code block ```json answers, see [`check_file_manager`]).
 
 use pecofence_core::FenceId;
 use pecofence_core::folder_write;
@@ -743,6 +746,47 @@ fn main() {
     })
 }
 
+/// README.md of a file manager's plugin shows real answers of the program in a code block
+/// ```json answers: a list of {"answer": text, "window": number (left out: 1), "folder": path or
+/// null}. main.js has to read each as it says, as PecoFence runs it.
+fn check_file_manager(code: &str, readme: &str) -> Result<String, String> {
+    use pecofence_core::file_manager::answered;
+    const HOW: &str = "README.md needs a code block ```json answers with real answers of the file manager: [{\"answer\": \"...\", \"folder\": \"C:\\\\...\"}]";
+    let block = readme
+        .split_once("```json answers")
+        .and_then(|(_, rest)| rest.split_once("```"));
+    let list: Vec<Value> =
+        serde_json::from_str(block.ok_or(HOW)?.0).map_err(|e| format!("{HOW} ({e})"))?;
+    let mut folders = 0;
+    for (n, a) in (1..).zip(&list) {
+        let answer = a["answer"].as_str().ok_or(HOW)?;
+        let window = a["window"].as_i64().unwrap_or(1);
+        let until = Instant::now() + Duration::from_secs(1);
+        let say = |level: String, text: String| println!("INFO: console.{level}: {text}");
+        let read = host::file_manager::folder(code, answer, window, until, say)
+            .map_err(|e| format!("answer {n}: {e}"))?;
+        if read.as_deref() != a["folder"].as_str() {
+            let should = &a["folder"];
+            return Err(format!(
+                "answer {n}: main.js read {read:?}, README.md says {should}"
+            ));
+        }
+        if let Some(path) = &read {
+            folders += 1;
+            if !answered(answer, path) {
+                return Err(format!("answer {n}: {path} is no full path of the answer"));
+            }
+        }
+    }
+    match folders {
+        0 => Err(format!("{HOW}; at least one with a folder")),
+        _ => Ok(format!(
+            "main.js read {} answers, {folders} with a folder",
+            list.len()
+        )),
+    }
+}
+
 /// Runs the plugin and prints the report; whether it passed.
 fn check(a: Args) -> Result<bool, String> {
     // PecoFence's own check first: what it would refuse to install does not pass here either.
@@ -758,6 +802,12 @@ fn check(a: Args) -> Result<bool, String> {
         return Ok(true);
     }
     let code = std::fs::read_to_string(&main).map_err(|e| format!("main.js: {e}"))?;
+    if manifest.permissions.file_manager.is_some() {
+        let readme = std::fs::read_to_string(a.dir.join("README.md"));
+        let checked = check_file_manager(&code, &readme.map_err(|e| format!("README.md: {e}"))?)?;
+        println!("PASS: {}: {checked}\nRESULT: PASS", manifest.id);
+        return Ok(true);
+    }
     let fixture = match &a.fixture {
         Some(path) => match read_json(path)? {
             Value::Object(m) => m.into_iter().collect(),
@@ -1552,6 +1602,25 @@ mod tests {
             pf.show({ rows: [{ text: 'b ' + n }] }); pf.show({ rows: [{ text: 'c ' + n }] }); }); });";
         let (passed, json) = run("twice", "0.5.0", twice);
         assert!(passed && warned(&json), "{json}");
+    }
+
+    #[test]
+    fn a_file_managers_main_js_reads_the_answers_of_its_readme() {
+        let code = "pf.fileManager.folder((a) => JSON.parse(a).path);";
+        let with =
+            |list: &str| check_file_manager(code, &format!("# X\n```json answers\n{list}\n```\n"));
+        let good = r#"[{ "answer": "{\"path\":\"C:\\\\Data\"}", "folder": "C:\\Data" },
+            { "answer": "{\"path\":null}", "window": 7, "folder": null }]"#;
+        assert_eq!(
+            with(good).unwrap(),
+            "main.js read 2 answers, 1 with a folder"
+        );
+        assert!(with("[]").is_err());
+        assert!(with(r#"[{ "answer": "{\"path\":null}", "folder": null }]"#).is_err());
+        assert!(with(r#"[{ "answer": "{\"path\":\"C:\\\\Data\"}", "folder": "D:\\" }]"#).is_err());
+        assert!(with(r#"[{ "answer": "{\"path\":\"Data\"}", "folder": "Data" }]"#).is_err());
+        assert!(with(r#"[{ "answer": "no JSON", "folder": null }]"#).is_err());
+        assert!(check_file_manager(code, "# X").is_err());
     }
 
     #[test]

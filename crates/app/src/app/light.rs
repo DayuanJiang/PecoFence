@@ -309,8 +309,10 @@ impl App {
         if self.hold_light(fence, Some((id, main))) {
             return;
         }
-        // A plugin that needs a newer PecoFence has its main.js on the disk and does not run.
-        let Some(p) = self.plugin(id).filter(|p| p.usable()) else {
+        // A plugin that needs a newer PecoFence has its main.js on the disk and does not run; a
+        // file manager's has nothing for a fence.
+        let runs = |p: &&super::plugins::Installed| p.usable() && !p.has_no_fence();
+        let Some(p) = self.plugin(id).filter(runs) else {
             return;
         };
         let (local, dir) = (p.local_source, p.dir.clone());

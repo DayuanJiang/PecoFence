@@ -114,6 +114,7 @@ mod tools;
 mod undo;
 mod updates;
 pub(crate) use items::wait_for_opens;
+pub(crate) use light_host::dev_log;
 pub(crate) use tools::EndingScripts;
 pub(crate) use updates::{confirm_zip_update, finish_zip_update};
 mod usage;

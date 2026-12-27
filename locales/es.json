@@ -1321,5 +1321,14 @@
   "所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角": "Este tamaño se aplica a todos los grupos; «Según el tema» usa las esquinas del tema",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Esta vista usa contenedores: plugin.json debe indicar minPecoFence 0.5.7.",
   "这部分显示不了：{0}": "Esta parte no se puede mostrar: {0}",
-  "共享": "Compartir"
+  "共享": "Compartir",
+  "同时打开“对话框跳转”（设置 › 速览与搜索）。它现在是关着的，插件要靠它才能起作用。": "Activar también «Saltar a la carpeta en los cuadros de diálogo» (Configuración › Vista rápida y búsqueda). Ahora está desactivado y el plugin solo funciona con él.",
+  "询问 {0} 现在打开的是哪个文件夹，“打开”和“保存”对话框就能跳到那里": "Pregunta a {0} qué carpeta tiene abierta, para que los cuadros Abrir y Guardar puedan ir a ella",
+  "已安装": "Instalado",
+  "其他文件管理器": "Otros administradores de archivos",
+  "对话框也能跳到 {0} 里打开的文件夹，先从插件商店装上对应的插件": "Los cuadros de diálogo también pueden ir a la carpeta abierta en {0}. Instala antes su plugin desde la tienda de plugins",
+  "查看插件": "Ver plugins",
+  "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "¿Quitar «{0}»? Los cuadros de diálogo ya no irán a la carpeta abierta en este administrador de archivos.",
+  "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Este plugin no tiene nada que mostrar aquí: hace que los cuadros Abrir y Guardar vayan a la carpeta abierta en otro administrador de archivos.",
+  "发给它的原文：{0}": "El texto que se le envía: {0}"
 }

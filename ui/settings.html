@@ -651,6 +651,7 @@
   .pl-tall > .pl-body > p { margin: 0 0 4px; }
   .pl-tall > .pl-body > .pl-warn { margin: 8px 0 4px; }
   .pl-tall #plToolsOn { margin-top: 8px; }
+  .pl-jump { display: flex; align-items: baseline; gap: 8px; margin-top: 12px; } .pl-jump[hidden] { display: none; }
   .pl-tall #plDoesBox:not([hidden]) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
   .pl-tall #plDoesBox > p { flex: none; margin: 4px 0 0; }
   .pl-tall #plStoreReview { margin: 0 0 4px; }
@@ -1011,6 +1012,7 @@
       <h3>文件对话框</h3>
       <div class="card"><div class="l"><span class="ic">&#xE8DA;</span><div><div class="t">对话框跳转</div><div class="s">打开或保存文件时，切到资源管理器或 Directory Opus 再切回对话框，它就跳到那里打开的文件夹；点文件夹栅栏或按 Ctrl+G 也能跳过去</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.dialogJump"></div></div>
       <div class="card child dj-demo" id="dialogJumpDemo"><div class="dj-head">怎么用</div><div class="dj-body"><div class="dj-pic" aria-hidden="true"></div><ol><li>“打开”对话框停在程序自己选的文件夹</li><li></li><li></li></ol></div></div>
+      <div class="card child" id="djManagers" hidden><div class="l"><div><div class="t">其他文件管理器</div><div class="s keep" id="djManagersHelp"></div></div></div><button id="djManagersShow">查看插件</button></div>
     </section>
 
     <section class="page" id="page-fences">
@@ -1180,7 +1182,8 @@
         <p class="caution" id="plChanged" hidden>插件目录刚刚更新了这个插件，请再看一遍它会做的事。</p>
         <div class="pl-warn" id="plDoesBox"><p>它会做：</p><ul id="plDoes"></ul><p id="plStoreReview">插件只能做这里列出的事，每个版本都经过自动检查和审查。</p></div>
         <div class="pl-warn strict" id="plSystem" hidden><p id="plSystemText"></p><p id="plSystemOff">打开“允许插件使用 Windows 底层功能”后才能用这些功能。</p></div>
-        <p id="plToolsOn" hidden>安装后会打开“小工具”开关。</p></div>
+        <p id="plToolsOn" hidden>安装后会打开“小工具”开关。</p>
+        <label class="pl-jump" id="plJump" hidden><input type="checkbox" id="plJumpOn">同时打开“对话框跳转”（设置 › 速览与搜索）。它现在是关着的，插件要靠它才能起作用。</label></div>
         <div class="btns"><button id="plCancel">取消</button><button class="accent" id="plOk"></button></div>
       </div></div>
     </section>
@@ -2274,13 +2277,15 @@
     return e;
   }
   // The tags in a plugin's row.
-  const plTags = (p) => [p.network.length && t("联网"), p.clipboard !== 'none' && t("剪贴板"), p.background && t("后台运行"),
+  const plTags = (p) => [p.network.length && t("联网"), p.clipboard !== 'none' && t("剪贴板"), p.background && t("后台运行"), p.fileManager && t("对话框跳转"),
     p.system.length && t("启动程序"), p.layer === 'web' && t("占用内存较多")].filter(Boolean);
   // What it does, in its details and its install warning: a text, or a text whose \u0001 stands
   // for the names (hosts, programs).
   function plLines(p) {
     const clip = { write: t("写入剪贴板"), read: t("读取剪贴板"), readwrite: t("读取和写入剪贴板") }[p.clipboard];
-    const d = [p.network.length && [tf("联网：{0}", '\u0001'), p.network], p.links.length && [tf("在浏览器里打开这些网站：{0}", '\u0001'), p.links],
+    const d = [p.fileManager && [tf("询问 {0} 现在打开的是哪个文件夹，“打开”和“保存”对话框就能跳到那里", '\u0001'), p.fileManager],
+      // (A local plugin has passed no review: the user sees the message itself.)
+      p.fileManager && p.token && [tf("发给它的原文：{0}", '\u0001'), [p.fileManagerAsk]], p.network.length && [tf("联网：{0}", '\u0001'), p.network], p.links.length && [tf("在浏览器里打开这些网站：{0}", '\u0001'), p.links],
       clip, p.background && t("栅栏隐藏时继续运行"), (p.folders === 'read' || p.folders === true) && t("读取你选的文件夹，只读不写"),
       p.folders === 'readwrite' && t("读写你选的文件夹（装好后由你来选）"),
       p.folders === 'any' && t("读写你选的文件夹，任何类型的文件都能写（装好后由你来选）"), p.notify && t("显示提示，发出提示音"),
@@ -2316,7 +2321,7 @@
       install: [t("安装"), () => plAsked(p)], confirm: [t("更新插件"), () => plAsked(p)],
       add: [t("添加到桌面"), () => send({ type: 'action', name: 'pluginAdd', id: p.id })],
       disabled: [plRemoveLabel(p), () => plAskUninstall(p)],
-      busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null],
+      busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null], noFence: [t("已安装"), null],
     }[p.state] || [];
     if (!text) return '';
     b.textContent = text;
@@ -2494,7 +2499,8 @@
       if (plOpening === p.id) d.classList.add('pl-opening');
       d.dataset.plugin = p.id;
       top.append(plEl('div', 'pl-title', p.name));
-      head.append(plPictureBox(p, p.name), about(top, 's'));
+      // (A file manager's plugin has no fence to show a picture of.)
+      head.append(...(p.fileManager && !p.picture ? [] : [plPictureBox(p, p.name)]), about(top, 's'));
       top.append(plButton(p));
       d.append(head, plEl('div', 't', t("它会做的事")));
       const ul = plEl('ul', 's');
@@ -2550,6 +2556,15 @@
       if (f) { f.classList.add('pl-flash'); setTimeout(() => f.classList.remove('pl-flash'), 1500); }
     }
     plAskPictures();
+    const managers = plShown.filter(p => p.fileManager), more = document.getElementById('djManagers');
+    more.hidden = !managers.length;
+    document.getElementById('djManagersHelp').textContent = tf("对话框也能跳到 {0} 里打开的文件夹，先从插件商店装上对应的插件", managers.map(p => p.name).join(t("、")));
+    document.getElementById('djManagersShow').onclick = () => {
+      for (const p of managers) plOpen.add(p.id);
+      plFocus = [managers[0].id, null];
+      showPage('tools');
+      renderPlugins();
+    };
   }
   document.getElementById('pluginsPart').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
   // A row opens with the cards' motion; it closes once its closing motion has ended.
@@ -2580,7 +2595,7 @@
     plAsk = null; plDrop = p;
     document.getElementById('plTitle').textContent = plRemoveLabel(p);
     document.getElementById('plBy').textContent = p.removalPrompt;
-    for (const id of ['plChanged', 'plDoesBox', 'plSystem', 'plToolsOn']) document.getElementById(id).hidden = true;
+    for (const id of ['plChanged', 'plDoesBox', 'plSystem', 'plToolsOn', 'plJump']) document.getElementById(id).hidden = true;
     document.getElementById('plOk').textContent = plRemoveLabel(p);
     document.getElementById('plBack').hidden = false;
     plFit();
@@ -2597,7 +2612,7 @@
     // local network); grey when it only shows content.
     const reaches = p.network.length || p.clipboard !== 'none' || p.background || p.layer === 'web' || p.system.length
       || (p.folders && p.folders !== 'none') || p.launch || p.drop.length || p.media !== 'none' || (p.apps && p.apps.length)
-      || (p.local && (p.local.loopback.length || p.local.lan.length));
+      || (p.local && (p.local.loopback.length || p.local.lan.length)) || p.fileManager;
     document.getElementById('plDoesBox').classList.toggle('plain', !reaches);
     document.getElementById('plChanged').hidden = !changed;
     document.getElementById('plTitle').textContent = p.token ? tf("加载“{0}”？", p.name) : p.state === 'confirm' ? tf("更新“{0}”？", p.name) : tf("安装“{0}”？", p.name);
@@ -2611,14 +2626,20 @@
     document.getElementById('plSystem').hidden = !p.system.length;
     plFill(document.getElementById('plSystemText'), tf("请特别注意它要启动的程序：{0}。这些程序能做你的账号能做的任何事，只在你信任它的作者时安装。", '\u0001'), p.system);
     document.getElementById('plSystemOff').hidden = !!(state.settings && state.settings.tools && state.settings.tools.allowSystem);
-    document.getElementById('plToolsOn').hidden = !!(state.settings && state.settings.tools && state.settings.tools.enabled);
-    document.getElementById('plOk').textContent = p.token ? t("加载") : p.state === 'confirm' ? t("更新插件") : t("安装并添加");
+    document.getElementById('plToolsOn').hidden = !!p.fileManager || !!(state.settings && state.settings.tools && state.settings.tools.enabled);
+    document.getElementById('plJump').hidden = !p.fileManager || p.state === 'confirm' || !!state.settings?.tools?.dialogJump;
+    document.getElementById('plJumpOn').checked = true;
+    document.getElementById('plOk').textContent = p.token ? t("加载") : p.state === 'confirm' ? t("更新插件") : p.fileManager ? t("安装") : t("安装并添加");
     document.getElementById('plBack').hidden = false;
     plFit();
     document.getElementById('plCancel').focus();
   }
   function plClose(install) {
     document.getElementById('plBack').hidden = true;
+    if (install && plAsk && !document.getElementById('plJump').hidden && document.getElementById('plJumpOn').checked) {
+      state.settings.tools.dialogJump = true;
+      commit('tools.dialogJump');
+    }
     if (plAsk?.token) {
       send({ type: 'action', name: install ? 'pluginLocalInstall' : 'pluginLocalCancel', token: plAsk.token });
       localTrigger?.focus();

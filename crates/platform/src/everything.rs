@@ -118,6 +118,15 @@ pub fn send_query(target: HWND, reply_to: HWND, kind: usize, payload: &[u8]) -> 
     ok.0 != 0 && result != 0
 }
 
+/// How many bytes a `WM_COPYDATA` this window received holds, before they are copied.
+pub fn copydata_len(lparam: isize) -> usize {
+    match lparam {
+        0 => 0,
+        // SAFETY: the system passes a COPYDATASTRUCT valid for the duration of WM_COPYDATA.
+        _ => unsafe { (*(lparam as *const COPYDATASTRUCT)).cbData as usize },
+    }
+}
+
 /// The `dwData` and the bytes of a `WM_COPYDATA` this window received (`lparam` of the message,
 /// valid only while it is handled).
 pub fn copydata(lparam: isize) -> Option<(usize, Vec<u8>)> {

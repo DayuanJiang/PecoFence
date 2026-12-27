@@ -76,6 +76,8 @@ fn manifest_details(m: &Manifest) -> serde_json::Value {
         "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
         "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
         "streams": p.streams, "mediakeys": p.mediakeys,
+        "fileManager": p.file_manager.as_ref().map(|f| &f.programs),
+        "fileManagerAsk": p.file_manager.as_ref().map(|f| &f.ask),
         "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
     })
 }
@@ -89,6 +91,11 @@ impl Installed {
     /// enough for it: a fence can run it.
     pub(super) fn usable(&self) -> bool {
         self.ready && self.disabled.is_none() && !self.newer
+    }
+
+    /// It brings a file manager to 对话框跳转 and has no fence.
+    pub(super) fn has_no_fence(&self) -> bool {
+        self.manifest.permissions.file_manager.is_some()
     }
 }
 
@@ -814,6 +821,25 @@ impl App {
         self.plugins.installed = read.installed;
         self.plugins.index = read.index;
         self.plugins.pending_retained = read.pending_retained;
+        self.sync_file_managers();
+    }
+
+    /// 对话框跳转 knows the file managers of the plugins that are installed now, a local
+    /// plugin's before one of the store.
+    pub(super) fn sync_file_managers(&self) {
+        let of = |local: bool| {
+            let mine = move |p: &&Installed| p.usable() && p.local_source == local;
+            (self.plugins.installed.values().filter(mine)).filter_map(move |p| {
+                let id = &p.manifest.id;
+                Some(crate::file_managers::Manager {
+                    plugin: id.clone(),
+                    about: p.manifest.permissions.file_manager.clone()?,
+                    dir: p.dir.clone(),
+                    log: local.then(|| self.plugins.local_log(id)),
+                })
+            })
+        };
+        crate::file_managers::set(of(true).chain(of(false)).collect());
     }
 
     pub(super) fn drop_external_registrations(&mut self) {
@@ -979,6 +1005,7 @@ impl App {
                 ..
             }) => Some(i18n::format("已下架：{0}", std::slice::from_ref(why))),
             Some(p) if p.newer => Some(i18n::text("需要更新 PecoFence").to_string()),
+            Some(p) if p.has_no_fence() => Some(i18n::text("这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。").to_string()),
             Some(p) if p.ready => None,
             // A local plugin that is listed and does not run (checked at the start, or after
             // a saved plugin.json): why, and where it is loaded again.
@@ -1177,6 +1204,7 @@ impl App {
             }
         }
         if changed {
+            self.sync_file_managers();
             self.push_settings_state();
         }
     }
@@ -1439,6 +1467,14 @@ impl App {
         first: bool,
         commands_before: Option<&[list::Command]>,
     ) {
+        if self.plugin(id).is_some_and(Installed::has_no_fence) {
+            tracing::info!(
+                id,
+                by_user,
+                "plugins: installed, a file manager without a fence"
+            );
+            return;
+        }
         if !first
             && let Some((owner, _)) = self.retention_choice(id)
             && !self.state.config.plugins.retained.contains_key(id)
@@ -1763,6 +1799,10 @@ impl App {
             };
             return i18n::format(question, &[self.plugin_name(id)]);
         }
+        if self.plugin(id).is_some_and(Installed::has_no_fence) {
+            let text = "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。";
+            return i18n::format(text, &[self.plugin_name(id)]);
+        }
         let message = match (local, notes > 0) {
             (true, false) => {
                 "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。"
@@ -1902,6 +1942,7 @@ impl App {
         if !local {
             self.plugins.reload(id);
         }
+        self.sync_file_managers();
         self.state.mark_dirty();
         self.schedule_save();
     }
@@ -2263,7 +2304,9 @@ impl App {
         if self.retention_choice(&id).is_none() {
             crate::web_plugin::keep_profile(&id);
         }
-        self.ensure_tool_on(pecofence_core::FenceTool::Script);
+        if !self.plugin(&id).is_some_and(Installed::has_no_fence) {
+            self.ensure_tool_on(pecofence_core::FenceTool::Script);
+        }
         self.start_installed_plugin(&id, &fences, true, first, commands.as_deref());
         // A fence whose plugin did not run (its folder had moved, or its plugin.json asked for
         // more than was approved) shows no page that could start again: it gets its page now.
@@ -2279,6 +2322,7 @@ impl App {
     /// editor saves in several steps, so the folder is read 0.3 s after the last of them, on
     /// a thread of its own. Called whenever the local plugins that run may have changed.
     pub(super) fn sync_local_watches(&mut self) {
+        self.sync_file_managers();
         use pecofence_platform::watcher::{DirWatcher, FsEvent};
         use std::sync::atomic::{AtomicU64, Ordering};
         let local = (self.plugins.installed.iter())
@@ -2460,11 +2504,14 @@ impl App {
                     self.plugins.ask = Some(id.to_string());
                 } else {
                     // Like the built-in examples, an install switches 小工具 on.
-                    self.ensure_tool_on(pecofence_core::FenceTool::Script);
+                    let entry = self.plugins.index.as_ref().and_then(|i| i.offer(id));
+                    if entry.is_some_and(|e| e.manifest.permissions.file_manager.is_none()) {
+                        self.ensure_tool_on(pecofence_core::FenceTool::Script);
+                    }
                     self.start_plugin_download(id, true);
                 }
             }
-            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => {
+            ("pluginAdd", Some(id)) if self.plugin(id).is_some_and(|p| !p.has_no_fence()) => {
                 self.count_plugin("plugin_fence", id, "page");
                 self.add_plugin_fence(id)
             }
@@ -2551,6 +2598,7 @@ impl App {
                     (Some(_), _) if reason.is_some() => "disabled",
                     (Some(p), _) if p.newer => "newer",
                     (Some(p), Some(o)) if list::update_kind(&p.manifest, o, app) == Update::Confirm => "confirm",
+                    (Some(p), _) if p.has_no_fence() => "noFence",
                     (Some(_), _) if self.plugin_fences(id).is_empty() => "add",
                     (Some(_), _) => "installed",
                     (None, Some(o)) if list::needs_newer_app(o, app) => "newer",

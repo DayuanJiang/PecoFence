@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod api;
 pub mod chart;
+pub mod file_manager;
 pub mod flex;
 pub mod pick;
 pub mod view;
