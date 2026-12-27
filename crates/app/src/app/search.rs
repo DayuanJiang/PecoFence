@@ -736,9 +736,9 @@ impl App {
                 self.end_peek("search match opened");
                 self.launch(item, tab, false);
             }
-            (RowKind::File { .. }, Some((p, _)), None) => {
+            (RowKind::File { .. }, Some((p, is_folder)), None) => {
                 self.end_peek("search: whole-computer result opened");
-                self.start_launch(None, p, false, None);
+                self.start_launch(None, p, is_folder, None);
             }
             _ => {}
         }
