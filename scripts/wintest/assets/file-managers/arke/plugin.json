@@ -1,0 +1,25 @@
+{
+  "id": "arke",
+  "version": "1.0.0",
+  "api": 3,
+  "layer": "light",
+  "name": {
+    "en": "Arke"
+  },
+  "description": {
+    "en": "Open and Save dialogs go to the folder open in Arke, as they do with File Explorer."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.6.0",
+  "permissions": {
+    "fileManager": {
+      "window": "ArkeWindow",
+      "programs": [
+        "arke.exe",
+        "powershell.exe"
+      ],
+      "message": 1162564161,
+      "ask": "{\"v\":1,\"cmd\":\"state\",\"selection\":false}"
+    }
+  }
+}

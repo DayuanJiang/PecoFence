@@ -1308,5 +1308,14 @@
   "所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角": "Questa misura vale per tutti i riquadri; «Segui il tema» usa gli angoli del tema",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Questa vista usa contenitori: plugin.json deve indicare minPecoFence 0.5.7.",
   "这部分显示不了：{0}": "Questa parte non può essere mostrata: {0}",
-  "共享": "Condividi"
+  "共享": "Condividi",
+  "同时打开“对话框跳转”（设置 › 速览与搜索）。它现在是关着的，插件要靠它才能起作用。": "Attiva anche «Salto di cartella nelle finestre di dialogo» (Impostazioni › Vista rapida e ricerca). Ora è disattivato e il plugin funziona solo con esso.",
+  "询问 {0} 现在打开的是哪个文件夹，“打开”和“保存”对话框就能跳到那里": "Chiede a {0} quale cartella è aperta, così le finestre Apri e Salva possono andarci",
+  "已安装": "Installato",
+  "其他文件管理器": "Altri file manager",
+  "对话框也能跳到 {0} 里打开的文件夹，先从插件商店装上对应的插件": "Le finestre di dialogo possono andare anche alla cartella aperta in {0}. Installa prima il suo plugin dal negozio dei plugin",
+  "查看插件": "Mostra i plugin",
+  "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "Rimuovere «{0}»? Le finestre di dialogo non andranno più alla cartella aperta in questo file manager.",
+  "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Questo plugin non ha nulla da mostrare qui: porta le finestre Apri e Salva alla cartella aperta in un altro file manager.",
+  "发给它的原文：{0}": "Il testo che gli viene inviato: {0}"
 }

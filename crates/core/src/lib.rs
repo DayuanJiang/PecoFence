@@ -5,6 +5,7 @@ pub mod brand;
 pub mod config_store;
 pub mod date_group;
 pub mod everything;
+pub mod file_manager;
 pub mod folder_write;
 pub mod found_layout;
 pub mod geometry;
