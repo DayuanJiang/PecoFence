@@ -1211,3 +1211,5 @@ ZIP build, put its folder on `PATH` (see *Install and PATH*) so the agent can ca
 by name (and a permission rule such as Claude Code's `Bash(pecofence-cli:*)` matches it). You can
 also copy the short AGENTS.md snippet at the end of the guide into your project's `AGENTS.md`.
 `pecofence-cli describe` prints the machine-readable catalog the guide refers to.
+
+For a fence docked at the top or at either side, `fence set <fence> keepRolledAboveWindows true` keeps the rolled strip above normal windows. The option defaults to false.

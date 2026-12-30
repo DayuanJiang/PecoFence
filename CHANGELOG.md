@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Docked fences can stay above normal windows when rolled up. Enable the per-fence option under Settings › Fences › Behavior. It is off by default.
+
 - Plugins can have buttons in the settings of each fence and show a file in File Explorer (GitHub #376 by @LunaticGhoulPiano). A button (`"type": "action"`) is an event for the plugin of that fence. `pf.data.reveal` and `pf.folder.reveal` open File Explorer with one of the plugin's own files selected, or a file of a folder the user picked for it, and need a click. `pf.data.writeBytes` and `readBytes` keep a picture or another file with the plugin's data. Nothing changes for the plugins there are. For plugin authors: [docs/PLUGIN-DATA.md](docs/PLUGIN-DATA.md).
   - `pf.folder.writeBytes` with something that is no text (0.5.1 to 0.5.7) is refused. It emptied the file.
   - Desktop test: the new steps file `plugin-data.ps1` (the line `plugin-data`).

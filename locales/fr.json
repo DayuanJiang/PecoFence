@@ -1318,5 +1318,7 @@
   "查看插件": "Voir les plugins",
   "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "Retirer « {0} » ? Les boîtes de dialogue n’iront plus au dossier ouvert dans ce gestionnaire de fichiers.",
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Ce plugin n’a rien à afficher ici : il fait aller les boîtes Ouvrir et Enregistrer au dossier ouvert dans un autre gestionnaire de fichiers.",
-  "发给它的原文：{0}": "Le texte qui lui est envoyé : {0}"
+  "发给它的原文：{0}": "Le texte qui lui est envoyé : {0}",
+  "收起时保持置顶": "Garder au premier plan une fois repliée",
+  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开": "Une zone ancrée reste devant les fenêtres normales une fois repliée et peut se déployer au survol"
 }

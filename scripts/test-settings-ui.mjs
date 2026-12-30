@@ -1368,6 +1368,19 @@ async function runTests() {
     toggle.click();
     await settle();
   });
+  await test('Keeping a rolled fence above windows is opt-in and goes to the selected fence', async () => {
+    doc.querySelector('[data-page=fences]').click();
+    pickFence(doc, 'fence-a');
+    const toggle = doc.querySelector('[data-fence=keepRolledAboveWindows]');
+    assert(toggle.getAttribute('aria-checked') === 'false', 'An older fence starts pinned');
+    toggle.click();
+    await settle();
+    const message = frame.contentWindow.testMessages.filter(m => m.type === 'setFence').at(-1);
+    assert(message.id === 'fence-a' && message.prop === 'keepRolledAboveWindows' && message.value === true, 'The pin change was not sent to the selected fence');
+    assert(toggle.getAttribute('aria-checked') === 'true', 'The pin did not survive the host refresh');
+    toggle.click();
+    await settle();
+  });
   await test('Docking at the left or right edge is a list below docking at the top; not for the desktop-like 「桌面」', async () => {
     doc.querySelector('[data-page=fences]').click();
     pickFence(doc, 'fence-a');

@@ -685,6 +685,13 @@ impl App {
         };
         let before = logged.then(|| saved(&self.state)).flatten();
         self.record_bounds_quietly(id, rect, rolled, expanded);
+        if self
+            .state
+            .fence(id)
+            .is_some_and(|f| f.keep_rolled_above_windows)
+        {
+            self.sync_rolled_front();
+        }
         if let Some(from) = before
             && let Some(to) = saved(&self.state)
             && from != to

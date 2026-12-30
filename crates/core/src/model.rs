@@ -1744,6 +1744,9 @@ pub struct Fence {
     /// While docked at the top, raise this window above normal windows on pointer hover.
     #[serde(default)]
     pub raise_on_hover: bool,
+    /// Keep the strip of a collapsed edge fence above ordinary windows.
+    #[serde(default)]
+    pub keep_rolled_above_windows: bool,
     /// With `expand_upward`: the bottom edge is the one that stays put (it last opened upward);
     /// its title row sits at the bottom of `geometry` instead of at the top, rolled up and open.
     #[serde(default)]
@@ -1835,6 +1838,7 @@ impl Fence {
             hide_when_empty: false,
             expand_upward: false,
             raise_on_hover: false,
+            keep_rolled_above_windows: false,
             bottom_anchored: false,
             dock: None,
             dock_y: 0.0,
@@ -2126,6 +2130,7 @@ struct TabPlacement {
     expand_upward: bool,
     bottom_anchored: bool,
     raise_on_hover: bool,
+    keep_rolled_above_windows: bool,
     dock: (Option<HorizontalAnchor>, f32),
 }
 
@@ -2143,6 +2148,7 @@ impl TabPlacement {
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
             raise_on_hover: fence.raise_on_hover,
+            keep_rolled_above_windows: fence.keep_rolled_above_windows,
             dock: (fence.dock, fence.dock_y),
         }
     }
@@ -2158,6 +2164,7 @@ impl TabPlacement {
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
         fence.raise_on_hover = self.raise_on_hover;
+        fence.keep_rolled_above_windows = self.keep_rolled_above_windows;
         (fence.dock, fence.dock_y) = self.dock;
     }
 }
@@ -2212,6 +2219,7 @@ impl Layout {
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
                         fence.raise_on_hover = group.raise_on_hover;
+                        fence.keep_rolled_above_windows = group.keep_rolled_above_windows;
                         (fence.dock, fence.dock_y) = group.dock;
                     }
                 } else {
@@ -3325,14 +3333,20 @@ mod tests {
         let fence = Fence::new("Drawer", FenceKind::Virtual, note_geo());
         let mut old = serde_json::to_value(&fence).unwrap();
         old.as_object_mut().unwrap().remove("raiseOnHover");
+        old.as_object_mut()
+            .unwrap()
+            .remove("keepRolledAboveWindows");
         let mut restored: Fence = serde_json::from_value(old).unwrap();
         assert!(!restored.raise_on_hover);
+        assert!(!restored.keep_rolled_above_windows);
 
         restored.raise_on_hover = true;
+        restored.keep_rolled_above_windows = true;
         let saved = serde_json::to_value(&restored).unwrap();
         assert_eq!(saved["raiseOnHover"], true);
         let restored: Fence = serde_json::from_value(saved).unwrap();
         assert!(restored.raise_on_hover);
+        assert!(restored.keep_rolled_above_windows);
     }
 
     /// A fence that is not docked writes no `dock` field, so files of users who never dock one

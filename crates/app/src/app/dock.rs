@@ -370,9 +370,33 @@ impl App {
         self.sync_dock_edges();
     }
 
+    /// Keep docked strips in front, including while a hover temporarily opens the fence.
+    pub(super) fn sync_rolled_front(&self) {
+        let mut windows: Vec<_> = self
+            .state
+            .fences()
+            .iter()
+            .filter(|f| f.tab_host.is_none() && f.keep_rolled_above_windows)
+            .filter_map(|f| {
+                let w = self.fences.get(&f.id)?;
+                let r = self.state.fence_px_rect(f);
+                let docked = f.dock.is_some()
+                    || self
+                        .work_area_at((r.left + r.right) / 2, r.top)
+                        .is_some_and(|area| r.top == area.top);
+                (docked && (w.rests_rolled() || w.hover_expanded())).then(|| w.hwnd())
+            })
+            .collect();
+        windows.sort_unstable_by_key(|hwnd| hwnd.0 as isize);
+        if let Some(anchor) = self.anchor.borrow_mut().as_mut() {
+            anchor.set_rolled_front(windows);
+        }
+    }
+
     /// What notices the pointer at the edge lies over each strip whose fence opens above other
     /// windows (悬停展开时显示在窗口前面).
     pub(super) fn sync_dock_edges(&mut self) {
+        self.sync_rolled_front();
         let roll_up = &self.state.config.settings.roll_up;
         let hovers = roll_up.hover_peek && !roll_up.click_to_expand;
         let want: HashMap<FenceId, RECT> = (self.state.host_fences().iter())

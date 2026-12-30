@@ -866,6 +866,7 @@ pub enum Command {
     DockEdgeRested(FenceId),
     /// A docked fence was shown or hidden.
     DockedShown,
+    RolledFrontChanged,
     /// A zoom ended (`fence_window/zoom.rs`): the fence's auto height, which waited, is
     /// measured again.
     ZoomEnded(FenceId),
