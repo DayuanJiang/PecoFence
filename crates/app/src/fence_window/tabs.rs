@@ -95,6 +95,21 @@ pub(super) fn hover_switch_target(
     hovered.filter(|&i| enabled && !renaming && n > 1 && i < n && i != active)
 }
 
+/// The wheel switched a tab while the pointer was on strip index `at_wheel`, and the pointer is
+/// on `now`, `moved` pixels from there. The move must not switch the tab while the pointer is
+/// still on the same tab, or no further than the `slop` of a hand that shakes (on the line
+/// between two tabs, or in the gap there). Both indices are looked up in the strip as it stands
+/// now, which the switch may have scrolled.
+pub(super) fn wheel_holds_tab_hover(
+    at_wheel: Option<usize>,
+    now: Option<usize>,
+    moved: (i32, i32),
+    slop: (i32, i32),
+) -> bool {
+    let shaking = moved.0.abs() <= slop.0 && moved.1.abs() <= slop.1;
+    shaking || (at_wheel.is_some() && at_wheel == now)
+}
+
 /// The wait before the hover switch: the hover delay of 「悬停等待时间」 (`full`), or the short wait
 /// once a hover has switched a tab of the strip (`quick`).
 pub(super) fn tab_hover_wait_ms(full: u32, quick: bool) -> u32 {
@@ -305,6 +320,32 @@ pub(super) fn scroll_to_show(scroll: f32, x: f32, w: f32, room: f32, max: f32) -
 }
 
 impl FenceViewState {
+    /// After the wheel switched a tab: whether the pointer (at `x`, `y`, on tab `tab`) still
+    /// rests where it was. Once it has gone to another tab or off the tabs, hovering switches
+    /// again.
+    pub(super) fn tab_hover_held_by_wheel(&mut self, x: i32, y: i32, tab: Option<usize>) -> bool {
+        let Some((wx, wy)) = self.tab_wheel_at else {
+            return false;
+        };
+        let held = wheel_holds_tab_hover(
+            self.tab_at(wx, wy),
+            tab,
+            (x - wx, y - wy),
+            window::drag_threshold(),
+        );
+        if !held {
+            tracing::debug!(
+                from_x = wx,
+                from_y = wy,
+                x,
+                y,
+                "tab hover: the pointer moved on after the wheel, hovering switches again"
+            );
+            self.tab_wheel_at = None;
+        }
+        held
+    }
+
     /// Keeps the short hover wait while the pointer is on the tabs (`on_tab`) and for
     /// `TAB_HOVER_NEXT_KEEP` after it left them.
     pub(super) fn note_tab_strip_pointer(&mut self, on_tab: bool) {

@@ -2323,6 +2323,24 @@ fn hover_switches_only_to_another_tab() {
     assert_eq!(hover_switch_target(None, 0, 3, true, false), None);
 }
 
+/// The wheel moved the strip on to another tab: the tab the pointer still rests on is not
+/// switched back to (GitHub #374), nor is its neighbour by a hand that shakes on the line
+/// between the two. A real move to another tab, or off the tabs, ends that.
+#[test]
+fn the_wheel_holds_the_hover_switch_on_the_tab_under_the_pointer() {
+    let slop = (4, 4);
+    let holds = |at, now, moved| wheel_holds_tab_hover(at, now, moved, slop);
+    assert!(holds(Some(0), Some(0), (0, 0)));
+    assert!(holds(Some(0), Some(0), (40, 0)), "anywhere on the tab");
+    assert!(holds(Some(0), Some(1), (1, 0)) && holds(Some(1), Some(0), (-4, 4)));
+    assert!(!holds(Some(0), Some(1), (5, 0)) && !holds(Some(0), Some(1), (0, -5)));
+    assert!(!holds(Some(0), None, (0, 30)));
+    // In the gap between two tabs, and over the title beside them: a real move to a tab is a
+    // hover as ever.
+    assert!(holds(None, Some(1), (3, 0)));
+    assert!(!holds(None, Some(1), (5, 0)) && !holds(None, None, (30, 0)));
+}
+
 #[test]
 fn hover_switch_waits_less_after_the_first_one() {
     // The first tab waits the hover delay of 「悬停等待时间」; the tabs after it the short wait.

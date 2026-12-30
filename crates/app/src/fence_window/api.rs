@@ -395,6 +395,7 @@ impl FenceWindow {
             wheel_plugin_accum: (None, 0),
             tab_hover_switch: None,
             tab_hover_quick: false,
+            tab_wheel_at: None,
             tab_strip_left: None,
             tab_swap_at_once: false,
             place_next_items: false,

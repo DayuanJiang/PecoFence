@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The wheel over the tabs of a fence switches them again while 「鼠标悬停时切换标签页」 is on (GitHub #374, 0.5.7 and earlier). Each notch showed the next tab, and the first small move of the pointer switched back to the tab it was still on, 50 ms later, so the tabs only flickered. After a turn of the wheel the tab under the pointer is left alone until the pointer has gone to another tab or off the tabs; then hovering switches as before.
 - Plugins can have buttons in the settings of each fence and show a file in File Explorer (GitHub #376 by @LunaticGhoulPiano). A button (`"type": "action"`) is an event for the plugin of that fence. `pf.data.reveal` and `pf.folder.reveal` open File Explorer with one of the plugin's own files selected, or a file of a folder the user picked for it, and need a click. `pf.data.writeBytes` and `readBytes` keep a picture or another file with the plugin's data. Nothing changes for the plugins there are. For plugin authors: [docs/PLUGIN-DATA.md](docs/PLUGIN-DATA.md).
   - `pf.folder.writeBytes` with something that is no text (0.5.1 to 0.5.7) is refused. It emptied the file.
   - Desktop test: the new steps file `plugin-data.ps1` (the line `plugin-data`).
