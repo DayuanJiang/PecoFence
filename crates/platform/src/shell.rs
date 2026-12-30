@@ -2019,8 +2019,24 @@ unsafe fn hbitmap_to_bgra(hbitmap: HBITMAP, max_px: u32) -> Result<ShellImage> {
             HPALETTE::default(),
             WICBitmapUsePremultipliedAlpha,
         )?;
-        let mut image = wic_to_bgra(&factory, wic.cast()?, max_px)?;
+        let source: IWICBitmapSource = wic.cast()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        source.GetSize(&mut w, &mut h).ok()?;
+        let mut image = wic_to_bgra(&factory, source, 0)?;
         premultiply_if_straight(&mut image.bgra);
+        if fit_within(w, h, max_px).is_some() {
+            // Scale only after premultiplying so straight-alpha icons do not bleed transparent
+            // RGB into their anti-aliased edges during minification.
+            let premul = factory.CreateBitmapFromMemory(
+                image.width,
+                image.height,
+                &GUID_WICPixelFormat32bppPBGRA,
+                image.width * 4,
+                image.bgra.len() as u32,
+                image.bgra.as_ptr(),
+            )?;
+            image = wic_to_bgra(&factory, premul.cast()?, max_px)?;
+        }
         Ok(image)
     }
 }

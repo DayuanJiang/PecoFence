@@ -1,6 +1,7 @@
 //! GPU bitmap cache: CPU `Image`s uploaded once per D2D device and reused across frames.
 
 use crate::backdrop::{Image, MonitorBackdrop};
+use crate::gpu_bindings as b;
 use crate::stack::RenderStack;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -10,6 +11,8 @@ use windows_core::{Interface, Result};
 #[derive(Default)]
 pub struct BitmapCache {
     map: HashMap<String, Bitmap>,
+    /// Native Direct2D bitmaps (icons, badges) drawn with explicit interpolation modes.
+    native: HashMap<String, b::ID2D1Bitmap1>,
     /// Linear gradient brushes by what they were made from (`linear_gradient`).
     gradients: HashMap<Vec<u32>, Rc<LinearGradient>>,
     /// What `linear_gradient` was asked for and has no brush kept for (the newest last).
@@ -38,6 +41,48 @@ impl BitmapCache {
         }
         let bitmap = session.create_bitmap(&image.bgra, image.width, image.height)?;
         self.map.insert(key.to_string(), bitmap.clone());
+        Ok(bitmap)
+    }
+
+    /// Returns the cached native Direct2D bitmap for `key`, uploading `image` on first use.
+    pub(crate) fn get_or_upload_native(
+        &mut self,
+        session: &DrawingSession<'_>,
+        key: &str,
+        image: &Image,
+    ) -> Result<b::ID2D1Bitmap1> {
+        if let Some(bmp) = self.native.get(key) {
+            return Ok(bmp.clone());
+        }
+        let context: b::ID2D1DeviceContext = session.raw().cast()?;
+        let pitch = image
+            .width
+            .checked_mul(4)
+            .ok_or_else(|| windows_core::Error::from_hresult(windows_core::HRESULT(-2147024809)))?;
+        let properties = b::D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: b::D2D1_PIXEL_FORMAT {
+                format: b::DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: b::D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: b::D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        // SAFETY: `context` is the live draw context and `image.bgra` holds `width * height * 4`
+        // premultiplied BGRA bytes (checked by `Image`).
+        let bitmap = unsafe {
+            context.CreateBitmap(
+                b::D2D_SIZE_U {
+                    width: image.width,
+                    height: image.height,
+                },
+                Some(image.bgra.as_ptr().cast()),
+                pitch,
+                &properties,
+            )?
+        };
+        self.native.insert(key.to_string(), bitmap.clone());
         Ok(bitmap)
     }
 
@@ -94,21 +139,25 @@ impl BitmapCache {
     /// Drops every bitmap whose key starts with `prefix` (an icon key at any size / variant).
     pub fn remove_prefix(&mut self, prefix: &str) {
         self.map.retain(|k, _| !k.starts_with(prefix));
+        self.native.retain(|k, _| !k.starts_with(prefix));
     }
 
     pub fn remove(&mut self, key: &str) {
         self.map.remove(key);
+        self.native.remove(key);
     }
 
     /// Keeps the keyed bitmaps `keep` accepts (wallpaper uploads are not keyed).
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.map.retain(|k, _| keep(k));
+        self.native.retain(|k, _| keep(k));
     }
 
     /// Drops the keyed bitmaps (icons, crops) but keeps wallpaper uploads: those are keyed
     /// by their backdrop set and cost a full decode to redo once their pixels are released.
     pub fn clear_keyed(&mut self) {
         self.map.clear();
+        self.native.clear();
         self.gradients.clear();
         self.gradients_seen.clear();
     }
@@ -145,6 +194,7 @@ impl BitmapCache {
     /// Drops everything (e.g. after device loss).
     pub fn clear(&mut self) {
         self.map.clear();
+        self.native.clear();
         self.glass_wallpaper.clear();
     }
 
@@ -153,6 +203,6 @@ impl BitmapCache {
     }
 
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.map.len() + self.native.len()
     }
 }
