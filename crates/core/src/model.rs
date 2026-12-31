@@ -576,6 +576,9 @@ pub struct PeekSettings {
     /// shortcut turns this off.
     #[serde(default)]
     pub double_ctrl: bool,
+    /// Let double Ctrl open Peek while Windows reports a full-screen program in front.
+    #[serde(default)]
+    pub allow_fullscreen_double_ctrl: bool,
     /// 打开速览时显示搜索框 (linux.do 3135080): every Peek opens with the empty search box, as
     /// one by `doubleCtrl` does. Off, as up to 0.5.6: the box comes with the first letter typed.
     #[serde(default = "default_true")]
@@ -590,6 +593,7 @@ impl Default for PeekSettings {
             hotkey: PeekHotkey::CtrlAltSpace,
             custom_hotkey: None,
             double_ctrl: false,
+            allow_fullscreen_double_ctrl: false,
             show_search: true,
         }
     }
@@ -3890,6 +3894,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(v020.custom_hotkey, None);
+        assert!(!v020.allow_fullscreen_double_ctrl);
         assert_eq!(v020.chosen_hotkey().to_string(), "Win+Space");
         // Text that is no usable shortcut leaves `hotkey` in charge.
         for text in ["Ctrl+Space", "Win+L", "Ctrl+Alt+", "nonsense", ""] {

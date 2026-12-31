@@ -1001,6 +1001,7 @@
             <button type="button" class="hotkey-box" id="peekHotkey" aria-labelledby="peekHotkeyTitle peekHotkeyKeys" aria-describedby="peekHotkeyHelp"><span class="keys" id="peekHotkeyKeys"></span><span class="ic">&#xE70F;</span></button>
             <label class="hotkey-win"><input type="checkbox" id="peekHotkeyWin">包含 Win 键</label>
           </div></div>
+        <div class="card child" id="peekFullscreenCard" hidden><div class="l"><div class="t">全屏时也允许双击 Ctrl 打开速览</div></div><div class="toggle" role="switch" tabindex="0" data-bind="peek.allowFullscreenDoubleCtrl"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE708;</span><div><div class="t">速览时调暗背景</div><div class="s">栅栏之外的区域变暗，更容易看清</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="peek.dim"></div></div>
       <h3>搜索</h3>
@@ -2759,7 +2760,7 @@
     if (!p) return null;
     const shown = p.active || p.chosen;
     let help = '', tone = '';
-    if (!peekCustom && state.settings.peek.doubleCtrl) help = t("快速按两下 Ctrl 打开速览，直接带搜索框；再按两下关闭。全屏的游戏或视频在前面时不响应");
+    if (!peekCustom && state.settings.peek.doubleCtrl) help = t("快速按两下 Ctrl 打开速览，直接带搜索框；再按两下关闭");
     else if (on && !p.active) { help = tf("{0} 和备用的组合都已被占用，请换一个", p.chosen.label); tone = 'error'; }
     else if (on && !sameKey(p.active, p.chosen)) { help = tf("{0} 已被占用，现在使用 {1}", p.chosen.label, p.active.label); tone = 'caution'; }
     else if (!peekCustom) help = t("也可以选“双击 Ctrl”，或者选“自定义…”按下别的组合键");
@@ -2773,6 +2774,7 @@
     document.getElementById('peekHotkeyCard').classList.toggle('disabled', !on);
     if (!on) peekCustom = false;
     reveal(document.getElementById('peekHotkeyEdit'), peekCustom);
+    reveal(document.getElementById('peekFullscreenCard'), on && double && !peekCustom);
     peekRecorder.render();
     const choices = p.presets.map(k => [keyValue(k), k.keys.join(' + ')]);
     if (!p.presets.some(k => sameKey(k, p.chosen))) choices.push([keyValue(p.chosen), p.chosen.keys.join(' + ')]);
