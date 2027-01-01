@@ -459,6 +459,19 @@ $r = PfJson fence create --tool clock --title Clock
 $cid = "$($r.fence.id)"
 Check 'fence create --tool clock makes a clock' ($cid -ne '') "id=$cid"
 ClockChecks 'cli' $cid
+# GitHub #377: a tool has no icon cells. Keep other edges out of this drag.
+Pf settings set snapping.enabled false | Out-Null
+Pf settings set snapping.sizeToCells true | Out-Null
+Start-Sleep -Milliseconds 600
+$before = DumpOf 'Clock'
+$c = CornerPt $before
+DragTo $c[0] $c[1] ($c[0] + 117) ($c[1] + 73) 20
+$w = DumpOf 'Clock'
+$dx = $w.r - $before.r
+$dy = $w.b - $before.b
+Check 'the clock follows both dragged edges with whole cells on' ([math]::Abs($dx - 117) -le 2 -and [math]::Abs($dy - 73) -le 2) "dragged 117,73 px, grew $dx,$dy"
+Pf settings set snapping.sizeToCells false | Out-Null
+Pf settings set snapping.enabled true | Out-Null
 Pf fence resize $cid --w 420 --h 240 | Out-Null
 Start-Sleep -Milliseconds 800
 $beforeQuit = ClockText (DumpOf 'Clock')
