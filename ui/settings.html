@@ -245,6 +245,9 @@
      the thumb's centre, whose travel stops 10 px short of either end. The labelled ticks and
      the value bubble are positioned out of the flow, so a drag never moves the row. */
   .slider { max-width: 100%; }
+  .icon-size { display: flex; align-items: flex-start; gap: 8px; max-width: 100%; }
+  .icon-size .slider { min-width: 0; }
+  .icon-size input[type=number] { flex: none; min-width: 0; width: 76px; }
   .slider-track { position: relative; width: 300px; max-width: 100%; padding-bottom: 14px; }
   .slider input { position: relative; z-index: 1; display: block; width: 100%; height: 32px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
   .slider input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fill, 0), var(--control-strong) var(--fill, 0)); }
@@ -914,7 +917,8 @@
         <select data-bind="idleOpacity"><option value="1">不淡化</option><option value="0.7">70%</option><option value="0.45">45%</option><option value="0.25">25%</option></select></div>
       <h3>图标</h3>
       <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">默认图标大小</div><div class="s">新建栅栏时使用，每个栅栏可在“栅栏”页或右键菜单中单独设置</div></div></div>
-        <div class="slider"><input type="range" id="iconSize" data-bind="iconSize"></div></div>
+        <div class="icon-size"><div class="slider"><input type="range" id="iconSize" data-bind="iconSize"></div>
+          <input type="number" id="iconSizeValue" inputmode="numeric"></div></div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t" id="iconTintTitle">图标着色</div></div></div>
           <div class="swatches" id="iconTintSwatches" role="radiogroup" aria-labelledby="iconTintTitle"></div>
@@ -1070,7 +1074,8 @@
         <div class="card child"><div class="l"><div><div class="t">文件夹优先</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="foldersFirst"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">图标大小</div><div class="s">也可以在栅栏内按住 Ctrl 滚动鼠标滚轮</div></div></div>
-        <div class="slider"><input type="range" id="fenceIconSize" data-fence="iconSize"></div></div>
+        <div class="icon-size"><div class="slider"><input type="range" id="fenceIconSize" data-fence="iconSize"></div>
+          <input type="number" id="fenceIconSizeValue" inputmode="numeric"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xF0E2;</span><div><div class="t">图标间距</div><div class="s">图标之间的距离，以“标准”为基准</div></div></div>
         <div class="slider"><input type="range" id="fenceSpacing" data-fence="spacingPx"></div></div>
       <div class="card" id="fenceNameLines"><div class="l"><span class="ic">&#xE8C1;</span><div><div class="t">图标名称</div><div class="s">不显示时只显示图标，鼠标悬停在图标上可以看到名称</div></div></div>
@@ -1285,7 +1290,7 @@
   const EDITOR = window.PECOFENCE_MODE === 'smartEditor';
   if (EDITOR) document.body.classList.add('se-only');
 
-  // Wires the range input of a .slider and returns { input, value, set(value, force), onInput,
+  // Wires the range input of a .slider and returns { input, value, set(value, force, different), onInput,
   // onChange }. A dragged thumb closer than `snap` to a tick lands on it. Arrow keys move by
   // `step` and Page Up / Down by four steps, both without the snap. A drag, or a run of keys,
   // is one gesture: onInput gets its values, at most one per `liveMs`, and onChange the final
@@ -1296,7 +1301,7 @@
   // gesture, nor for half a second after one when the host repeats a value the gesture sent.
   // set(value, true) switches subject (another fence) and drops a gesture. A gesture that already
   // sent values first gets its onChange, which still belongs to the old subject.
-  function slider(input, { min, max, step = 1, ticks = [], snap = 0, liveMs = 0, value = String, name = () => '', tick = name }) {
+  function slider(input, { min, max, number, step = 1, ticks = [], snap = 0, liveMs = 0, value = String, name = () => '', tick = name }) {
     const track = document.createElement('div'), marks = document.createElement('div'), bubble = document.createElement('span');
     track.className = 'slider-track'; marks.className = 'slider-ticks'; bubble.className = 'slider-bubble';
     bubble.setAttribute('aria-hidden', 'true');
@@ -1334,8 +1339,10 @@
     const begin = g => { gesture = g; track.classList.toggle('live', !!g); };
     const quantize = v => Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
     const snapped = v => ticks.find(t => Math.abs(v - t) < snap) ?? quantize(v);
+    let editing = false, mixed = false;
     const show = v => {
       control.value = v;
+      if (number && !editing) number.value = mixed && v === base ? '' : v;
       input.value = v;
       input.style.setProperty('--fill', at(v));
       bubble.style.left = at(v);
@@ -1377,6 +1384,8 @@
     input.addEventListener('input', () => {
       if (orphan) { input.value = control.value; return; }
       if (!gesture) begin('drag');
+      // A track click sends input before the number loses focus. The click wins.
+      editing = false;
       show(snapped(Number(input.value)));
       live();
     });
@@ -1398,7 +1407,29 @@
       clearTimeout(keyTimer); keyTimer = setTimeout(finish, 500);
     });
     for (const type of ['keyup', 'blur']) input.addEventListener(type, () => { if (gesture === 'keys') finish(); });
-    control.set = (v, force) => {
+    if (number) {
+      Object.assign(number, { min, max, step });
+      // Keep a partial entry across host refreshes, but never take it to another fence.
+      number.oninput = () => { editing = true; };
+      number.onkeydown = e => {
+        if (e.isComposing) return;
+        if (e.key === 'Escape') { e.stopPropagation(); editing = false; number.blur(); }
+        if (e.key === 'Enter') number.blur();
+      };
+      number.onblur = () => {
+        const typed = number.valueAsNumber;
+        const apply = editing && Number.isFinite(typed);
+        editing = false;
+        if (!apply) { number.value = mixed ? '' : control.value; return; }
+        const next = quantize(typed);
+        if (!mixed && next === control.value) { number.value = next; return; }
+        mixed = false;
+        base = emitted = next;
+        show(next);
+        control.onChange?.(next);
+      };
+    }
+    control.set = (v, force, different = false) => {
       if (force) {
         if (gesture && trail.length) control.onChange?.(control.value);
         clearTimeout(timer); clearTimeout(keyTimer); timer = keyTimer = 0;
@@ -1406,6 +1437,8 @@
       } else if (gesture || (v !== control.value && hold && performance.now() < hold.until && hold.values.has(v))) {
         return;
       }
+      if (force) editing = false;
+      mixed = different;
       base = emitted = v;
       ticks.forEach((tv, i) => { marks.children[i].firstChild.textContent = tick(tv); });
       show(v);
@@ -1416,6 +1449,7 @@
   // Icon sizes: any multiple of 4 from 24 to 128 (layout::is_icon_size). The ticks are the fence
   // menu's four sizes, under short names; the bubble and screen readers use the menu's names.
   const iconSizeSlider = (input, liveMs) => slider(input, {
+    number: document.getElementById(input.id + 'Value'),
     min: 24, max: 128, step: 4, ticks: [32, 48, 64, 96], snap: 4, liveMs,
     name: v => ({ 32: t("小图标"), 48: t("中等图标"), 64: t("较大图标"), 96: t("大图标") })[v],
     tick: v => ({ 32: t("图标大小\x04小"), 48: t("图标大小\x04中"), 64: t("图标大小\x04较大"), 96: t("图标大小\x04大") })[v],
@@ -1680,6 +1714,7 @@
     const card = el.closest('.card'), title = card.querySelector('.t'), help = card.querySelector('.s');
     title.id = 'setting-title-' + i;
     el.setAttribute('aria-labelledby', title.id);
+    card.querySelector('.icon-size input[type=number]')?.setAttribute('aria-labelledby', title.id);
     if (help) { help.id = 'setting-help-' + i; el.setAttribute('aria-describedby', help.id); }
   });
   // A line behind its mark describes every control of its row (a button's row had none).
@@ -3226,6 +3261,7 @@
     const body = document.getElementById('fenceBody');
     for (const c of body.querySelectorAll('.scope-hidden')) c.classList.remove('scope-hidden');
     for (const m of body.querySelectorAll('.fence-mixed-indicator, option[data-mixed]')) m.remove();
+    document.getElementById('fenceIconSizeValue').setAttribute('aria-describedby', fenceIconSize.input.getAttribute('aria-describedby'));
     // The bar above the settings: shown while several fences are edited, it names them.
     document.getElementById('fenceScopeBar').hidden = !batch;
     if (!f) { ringFence(); return; }
@@ -3451,7 +3487,7 @@
         // changed: a state that arrives during a drag leaves the drag alone. No live ticks: the
         // fences get the value once, at the release.
         const slider = fenceSliders.get(el), key = 'several ' + targets.map(f => f.id).join(' ');
-        slider.set(value, slider.fence !== key);
+        slider.set(value, slider.fence !== key, mixed);
         if (mixed) el.setAttribute('aria-valuetext', t("不同设置"));
         slider.fence = key;
         slider.onInput = null;
@@ -3466,6 +3502,10 @@
         const label = document.createElement('div');
         label.className = 'fence-mixed-indicator';
         label.textContent = notes.join(' · ');
+        if (prop === 'iconSize') {
+          label.id = 'iconSizeNote';
+          document.getElementById('fenceIconSizeValue').setAttribute('aria-describedby', el.getAttribute('aria-describedby') + ' ' + label.id);
+        }
         (card.querySelector('.l .t')?.parentElement || card.querySelector('.l')).append(label);
       }
     }
