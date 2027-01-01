@@ -14,6 +14,7 @@
   - For plugin authors: `permissions.fileManager` in `plugin.json` names the file manager's window, its program files and the question that PecoFence sends to the window (`WM_COPYDATA`); `pf.fileManager.folder(fn)` in `main.js` reads the folder from the answer. Such a plugin can do nothing else, needs `minPecoFence` 0.6.0, and asks the user again when an update changes the window, the programs or the question. A path that is not in the answer is not taken. `pecofence-plugin-check` tries `main.js` on the real answers in the plugin's README.
   - The log says which plugin's window was noted, how long the answer took and why there was no folder (`dialog jump: folder read by a plugin`, `dialog jump: folder not read by a plugin`).
   - For the desktop tests: the new steps files `dialog-jump-managers.ps1` (the line `dialog-jump-plugin`, and by hand `dialog-jump-arke` and `dialog-jump-arke-admin`, which need Arke) and `dialog-jump-plugin-install.ps1` (a debug build).
+- When the Liquid Glass hint offers real-time wallpaper, turn it on right there without scrolling to the switch (GitHub #399).
 
 ## 0.5.7
 

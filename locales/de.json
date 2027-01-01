@@ -1091,6 +1091,7 @@
   "保留 Liquid Glass": "Liquid Glass behalten",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "Das Bild des Hintergrunds von {0} lässt sich nicht lesen, deshalb sind Liquid-Glass-Bereiche im Moment halbdurchsichtiges Glas ohne Lichtbrechung. Wenn der Live-Hintergrund beendet ist, sehen sie wieder aus wie sonst; Fluent ist nicht betroffen",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "Das Bild eines solchen Live-Hintergrunds lässt sich nicht lesen, deshalb sind Liquid-Glass-Bereiche im Moment halbdurchsichtiges Glas ohne Lichtbrechung. Wenn der Live-Hintergrund beendet ist, sehen sie wieder aus wie sonst; Fluent ist nicht betroffen",
+  "开启实时渲染": "Echtzeitdarstellung aktivieren",
   "动态壁纸实时渲染": "Echtzeit-Live-Hintergrund",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "Liquid-Glass-Bereiche zeigen den Live-Hintergrund, während er läuft. Aus: ein Standbild davon oder halbdurchsichtiges Glas",
   "实时帧率": "Bildrate",
