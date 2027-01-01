@@ -855,15 +855,30 @@ fn ask_recycle_bin() {
 /// file: the record of one (`$I…`, first by name) with the file itself (`$R…`) beside it.
 /// False says nothing (no such folder, a drive without folders per user): Windows is asked.
 fn bin_folder_holds_a_file(root: &str, sid: &str) -> bool {
+    use std::io::Read;
     let bin = Path::new(root).join("$Recycle.Bin").join(sid);
     let Ok(entries) = std::fs::read_dir(&bin) else {
         return false;
     };
-    let file_of = |record: std::fs::DirEntry| {
+    // Windows can leave a pair with a zeroed record behind after emptying the bin
+    // (GitHub #400). Check only the version field (see recycle_info_original_path).
+    let version_of_pair = |record: std::fs::DirEntry| {
         let name = record.file_name();
-        Some(bin.join(format!("$R{}", name.to_str()?.strip_prefix("$I")?)))
+        let suffix = name.to_str()?.strip_prefix("$I")?;
+        if !record.file_type().ok()?.is_file() {
+            return None;
+        }
+        bin.join(format!("$R{suffix}")).symlink_metadata().ok()?;
+        let mut file = std::fs::File::open(record.path()).ok()?;
+        let mut version = [0; 8];
+        file.read_exact(&mut version).ok()?;
+        Some(u64::from_le_bytes(version))
     };
-    (entries.flatten().take(32).filter_map(file_of)).any(|file| file.symlink_metadata().is_ok())
+    entries
+        .flatten()
+        .take(32)
+        .filter_map(version_of_pair)
+        .any(|v| matches!(v, 1 | 2))
 }
 
 /// Whether any fixed drive's Recycle Bin holds anything; `None` when no drive answered (the
@@ -4741,7 +4756,19 @@ mod namespace_tests {
             std::fs::write(bin.join(name), "x").unwrap();
             assert!(!bin_folder_holds_a_file(&drive, &sid), "{name}");
         }
-        std::fs::write(bin.join("$IBBBBBB.txt"), "x").unwrap();
+        let record = bin.join("$IBBBBBB.txt");
+        std::fs::write(&record, [1]).unwrap();
+        assert!(!bin_folder_holds_a_file(&drive, &sid));
+        std::fs::write(&record, [0; 544]).unwrap();
+        assert!(!bin_folder_holds_a_file(&drive, &sid));
+
+        // A real pair still counts alongside the stale one.
+        std::fs::write(bin.join("$RAAAAAA.txt"), b"").unwrap();
+        std::fs::write(
+            bin.join("$IAAAAAA.txt"),
+            super::recycle_tests::info_v2(r"C:\Desktop\a.txt"),
+        )
+        .unwrap();
         assert!(bin_folder_holds_a_file(&drive, &sid));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -4810,7 +4837,7 @@ mod recycle_tests {
     use super::{recycle_info_original_path, recycle_info_path, transferred_name};
     use std::path::{Path, PathBuf};
 
-    fn info_v2(path: &str) -> Vec<u8> {
+    pub(super) fn info_v2(path: &str) -> Vec<u8> {
         let units: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut b = Vec::new();
         b.extend(2u64.to_le_bytes());
