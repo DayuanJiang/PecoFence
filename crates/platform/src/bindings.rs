@@ -1006,6 +1006,11 @@ pub unsafe fn GetCurrentThreadStackLimits(lowlimit: *mut u64, highlimit: *mut u6
     unsafe { GetCurrentThreadStackLimits(lowlimit as _, highlimit as _) }
 }
 #[inline]
+pub unsafe fn GetCursorInfo(pci: *mut CURSORINFO) -> windows_core::BOOL {
+    windows_core::link!("user32.dll" "system" fn GetCursorInfo(pci : *mut CURSORINFO) -> windows_core::BOOL);
+    unsafe { GetCursorInfo(pci as _) }
+}
+#[inline]
 pub unsafe fn GetCursorPos(lppoint: *mut POINT) -> windows_core::BOOL {
     windows_core::link!("user32.dll" "system" fn GetCursorPos(lppoint : *mut POINT) -> windows_core::BOOL);
     unsafe { GetCursorPos(lppoint as _) }
@@ -3770,6 +3775,15 @@ pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: i32 = 2;
 pub const CS_DBLCLKS: i32 = 8;
 pub const CS_HREDRAW: i32 = 2;
 pub const CS_VREDRAW: i32 = 1;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CURSORINFO {
+    pub cbSize: u32,
+    pub flags: u32,
+    pub hCursor: HCURSOR,
+    pub ptScreenPos: POINT,
+}
+pub const CURSOR_SUPPRESSED: i32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CWPSTRUCT {

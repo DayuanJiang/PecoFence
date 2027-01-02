@@ -200,6 +200,8 @@
 
     // ---- input / cursors / timers
     GetCursorPos
+    GetCursorInfo
+    CURSOR_SUPPRESSED
     SetCursorPos
     ScreenToClient
     ClientToScreen
