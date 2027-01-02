@@ -2025,8 +2025,22 @@ unsafe fn hbitmap_to_bgra(hbitmap: HBITMAP, max_px: u32) -> Result<ShellImage> {
             HPALETTE::default(),
             WICBitmapUsePremultipliedAlpha,
         )?;
-        let mut image = wic_to_bgra(&factory, wic.cast()?, max_px)?;
+        let mut image = wic_to_bgra(&factory, wic.cast()?, 0)?;
         premultiply_if_straight(&mut image.bgra);
+        if fit_within(image.width, image.height, max_px).is_some() {
+            // A thumbnail comes larger than it was asked for (an icon never does). Made smaller
+            // with straight alpha, it took the black of its clear pixels into its edge: a round
+            // logo had a dark ring.
+            let premul = factory.CreateBitmapFromMemory(
+                image.width,
+                image.height,
+                &GUID_WICPixelFormat32bppPBGRA,
+                image.width * 4,
+                image.bgra.len() as u32,
+                image.bgra.as_ptr(),
+            )?;
+            image = wic_to_bgra(&factory, premul.cast()?, max_px)?;
+        }
         Ok(image)
     }
 }

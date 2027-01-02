@@ -2257,6 +2257,26 @@ pub fn cloud_mark_image(mark: CloudMark, px: u32) -> Image {
     }
 }
 
+/// Where the picture of an icon stands in its box of `size` DIPs at (`x`, `y`), its sides in
+/// their proportion (thumbnails are not square). A picture made for this box is drawn pixel for
+/// pixel, and by whole pixels from the box's corner: a 16:9 one stood half a pixel lower and was
+/// blended over two rows.
+fn icon_rect(width: u32, height: u32, x: f32, y: f32, size: f32, px: Px) -> Rect {
+    let (iw, ih) = (width as f32, height as f32);
+    let long = iw.max(ih);
+    let k = match (long - size * px.scale).abs() < 1.0 {
+        true => 1.0 / px.scale,
+        false => size / long,
+    };
+    let (dw, dh) = (iw * k, ih * k);
+    Rect::from_xywh(
+        x + px.snap((size - dw) / 2.0),
+        y + px.snap((size - dh) / 2.0),
+        dw,
+        dh,
+    )
+}
+
 /// Icon box of an item: the bitmap (aspect-preserved inside `size`), cross-faded over the
 /// loading tile while `icon_alpha` < 1; a generic document glyph when extraction failed;
 /// the tile alone while the icon is still pending. `alpha` fades the whole thing. `cloud`: the
@@ -2298,11 +2318,7 @@ fn draw_item_icon(
             tile(alpha * (1.0 - icon_alpha));
         }
         let bmp = bitmaps.get_or_upload(session, icon_key, img)?;
-        // Preserve aspect ratio inside the icon box (thumbnails are not square).
-        let (iw, ih) = (img.width as f32, img.height as f32);
-        let k = (size / iw).min(size / ih);
-        let (dw, dh) = (iw * k, ih * k);
-        let dest = Rect::from_xywh(x + (size - dw) / 2.0, y + (size - dh) / 2.0, dw, dh);
+        let dest = icon_rect(img.width, img.height, x, y, size, px);
         session.draw_bitmap(&bmp, &dest, dim * alpha * icon_alpha);
     } else if failed {
         // No icon obtainable (broken shortcut, missing handler): a generic document glyph
@@ -5133,7 +5149,7 @@ impl FenceChrome {
                     );
                 }
                 let icon_x = cols.name_x;
-                let icon_y = row.y + (row.h - rows.icon_size) / 2.0;
+                let icon_y = row.y + px.snap((row.h - rows.icon_size) / 2.0);
                 draw_item_icon(
                     session,
                     theme,
@@ -7819,8 +7835,9 @@ impl FenceChrome {
             cell.focused && alpha >= 1.0,
             cell.drop_target * alpha,
         );
-        let icon_x = cell.x + (cell.w - content.icon_size) / 2.0;
-        let icon_y = cell.y + content.icon_top;
+        // By whole pixels inside the cell: a cell at rest begins on one (`Grid::on_pixels`).
+        let icon_x = cell.x + px.snap((cell.w - content.icon_size) / 2.0);
+        let icon_y = cell.y + px.snap(content.icon_top);
         draw_item_icon(
             session,
             theme,
@@ -11074,5 +11091,34 @@ mod tests {
         assert_eq!(empty_text_top(200.0), 48.0);
         assert_eq!(empty_text_top(60.0), 20.0);
         assert_eq!(empty_text_top(10.0), 0.0);
+    }
+
+    /// From pull request #395: in a box that begins on a whole pixel (`Grid::on_pixels`) the
+    /// picture made for it has its own size in pixels and begins on a whole one.
+    #[test]
+    fn icons_stand_on_whole_pixels_and_are_drawn_pixel_for_pixel() {
+        let rect_px = |w, h, at: (f32, f32), size: f32, scale: f32| {
+            let (x, y) = (at.0 / scale, at.1 / scale);
+            let r = icon_rect(w, h, x, y, size, Px::new(scale));
+            [r.left, r.top, r.right, r.bottom].map(|v| (v * scale * 100.0).round() / 100.0)
+        };
+        for (scale, icon) in [(1.0, 48), (1.25, 60), (1.5, 72), (1.75, 84), (2.0, 96)] {
+            let to = icon as f32;
+            assert_eq!(
+                rect_px(icon, icon, (22.0, 16.0), 48.0, scale),
+                [22.0, 16.0, 22.0 + to, 16.0 + to],
+                "{scale}"
+            );
+            // A 16:9 picture: as wide as the box, on whole rows.
+            let high = icon * 9 / 16;
+            let r = rect_px(icon, high, (22.0, 16.0), 48.0, scale);
+            assert_eq!((r[0], r[2] - r[0], r[3] - r[1]), (22.0, to, high as f32));
+            assert_eq!(r[1], r[1].round(), "{scale}");
+        }
+        // A picture of another size than the box (an icon that is being made larger) fills it.
+        assert_eq!(
+            rect_px(48, 48, (10.0, 9.0), 64.0, 1.0),
+            [10.0, 9.0, 74.0, 73.0]
+        );
     }
 }

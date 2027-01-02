@@ -1191,3 +1191,6 @@ search-drag-150    5   resize release free-placement.ps1             --part A --
 # The mouse goes through the tip beside the pointer (up to 0.5.6 a press on an icon that the tip of its neighbour covered went to the tip and did nothing): click, right-click, double-click, drag, wheel and a finger's tap on an icon under a tip that is on screen and under one that is fading out. The tips of a title, a tab, a docked fence, the icon menu and a Peek let the mouse through too.
 tip-clicks         1   ec2    release tip-clicks.ps1
 tip-clicks-150     3   resize release free-placement.ps1             --part A --steps tip-clicks.ps1 --var Scale=150
+# Icons beside Windows' own: sharp in a fence of any width (before: 62 to 89 % of the contrast of their edges), a 16:9 picture on whole rows.
+look-as-windows    1   ec2    release look-as-windows.ps1
+look-as-windows-150 3  resize release free-placement.ps1             --part A --steps look-as-windows.ps1 --var Scale=150
