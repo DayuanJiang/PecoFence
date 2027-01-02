@@ -1091,7 +1091,7 @@
   "保留 Liquid Glass": "Sıvı Cam'ı koru",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "{0} duvar kâğıdının resmi okunamıyor, bu yüzden Sıvı Cam kutuları şimdilik kırılmasız yarı saydam cam. Canlı duvar kâğıdı kapanınca normale dönerler; Fluent etkilenmez",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "Bu tür canlı duvar kâğıdının resmi okunamıyor, bu yüzden Sıvı Cam kutuları şimdilik kırılmasız yarı saydam cam. Canlı duvar kâğıdı kapanınca normale dönerler; Fluent etkilenmez",
-  "开启实时渲染": "Gerçek zamanlı işlemeyi aç",
+  "打开“动态壁纸实时渲染”": "“Gerçek zamanlı canlı duvar kâğıdı”nı aç",
   "动态壁纸实时渲染": "Gerçek zamanlı canlı duvar kâğıdı",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "Sıvı Cam kutuları canlı duvar kâğıdını oynarken gösterir. Kapalıyken onun sabit bir resmini veya yarı saydam cam gösterir",
   "实时帧率": "Kare hızı",

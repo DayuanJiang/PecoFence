@@ -2385,7 +2385,7 @@ async function runTests() {
     await host(offer);
     assert(enable.getClientRects().length && !current().settings.liveWallpaper.realtime, 'Expected an explicit choice');
     change(doc, 'language', 'en'); await settle();
-    assert(enable.textContent === 'Turn on real-time rendering', 'The action did not change language');
+    assert(enable.textContent === 'Turn on “Real-time live wallpaper”', 'The action did not change language');
     const before = win.testMessages.length;
     enable.click(); enable.click(); await settle();
     const patches = win.testMessages.slice(before).filter(m => m.type === 'patchSettings');
