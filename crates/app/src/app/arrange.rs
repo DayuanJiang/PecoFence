@@ -58,7 +58,8 @@ impl GridSteps {
         if !self.cells {
             return w.max((pad + cell).round() as i32);
         }
-        (pad + ((w as f32 - pad) / cell).floor().max(1.0) * cell).round() as i32
+        // (Half a pixel: a width of whole columns may have been rounded down, and stays.)
+        (pad + ((w as f32 + 0.5 - pad) / cell).floor().max(1.0) * cell).round() as i32
     }
 }
 
@@ -82,7 +83,7 @@ impl App {
             ViewLayout::List => Some(crate::layout::RowMetrics::list(line_h)),
             ViewLayout::Details => Some(crate::layout::RowMetrics::details(line_h)),
         }
-        .map(|rm| rm.with_icon_size(shown.view.icon_size));
+        .map(|rm| rm.with_icons(shown.view.icon_size, shown.view.spacing));
         Some(match rows {
             Some(rm) => GridSteps {
                 cols: None,

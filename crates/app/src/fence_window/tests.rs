@@ -2323,6 +2323,149 @@ fn hover_switches_only_to_another_tab() {
     assert_eq!(hover_switch_target(None, 0, 3, true, false), None);
 }
 
+/// After a switch by the wheel or the keyboard the tab under the resting pointer waits (GitHub
+/// #374), and after the hover's own switch or a click, which show that very tab, none does.
+#[test]
+fn hover_waits_after_a_switch_the_pointer_did_not_make() {
+    assert!(hover_waits(false, Some(0), Some(0), 1));
+    assert!(!hover_waits(false, Some(1), Some(1), 1));
+    // In the gap between two tabs it waits for both, and a scroll holds whatever it brought.
+    assert!(hover_waits(false, None, None, 1));
+    assert!(hover_waits(true, Some(0), Some(1), 1) && hover_waits(true, Some(0), None, 1));
+    // On its way along the strip the pointer reached tab 3 as the hover showed tab 2: tab 3 is next.
+    assert!(!hover_waits(false, Some(2), Some(3), 2));
+}
+
+/// The wheel moved the strip on to another tab: the tab the pointer still rests on is not
+/// switched back to (GitHub #374), nor is its neighbour by a hand that shakes on the line
+/// between the two. A real move to another tab, or off the tabs, ends that.
+#[test]
+fn the_wheel_holds_the_hover_switch_on_the_tab_under_the_pointer() {
+    let slop = (4, 4);
+    let holds = |at, now, moved| wheel_holds_tab_hover(at, now, moved, slop);
+    assert!(holds(Some(0), Some(0), (0, 0)));
+    assert!(holds(Some(0), Some(0), (40, 0)), "anywhere on the tab");
+    assert!(holds(Some(0), Some(1), (1, 0)) && holds(Some(1), Some(0), (-4, 4)));
+    assert!(!holds(Some(0), Some(1), (5, 0)) && !holds(Some(0), Some(1), (0, -5)));
+    assert!(!holds(Some(0), None, (0, 30)));
+    // In the gap between two tabs, and over the title beside them: a real move to a tab is a
+    // hover as ever.
+    assert!(holds(None, Some(1), (3, 0)));
+    assert!(!holds(None, Some(1), (5, 0)) && !holds(None, None, (30, 0)));
+}
+
+/// A cut-off tab is switched to by hover where the switch leaves the pointer on it (GitHub #372:
+/// two tabs in a title row a few pixels too short), and not where the scroll of the switch
+/// brings the next tab under the pointer.
+#[test]
+fn hover_switches_to_a_cut_off_tab_when_the_pointer_stays_on_it() {
+    // Two tabs, 112 DIPs, in rooms that hide 1 to 60 of them: every visible part of the second
+    // from the strip's start, and of the first from its end.
+    let two = [60.0, 48.0];
+    for hidden in (1..=60).map(|h| h as f32) {
+        let room = 112.0 - hidden;
+        for at in (0..room as i32).map(|x| x as f32 + 0.5) {
+            if at >= 64.0 {
+                assert!(hover_switch_ends_here(&two, (0.0, room), 1, at, false));
+            }
+            if at < 60.0 - hidden {
+                assert!(hover_switch_ends_here(&two, (hidden, room), 0, at, false));
+            }
+        }
+    }
+    // Six tabs of 80 in 240 DIPs, the third shown: it ends 28 before the end, and 24 of the
+    // fourth show. A switch would put the fifth there. The last tab has none behind it.
+    let six = [80.0; 6];
+    let third = strip_scroll_for(&six, None, 0.0, 240.0, Some(2));
+    assert_eq!(third, 2.0 * 84.0 + 80.0 + TAB_SCROLL_MARGIN - 240.0);
+    assert!(!hover_switch_ends_here(
+        &six,
+        (third, 240.0),
+        3,
+        230.0,
+        false
+    ));
+    assert!(hover_switch_ends_here(
+        &six,
+        (third, 240.0),
+        1,
+        100.0,
+        false
+    ));
+    let fifth = strip_scroll_for(&six, None, third, 240.0, Some(4));
+    assert!(hover_switch_ends_here(
+        &six,
+        (fifth, 240.0),
+        5,
+        230.0,
+        false
+    ));
+    // The same at the left end: the second tab's rest would become the first's place, and the
+    // first has none before it.
+    let back = strip_scroll_for(&six, None, 500.0, 240.0, Some(3));
+    assert!(!hover_switch_ends_here(&six, (back, 240.0), 2, 10.0, false));
+    let second = strip_scroll_for(&six, None, back, 240.0, Some(1));
+    assert!(hover_switch_ends_here(
+        &six,
+        (second, 240.0),
+        0,
+        10.0,
+        false
+    ));
+    // A column at the left: five rows of 24 in 130 DIPs, the last one cut off; in 100 DIPs the
+    // fourth, whose switch would bring the last one there.
+    let rows = [RAIL_ROW_MIN; 5];
+    assert!(hover_switch_ends_here(&rows, (0.0, 130.0), 4, 120.0, false));
+    assert!(!hover_switch_ends_here(&rows, (0.0, 100.0), 3, 90.0, false));
+    // A tab that a scroll has just brought under the pointer, cut off or whole.
+    assert!(!hover_switch_ends_here(&rows, (0.0, 130.0), 4, 120.0, true));
+    assert!(!hover_switch_ends_here(&rows, (0.0, 130.0), 1, 30.0, true));
+}
+
+/// A pointer that rests anywhere on a strip that scrolls switches one tab at most, whatever the
+/// widths, the room and the tab shown.
+#[test]
+fn a_resting_pointer_switches_one_tab_at_most() {
+    let strips: [&[f32]; 5] = [
+        &[60.0, 48.0],
+        &[80.0, 48.0, 120.0],
+        &[48.0, 160.0, 48.0, 90.0, 48.0],
+        &[70.0; 7],
+        &[RAIL_ROW_MIN; 6],
+    ];
+    for widths in strips {
+        let span = tab_strip_span(widths, None) as i32;
+        for room in (48..span).step_by(3).map(|r| r as f32) {
+            for (active, from) in (0..widths.len()).flat_map(|a| [(a, 0.0), (a, 1000.0)]) {
+                let start = strip_scroll_for(widths, None, from, room, Some(active));
+                for at in (0..room as i32).step_by(2).map(|x| x as f32) {
+                    let (mut shown, mut scroll, mut switches, mut brought) =
+                        (active, start, 0, false);
+                    loop {
+                        let under = tab_strip_scrolled(widths, None, scroll)
+                            .iter()
+                            .position(|(x, w)| at >= x - TAB_LEFT && at < x - TAB_LEFT + w);
+                        let Some(i) = under.filter(|&i| {
+                            i != shown
+                                && hover_switch_ends_here(widths, (scroll, room), i, at, brought)
+                        }) else {
+                            break;
+                        };
+                        let to = strip_scroll_for(widths, None, scroll, room, Some(i));
+                        brought |= (to - scroll).abs() > 0.5;
+                        (shown, scroll) = (i, to);
+                        switches += 1;
+                        assert!(
+                            switches < 2,
+                            "{widths:?} in {room}: from tab {active} with the pointer at {at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn hover_switch_waits_less_after_the_first_one() {
     // The first tab waits the hover delay of 「悬停等待时间」; the tabs after it the short wait.

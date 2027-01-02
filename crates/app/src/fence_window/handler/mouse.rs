@@ -141,6 +141,7 @@ pub(super) fn on_mouseleave(
     if let Some(v) = guard.as_mut() {
         if !inside {
             v.set_mouse_inside(false);
+            v.hover_held = None;
             if v.rolled_up || v.peeking {
                 h.behavior.note_rolled_title_pointer(false);
             }
@@ -170,7 +171,7 @@ pub(super) fn on_mouseleave(
         {
             v.hide_tip();
         }
-        v.note_tab_strip_pointer(false);
+        v.note_tab_strip_pointer(None);
         let chrome_changed = std::mem::take(&mut v.up_hovered)
             | std::mem::take(&mut v.chevron_hovered)
             | std::mem::take(&mut v.view_hovered)

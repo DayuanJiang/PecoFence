@@ -875,7 +875,11 @@ impl FenceViewState {
                     self.grid()
                         .grid_zoomed(line_h, width_dip, n, &spans, self.zoom_icon)
                 };
-                ItemLayout::Grid(grid)
+                // (Not while the fence zooms: there every cell moves with every frame.)
+                ItemLayout::Grid(match self.zoom_anim {
+                    None => grid.on_pixels(self.scale()),
+                    Some(_) => grid,
+                })
             }
         }
     }
@@ -901,7 +905,7 @@ impl FenceViewState {
             ViewLayout::Details => RowMetrics::details(line_h),
             _ => RowMetrics::list(line_h),
         }
-        .with_icon_size(self.icon_size)
+        .with_icons(self.icon_size, self.spacing)
     }
 
     /// Details header column under a client-pixel point.

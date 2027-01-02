@@ -5,11 +5,10 @@ use pecofence_core::{DateBucket, FenceView, IconAlign, ViewLayout};
 /// Left edge of the fence title (DIPs): the first icon column lines up with it.
 const TITLE_X: f32 = 16.0;
 
-pub use pecofence_core::model::{ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP};
+pub use pecofence_core::model::{ICON_SIZE_MAX, ICON_SIZE_MIN};
 
 pub fn is_icon_size(size: u64) -> bool {
     (ICON_SIZE_MIN as u64..=ICON_SIZE_MAX as u64).contains(&size)
-        && size.is_multiple_of(ICON_SIZE_STEP as u64)
 }
 
 /// The four sizes of the fence menu, which Ctrl+wheel steps through: 32 / 48 / 96 are the
@@ -548,6 +547,9 @@ pub struct Grid {
     slots: Vec<CellRect>,
     /// 自由摆放: the slots stand anywhere on the desktop, not down the columns in list order.
     free: bool,
+    /// Device pixels per DIP: every cell begins on a whole one (`on_pixels`). 0: it stands where
+    /// its share of the width puts it.
+    px: f32,
 }
 
 impl Grid {
@@ -558,7 +560,9 @@ impl Grid {
 
     pub fn grouped(metrics: GridMetrics, width: f32, count: usize, spans: &[GroupSpan]) -> Self {
         let usable = (width - metrics.pad_x * 2.0).max(metrics.cell_w);
-        let columns = ((usable / metrics.cell_w).floor() as usize).max(1);
+        // A window is a whole number of pixels wide, up to half a pixel less than its columns take
+        // (three of 75 DIPs at 125 %: 281.25): that is no column less.
+        let columns = (((usable + 0.5) / metrics.cell_w).floor() as usize).max(1);
         let bands = Bands::new(columns, metrics.cell_h, metrics.pad_y, count, spans);
         Self {
             metrics,
@@ -570,6 +574,7 @@ impl Grid {
             rtl: false,
             slots: Vec::new(),
             free: false,
+            px: 0.0,
         }
     }
 
@@ -638,6 +643,14 @@ impl Grid {
             })
     }
 
+    /// The cells begin on whole device pixels at `scale`. The columns share the width the whole
+    /// ones leave, so in a fence of any other width than theirs each began on another part of a
+    /// pixel and its icon was blended over two: the edges kept 62 to 89 % of their contrast.
+    pub fn on_pixels(mut self, scale: f32) -> Self {
+        self.px = scale;
+        self
+    }
+
     /// 图标对齐 居中 (#154): a row that does not fill the columns, the last one too, moves
     /// right by half the width its missing cells leave, so that width is split on both sides.
     pub fn centred(mut self, on: bool) -> Self {
@@ -681,12 +694,18 @@ impl Grid {
         }
         let (gi, row, col) = self.bands.place(index);
         let shift = self.row_shift(self.bands.row_items(gi, row).len());
+        let snap = |v: f32| match self.px > 0.0 {
+            true => (v * self.px).round() / self.px,
+            false => v,
+        };
         CellRect {
-            x: self.metrics.pad_x
-                + shift
-                + self.mirror(col) as f32 * self.pitch
-                + (self.pitch - self.metrics.cell_w) / 2.0,
-            y: self.bands.groups[gi].rows_y + row as f32 * self.bands.row_h,
+            x: snap(
+                self.metrics.pad_x
+                    + shift
+                    + self.mirror(col) as f32 * self.pitch
+                    + (self.pitch - self.metrics.cell_w) / 2.0,
+            ),
+            y: snap(self.bands.groups[gi].rows_y + row as f32 * self.bands.row_h),
             w: self.metrics.cell_w,
             h: self.metrics.cell_h,
         }
@@ -754,11 +773,9 @@ impl Grid {
     }
 }
 
-/// Row metrics for the List / Details layouts (DIPs). Rows are one line of their text (the
-/// icon-label font, which Settings › Accessibility › Text size makes larger) plus 12, and 28 at
-/// least: 28 at the default 12 DIP text, 32 and 36 at 15 and 18 DIPs (text size 125 % and
-/// 150 %; Explorer's rows are 28, 31 and 36). The small icon stays 20 DIPs. Details adds a
-/// header as tall as a row that stays put while the rows scroll.
+/// List and Details start with one line of text plus 12 DIPs, at least 28. Windows' Text
+/// size at 100 %, 125 % and 150 % gives 28, 32 and 36 DIPs (Explorer uses 28, 31 and 36).
+/// The fixed Details header keeps this height. Icon size and spacing adjust the rows only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMetrics {
     pub row_h: f32,
@@ -788,11 +805,15 @@ impl RowMetrics {
 
     /// The rows' icon for a fence's 「图标大小」 (feedback #120): 20 DIPs at the default 48 and
     /// in proportion to it, 16 to 48; an icon taller than the row text makes the row taller.
+    /// Each 4 DIP step of 「图标间距」 changes the row by 2 DIPs (GitHub #380). Even at
+    /// compact (-6 DIPs) the row has 2 DIPs to spare around the icon and 6 around the text.
     /// The details header keeps the height of the text.
-    pub fn with_icon_size(self, icon_size: u32) -> Self {
+    pub fn with_icons(self, icon_size: u32, spacing: i32) -> Self {
+        use pecofence_core::Spacing;
         let icon = (icon_size as f32 * 20.0 / 48.0).round().clamp(16.0, 48.0);
+        let extra = spacing.clamp(Spacing::PX_MIN, Spacing::PX_MAX) as f32 / 2.0;
         Self {
-            row_h: self.row_h.max(icon + 8.0),
+            row_h: self.row_h.max(icon + 8.0) + extra,
             icon,
             ..self
         }
@@ -809,8 +830,8 @@ pub fn row_text_scale(text: f32) -> f32 {
 pub fn icon_dip(layout: ViewLayout, icon_size: u32) -> f32 {
     match layout {
         ViewLayout::Icons => icon_size as f32,
-        ViewLayout::List => RowMetrics::list(0.0).with_icon_size(icon_size).icon,
-        ViewLayout::Details => RowMetrics::details(0.0).with_icon_size(icon_size).icon,
+        ViewLayout::List => RowMetrics::list(0.0).with_icons(icon_size, 0).icon,
+        ViewLayout::Details => RowMetrics::details(0.0).with_icons(icon_size, 0).icon,
     }
 }
 
@@ -1898,6 +1919,31 @@ mod tests {
         assert_eq!(compact.cell_h, big.cell_h - 8.0);
     }
 
+    /// On a screen every cell begins on a whole pixel, whatever the fence's width and scale, at
+    /// most half a pixel from where its share of the width puts it.
+    #[test]
+    fn cells_begin_on_whole_pixels_at_every_width() {
+        let m = GridMetrics::for_icon_size(48, 2);
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            for width_px in 300..420 {
+                let width = width_px as f32 / scale;
+                let shared = Grid::grouped(m, width, 9, &[]);
+                let grid = Grid::grouped(m, width, 9, &[]).on_pixels(scale);
+                for i in 0..9 {
+                    let (at, c) = (shared.cell(i), grid.cell(i));
+                    for (v, was) in [(c.x, at.x), (c.y, at.y)] {
+                        let px = v * scale;
+                        assert!(
+                            (px - px.round()).abs() < 1e-3,
+                            "{width_px} px at {scale}: {px}"
+                        );
+                        assert!((v - was).abs() * scale < 0.501);
+                    }
+                }
+            }
+        }
+    }
+
     /// Any width fills: the space past the whole columns widens every column's pitch equally,
     /// cells keep their size centred in it, and the gaps between them are not hit.
     #[test]
@@ -2133,7 +2179,7 @@ mod tests {
     #[test]
     fn every_cell_size_shows_whole_rows_at_a_shared_height() {
         let mut layouts: Vec<(String, ItemLayout, f32, f32)> = Vec::new();
-        for icon in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for lines in [0u8, 1, 2, 3] {
                 for spacing in spacing_values() {
                     let m = GridMetrics::for_icon_size(icon, lines).with_spacing(spacing);
@@ -2275,7 +2321,7 @@ mod tests {
     /// short row has as much room on its left as on its right, and full rows do not move.
     #[test]
     fn a_centred_short_row_is_centred_for_every_cell() {
-        for icon_size in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon_size in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for label_lines in [0u8, 1, 2, 3] {
                 for spacing in spacing_values() {
                     let spec = GridSpec {
@@ -2333,7 +2379,7 @@ mod tests {
     /// columns' hover plates stay inside the content.
     #[test]
     fn bare_cells_stay_inside_the_content_at_every_spacing() {
-        for icon in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for spacing in spacing_values() {
                 let m = GridMetrics::for_icon_size(icon, 0).with_spacing(spacing);
                 let name = format!("icon {icon} spacing {spacing}");
@@ -2343,6 +2389,28 @@ mod tests {
                 assert_eq!(g.columns, 4, "{name}");
                 let (first, last) = (g.cell(0), g.cell(3));
                 assert!(first.x >= 0.0 && last.x + last.w <= w, "{name}");
+            }
+        }
+    }
+
+    /// A window as wide as some columns shows that many at every icon size and scale, although its
+    /// width in pixels is rounded: 75 DIP cells at 125 % take 281.25 pixels, and with 281 a fence
+    /// of three columns lost one.
+    #[test]
+    fn a_window_of_whole_columns_shows_them_all() {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
+            for lines in [0u8, 2] {
+                for spacing in spacing_values() {
+                    let m = GridMetrics::for_icon_size(icon, lines).with_spacing(spacing);
+                    for scale in [1.0f32, 1.1, 1.25, 1.5, 1.75, 2.25] {
+                        for cols in 1..=7 {
+                            let px = (m.width_for_columns(cols) * scale).round();
+                            let got = Grid::new(m, px / scale, 20).columns;
+                            let name = format!("{icon}, {lines} lines, {spacing}, {scale}");
+                            assert_eq!(got, cols as usize, "{name}");
+                        }
+                    }
+                }
             }
         }
     }
@@ -2389,7 +2457,7 @@ mod tests {
 
     #[test]
     fn label_stays_inside_the_cell_for_every_spacing() {
-        for icon in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for lines in [1u8, 2, 3] {
                 for line_h in [16.0, 20.0] {
                     let mut prev: Option<GridMetrics> = None;
@@ -2398,9 +2466,8 @@ mod tests {
                             .with_line_h(line_h)
                             .with_spacing(spacing);
                         let name = format!("spacing {spacing} icon {icon} lines {lines}");
-                        // Every size stays on the 4 px grid the column snap relies on.
-                        assert_eq!(m.cell_w % 4.0, 0.0, "{name}: cell_w {}", m.cell_w);
-                        assert_eq!(m.cell_h % 4.0, 0.0, "{name}: cell_h {}", m.cell_h);
+                        assert_eq!(m.cell_w.fract(), 0.0, "{name}: cell_w {}", m.cell_w);
+                        assert_eq!(m.cell_h.fract(), 0.0, "{name}: cell_h {}", m.cell_h);
                         assert!(
                             m.cell_w - pecofence_render::fence_chrome::ICON_LABEL_SIDE_INSET * 2.0
                                 >= m.icon,
@@ -2452,7 +2519,7 @@ mod tests {
                     m.cell_h,
                     "{icon} {spacing:?}: centred"
                 );
-                assert_eq!(m.cell_w % 4.0, 0.0);
+                assert_eq!(m.cell_w.fract(), 0.0);
                 assert_eq!(m.pad_x, pad, "{icon} {spacing:?}");
                 let w = m.width_for_columns(3);
                 assert_eq!(((w - m.pad_x * 2.0) / m.cell_w).round(), 3.0);
@@ -2500,11 +2567,11 @@ mod tests {
     }
 
     #[test]
-    fn icon_sizes_are_multiples_of_four_from_24_to_128() {
-        for size in [24, 28, 52, 96, 124, 128] {
+    fn icon_sizes_are_whole_numbers_from_24_to_128() {
+        for size in [24, 25, 42, 52, 96, 127, 128] {
             assert!(is_icon_size(size), "{size}");
         }
-        for size in [0, 20, 23, 25, 50, 66, 129, 132, 256, u64::MAX] {
+        for size in [0, 20, 23, 129, 132, 256, u64::MAX] {
             assert!(!is_icon_size(size), "{size}");
         }
         assert!(ICON_SIZE_PRESETS.iter().all(|&s| is_icon_size(s as u64)));
@@ -2693,12 +2760,31 @@ mod tests {
         assert_eq!(row_text_scale(10.0), 1.0);
     }
 
+    #[test]
+    fn row_spacing_changes_the_pitch_but_not_the_icon_or_header() {
+        use pecofence_core::Spacing::{Compact, Loose, Normal};
+        for base in [RowMetrics::list(16.0), RowMetrics::details(16.0)] {
+            assert_eq!(base.with_icons(48, Normal.px()), base);
+            assert_eq!(base.with_icons(48, Loose.px()).row_h, 36.0);
+            let compact = base.with_icons(24, Compact.px());
+            assert_eq!((compact.row_h, compact.icon), (22.0, 16.0));
+            let rows = ItemLayout::rows(compact, 300.0, 15);
+            assert_eq!(rows.fixed_top(), base.header_h);
+            assert_eq!(rows.content_height(), 338.0);
+            assert_eq!(rows.hit_test(10.0, 27.0, 15), Some(1));
+            assert_eq!(rows.whole_rows_h(60.0), 52.0);
+        }
+        let big = RowMetrics::list(24.0);
+        assert_eq!(big.with_icons(48, Compact.px()).row_h, 30.0);
+        assert_eq!(big.with_icons(96, Compact.px()).row_h, 42.0);
+    }
+
     /// List and details rows follow the fence's 「图标大小」 (feedback #120): the default 48 keeps
     /// the 20 DIP icon and the 28 DIP row, a larger size makes both larger; the header keeps the
     /// height of its text.
     #[test]
     fn row_icon_follows_the_icon_size() {
-        let at = |size| RowMetrics::details(16.0).with_icon_size(size);
+        let at = |size| RowMetrics::details(16.0).with_icons(size, 0);
         assert_eq!((at(48).icon, at(48).row_h), (20.0, 28.0));
         assert_eq!((at(32).icon, at(32).row_h), (16.0, 28.0));
         assert_eq!((at(24).icon, at(24).row_h), (16.0, 28.0));
@@ -2707,7 +2793,7 @@ mod tests {
         assert_eq!((at(128).icon, at(128).row_h), (48.0, 56.0));
         assert!([24, 48, 96, 128].iter().all(|&s| at(s).header_h == 28.0));
         // Larger row text still sets the row when it is taller than the icon.
-        assert_eq!(RowMetrics::list(40.0).with_icon_size(64).row_h, 52.0);
+        assert_eq!(RowMetrics::list(40.0).with_icons(64, 0).row_h, 52.0);
         assert_eq!(icon_dip(ViewLayout::List, 96), 40.0);
         assert_eq!(icon_dip(ViewLayout::Icons, 96), 96.0);
     }

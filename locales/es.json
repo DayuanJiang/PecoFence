@@ -209,6 +209,7 @@
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distancia entre grupos y con los bordes de la pantalla al mover y cambiar el tamaño",
   "栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样": "Un píxel de pantalla entre los grupos y hasta los bordes. En pantallas con una escala inferior al 150 % es igual que 1 px",
   "栅栏间距，0 到 64 像素": "Espacio entre grupos, de 0 a 64 píxeles",
+  "图标大小，24 到 128 像素": "Tamaño de iconos, de 24 a 128 píxeles",
   "允许栅栏重叠": "Permitir que los grupos se superpongan",
   "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "Un grupo se queda donde lo sueltas, también encima de otro; el último en el que hiciste clic queda delante. Al desactivarlo, los grupos superpuestos se separan",
   "调整大小时按整行整列对齐": "Ajustar a filas y columnas completas al cambiar el tamaño",
@@ -1091,6 +1092,7 @@
   "保留 Liquid Glass": "Seguir con Liquid Glass",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "La imagen del fondo de {0} no se puede leer, así que los grupos Liquid Glass son por ahora un cristal translúcido sin refracción. Vuelven a la normalidad al cerrar el fondo animado; Fluent no se ve afectado",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "La imagen de este tipo de fondo animado no se puede leer, así que los grupos Liquid Glass son por ahora un cristal translúcido sin refracción. Vuelven a la normalidad al cerrar el fondo animado; Fluent no se ve afectado",
+  "打开“动态壁纸实时渲染”": "Activar «Fondo animado en tiempo real»",
   "动态壁纸实时渲染": "Fondo animado en tiempo real",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "Los grupos Liquid Glass muestran el fondo animado mientras se reproduce. Desactivado: una imagen fija del fondo o un cristal translúcido",
   "实时帧率": "Fotogramas por segundo",
@@ -1318,5 +1320,7 @@
   "查看插件": "Ver plugins",
   "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "¿Quitar «{0}»? Los cuadros de diálogo ya no irán a la carpeta abierta en este administrador de archivos.",
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Este plugin no tiene nada que mostrar aquí: hace que los cuadros Abrir y Guardar vayan a la carpeta abierta en otro administrador de archivos.",
-  "发给它的原文：{0}": "El texto que se le envía: {0}"
+  "发给它的原文：{0}": "El texto que se le envía: {0}",
+  "收起时保持置顶": "Mantener delante al contraer",
+  "停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外": "Un grupo acoplado se mantiene delante de las demás ventanas mientras está contraído, salvo si hay un programa a pantalla completa"
 }

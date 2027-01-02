@@ -552,6 +552,8 @@ pub struct DesktopAnchor {
     /// A fence that a hover opened, and its shadow, temporarily at the bottom of the topmost
     /// band (「悬停展开时显示在窗口前面」).
     hover_front: Vec<(HWND, Option<HWND>)>,
+    /// The docked fences that stay there rolled up too (「收起时保持置顶」).
+    rolled_front: Vec<HWND>,
     show_desktop_active: bool,
     /// When show desktop began (how long it lasted goes into the log when it ends).
     show_desktop_since: Option<Instant>,
@@ -959,6 +961,7 @@ impl DesktopAnchor {
             keep_stack: false,
             hover_raised: Vec::new(),
             hover_front: Vec::new(),
+            rolled_front: Vec::new(),
             show_desktop_active: false,
             show_desktop_since: None,
             show_desktop_under: None,
@@ -1213,6 +1216,7 @@ impl DesktopAnchor {
     pub fn unregister_fence(&mut self, hwnd: HWND) {
         set_desktop_fence(hwnd, false);
         self.fences.retain(|(h, _)| *h != hwnd);
+        self.rolled_front.retain(|h| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
         if self.in_hover_front(hwnd) {
@@ -1385,9 +1389,10 @@ impl DesktopAnchor {
     fn clear_hover_front(&mut self) {
         let front = std::mem::take(&mut self.hover_front);
         if !front.is_empty() {
-            self.with_anchoring(|_| {
+            self.with_anchoring(|s| {
                 for hwnd in front.into_iter().flat_map(|(f, sh)| [Some(f), sh]).flatten() {
-                    if desktop::is_topmost(hwnd)
+                    if !s.is_rolled_front_window(hwnd)
+                        && desktop::is_topmost(hwnd)
                         && let Err(error) = desktop::set_topmost(hwnd, false)
                     {
                         tracing::warn!(%error, "fence still above the windows after a hover: Windows refused");
@@ -1497,10 +1502,56 @@ impl DesktopAnchor {
         (self.hover_front.iter()).any(|&(f, shadow)| hwnd == f || shadow == Some(hwnd))
     }
 
+    fn is_rolled_front_window(&self, hwnd: HWND) -> bool {
+        self.fences.iter().any(|(f, shadow)| {
+            (*f == hwnd || *shadow == Some(hwnd)) && self.rolled_front.contains(f)
+        })
+    }
+
+    pub fn keeps_in_front(&self, hwnd: HWND) -> bool {
+        self.rolled_front.contains(&hwnd)
+    }
+
+    pub fn set_rolled_front(&mut self, windows: Vec<HWND>) {
+        if self.rolled_front == windows {
+            return;
+        }
+        tracing::info!(
+            before = self.rolled_front.len(),
+            after = windows.len(),
+            "rolled fences above windows changed"
+        );
+        self.rolled_front = windows;
+        self.reanchor("rolled fence visibility changed");
+    }
+
+    fn place_rolled_front(&mut self) {
+        self.with_anchoring(|s| {
+            for &(f, shadow) in &s.fences {
+                if !s.rolled_front.contains(&f) || s.is_hover_front_window(f) {
+                    continue;
+                }
+                if desktop::is_topmost(f) && shadow.is_none_or(desktop::is_topmost) {
+                    continue;
+                }
+                let result = desktop::raise_below_topmost_windows(&[f]).and_then(|()| {
+                    if let Some(sh) = shadow {
+                        desktop::set_topmost(sh, true)?;
+                        desktop::insert_after(sh, f)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    tracing::debug!(%error, "could not place rolled fence above windows");
+                }
+            }
+        });
+    }
+
     fn desktop_block(&self) -> Vec<HWND> {
         let mut windows = self.all_windows();
-        if !self.hover_front.is_empty() {
-            windows.retain(|&w| !self.is_hover_front_window(w));
+        if !self.hover_front.is_empty() || !self.rolled_front.is_empty() {
+            windows.retain(|&w| !self.is_hover_front_window(w) && !self.is_rolled_front_window(w));
         }
         windows
     }
@@ -1631,6 +1682,7 @@ impl DesktopAnchor {
             );
             self.host = resolved;
         }
+        self.place_rolled_front();
         let raised = Self::desktop_is_raised_over_us(self.host);
         if !self.show_desktop_active && self.desktop_passes_over_us(self.host, raised, reason) {
             // Placed now, the fences would go to the top of the ordinary windows: nothing
@@ -1652,6 +1704,9 @@ impl DesktopAnchor {
                     windows.push(s.sentinel.hwnd());
                 }
                 for w in windows {
+                    if s.is_rolled_front_window(w) {
+                        continue;
+                    }
                     let _ = desktop::send_to_bottom(w);
                 }
                 if let Some(shield) = drag_shield() {
@@ -1675,7 +1730,7 @@ impl DesktopAnchor {
             // Each fence is inserted directly above the host, so the *last* one placed ends up
             // lowest. Iterate in reverse: the end of `fences` (newest / last raised) is on top.
             for (f, shadow) in s.fences.clone().into_iter().rev() {
-                if s.is_hover_front_window(f) {
+                if s.is_hover_front_window(f) || s.is_rolled_front_window(f) {
                     continue;
                 }
                 match place(f) {
@@ -2100,6 +2155,7 @@ impl DesktopAnchor {
                     return None;
                 }
             } else if !self.is_hover_front_window(cursor)
+                && !self.is_rolled_front_window(cursor)
                 && desktop::has_visible_surface(cursor)
                 && !is_drag_overlay(cursor)
             {
@@ -2156,6 +2212,7 @@ impl DesktopAnchor {
                 let over = |f: HWND| {
                     desktop::is_visible(f)
                         && !self.is_hover_front_window(f)
+                        && !self.is_rolled_front_window(f)
                         && at(f).is_some_and(|i| i < front_at)
                         && crate::layout::clearance::overlaps(&window::window_rect(f), &rect, 0)
                 };
@@ -2223,6 +2280,7 @@ impl DesktopAnchor {
                     return true;
                 }
             } else if !self.is_hover_front_window(cursor)
+                && !self.is_rolled_front_window(cursor)
                 && desktop::has_visible_surface(cursor)
                 && !is_drag_overlay(cursor)
             {

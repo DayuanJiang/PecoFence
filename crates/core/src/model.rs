@@ -17,20 +17,18 @@ pub const READY_THEME_PREFIX: &str = "builtin:";
 /// The ready-made themes of 主题风格 (纯色, 磨砂玻璃, 暖色, 夜蓝), by the name after the prefix.
 pub const READY_THEMES: [&str; 4] = ["solid", "frosted", "warm", "midnight"];
 
-/// Icon sizes a fence takes, in DIPs. Multiples of 4 keep every cell on the 4 px grid. At 24 a
-/// compact cell's label still fits two CJK glyphs; at 128 the shell's 256 px icons stay sharp
-/// up to 200% scaling.
+/// Icon sizes a fence takes, in DIPs: every whole number of the range. At 24 a compact cell's
+/// label still fits two CJK glyphs; at 128 the shell's 256 px icons stay sharp up to 200%
+/// scaling.
 pub const ICON_SIZE_MIN: u32 = 24;
 pub const ICON_SIZE_MAX: u32 = 128;
-pub const ICON_SIZE_STEP: u32 = 4;
 
 /// The lowest `idleOpacity`: a fence at rest can still be seen and found again.
 pub const IDLE_OPACITY_MIN: f32 = 0.1;
 
 /// The icon size a fence takes that is nearest to `size`.
 pub fn icon_size_nearest(size: u32) -> u32 {
-    let size = size.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
-    (size + ICON_SIZE_STEP / 2) / ICON_SIZE_STEP * ICON_SIZE_STEP
+    size.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX)
 }
 
 /// An icon size edited by hand loads as the nearest size in range.
@@ -311,7 +309,7 @@ pub struct Settings {
     /// Where a fence with two or more tabs shows them.
     #[serde(default)]
     pub tab_bar: TabBar,
-    /// Icon size of new fences, in DIPs: 24 to 128 in steps of 4.
+    /// Icon size of new fences, in DIPs: 24 to 128.
     #[serde(deserialize_with = "icon_size_in_range")]
     pub icon_size: u32,
     /// 新栅栏也用这些设置: the look and layout every new fence starts with, taken from one
@@ -1339,7 +1337,7 @@ pub enum ViewLayout {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FenceView {
-    /// Icon edge in DIPs in the icons view: 24 to 128 in steps of 4.
+    /// Icon edge in DIPs in the icons view: 24 to 128.
     #[serde(deserialize_with = "icon_size_in_range")]
     pub icon_size: u32,
     pub sort: SortMode,
@@ -1744,6 +1742,9 @@ pub struct Fence {
     /// While docked at the top, raise this window above normal windows on pointer hover.
     #[serde(default)]
     pub raise_on_hover: bool,
+    /// Keep the strip of a collapsed edge fence above ordinary windows.
+    #[serde(default)]
+    pub keep_rolled_above_windows: bool,
     /// With `expand_upward`: the bottom edge is the one that stays put (it last opened upward);
     /// its title row sits at the bottom of `geometry` instead of at the top, rolled up and open.
     #[serde(default)]
@@ -1835,6 +1836,7 @@ impl Fence {
             hide_when_empty: false,
             expand_upward: false,
             raise_on_hover: false,
+            keep_rolled_above_windows: false,
             bottom_anchored: false,
             dock: None,
             dock_y: 0.0,
@@ -2126,6 +2128,7 @@ struct TabPlacement {
     expand_upward: bool,
     bottom_anchored: bool,
     raise_on_hover: bool,
+    keep_rolled_above_windows: bool,
     dock: (Option<HorizontalAnchor>, f32),
 }
 
@@ -2143,6 +2146,7 @@ impl TabPlacement {
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
             raise_on_hover: fence.raise_on_hover,
+            keep_rolled_above_windows: fence.keep_rolled_above_windows,
             dock: (fence.dock, fence.dock_y),
         }
     }
@@ -2158,6 +2162,7 @@ impl TabPlacement {
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
         fence.raise_on_hover = self.raise_on_hover;
+        fence.keep_rolled_above_windows = self.keep_rolled_above_windows;
         (fence.dock, fence.dock_y) = self.dock;
     }
 }
@@ -2212,6 +2217,7 @@ impl Layout {
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
                         fence.raise_on_hover = group.raise_on_hover;
+                        fence.keep_rolled_above_windows = group.keep_rolled_above_windows;
                         (fence.dock, fence.dock_y) = group.dock;
                     }
                 } else {
@@ -3325,14 +3331,20 @@ mod tests {
         let fence = Fence::new("Drawer", FenceKind::Virtual, note_geo());
         let mut old = serde_json::to_value(&fence).unwrap();
         old.as_object_mut().unwrap().remove("raiseOnHover");
+        old.as_object_mut()
+            .unwrap()
+            .remove("keepRolledAboveWindows");
         let mut restored: Fence = serde_json::from_value(old).unwrap();
         assert!(!restored.raise_on_hover);
+        assert!(!restored.keep_rolled_above_windows);
 
         restored.raise_on_hover = true;
+        restored.keep_rolled_above_windows = true;
         let saved = serde_json::to_value(&restored).unwrap();
         assert_eq!(saved["raiseOnHover"], true);
         let restored: Fence = serde_json::from_value(saved).unwrap();
         assert!(restored.raise_on_hover);
+        assert!(restored.keep_rolled_above_windows);
     }
 
     /// A fence that is not docked writes no `dock` field, so files of users who never dock one
@@ -4261,21 +4273,21 @@ mod tests {
         };
         assert_eq!(view(48, 2), (48, 2));
         assert_eq!(view(52, 0), (52, 0));
-        assert_eq!(view(49, 3), (48, 3));
-        assert_eq!(view(50, 4), (52, 3));
+        assert_eq!(view(49, 3), (49, 3));
+        assert_eq!(view(42, 4), (42, 3));
         assert_eq!(view(16, 255), (24, 3));
         assert_eq!(view(256, 1), (128, 1));
-        // The sizes of the Windows desktop a first start takes: 小 / 中 / 大图标 as they are, a
-        // Ctrl+wheel size to the nearest step, the largest ones to the largest a fence takes.
-        let windows = [(32, 32), (48, 48), (96, 96), (57, 56), (16, 24), (256, 128)];
+        // The sizes of the Windows desktop a first start takes: 小 / 中 / 大图标 and a Ctrl+wheel
+        // size as they are, the largest ones to the largest a fence takes.
+        let windows = [(32, 32), (48, 48), (96, 96), (57, 57), (16, 24), (256, 128)];
         for (size, takes) in windows {
             assert_eq!(icon_size_nearest(size), takes);
         }
         let mut json = serde_json::to_value(Settings::default()).unwrap();
-        json["iconSize"] = 70.into();
+        json["iconSize"] = 200.into();
         assert_eq!(
             serde_json::from_value::<Settings>(json).unwrap().icon_size,
-            72
+            128
         );
     }
 

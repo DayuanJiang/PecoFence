@@ -4144,6 +4144,10 @@ impl AppState {
         self.set_fence_field(id, |f| &mut f.dock, side);
     }
 
+    pub fn set_keep_rolled_above_windows(&mut self, id: FenceId, on: bool) {
+        self.set_fence_field(id, |f| &mut f.keep_rolled_above_windows, on);
+    }
+
     pub fn set_raise_on_hover(&mut self, id: FenceId, on: bool) {
         self.set_fence_field(id, |f| &mut f.raise_on_hover, on);
     }

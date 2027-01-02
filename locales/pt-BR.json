@@ -209,6 +209,7 @@
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distância entre grupos e até as bordas da tela ao mover e redimensionar",
   "栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样": "Um pixel da tela entre os grupos e até as bordas. Em telas com escala abaixo de 150%, é igual a 1 px",
   "栅栏间距，0 到 64 像素": "Espaço entre grupos, de 0 a 64 pixels",
+  "图标大小，24 到 128 像素": "Tamanho dos ícones, de 24 a 128 pixels",
   "允许栅栏重叠": "Permitir que os grupos se sobreponham",
   "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "Um grupo fica onde você o solta, inclusive sobre outro grupo; o último em que você clicou fica na frente. Ao desativar, os grupos sobrepostos se afastam",
   "调整大小时按整行整列对齐": "Redimensionar em linhas e colunas inteiras",
@@ -1091,6 +1092,7 @@
   "保留 Liquid Glass": "Manter o Liquid Glass",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "A imagem da tela de fundo do {0} não pode ser lida, então os grupos Liquid Glass são por enquanto um vidro translúcido sem refração. Eles voltam ao normal quando a tela de fundo animada é fechada; o Fluent não é afetado",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "A imagem desse tipo de tela de fundo animada não pode ser lida, então os grupos Liquid Glass são por enquanto um vidro translúcido sem refração. Eles voltam ao normal quando a tela de fundo animada é fechada; o Fluent não é afetado",
+  "打开“动态壁纸实时渲染”": "Ativar “Tela de fundo animada em tempo real”",
   "动态壁纸实时渲染": "Tela de fundo animada em tempo real",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "Os grupos Liquid Glass mostram a tela de fundo animada enquanto ela é reproduzida. Desligado: uma imagem parada da tela de fundo ou um vidro translúcido",
   "实时帧率": "Taxa de quadros",
@@ -1318,5 +1320,7 @@
   "查看插件": "Ver plugins",
   "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "Remover “{0}”? As caixas de diálogo não irão mais para a pasta aberta neste gerenciador de arquivos.",
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Este plugin não tem nada para mostrar aqui: ele leva as caixas Abrir e Salvar à pasta aberta em outro gerenciador de arquivos.",
-  "发给它的原文：{0}": "O texto enviado a ele: {0}"
+  "发给它的原文：{0}": "O texto enviado a ele: {0}",
+  "收起时保持置顶": "Manter à frente quando recolhido",
+  "停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外": "Um grupo encaixado fica à frente das outras janelas quando recolhido, exceto se houver um programa em tela cheia"
 }

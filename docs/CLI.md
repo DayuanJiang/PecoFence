@@ -171,9 +171,10 @@ in; only the tab currently shown can be measured, so another tab is `unsupported
 `fence detach` it first).
 
 `fence set` properties (values as shown by `fence get`): `title` (or `fence rename`), `iconSize` 24
-to 128 in steps of 4 (the fence menu offers 32/48/64/96), `spacing` compact/normal/loose,
+to 128 (the fence menu offers 32/48/64/96), `spacing` compact/normal/loose,
 `spacingPx` -12 to 32 in steps of 4 (DIPs the icon cell gains in width: compact is -12, normal 0,
-loose 16; `fence get` reports both, with `spacing` naming the nearest preset), `iconAlign`
+loose 16. In List and Details each step changes the row height by 2 DIPs without changing the
+header or icon size. `fence get` reports both settings, with `spacing` naming the nearest preset), `iconAlign`
 left/center/right (center: a row of icons that does not fill the fence width, the last one too,
 sits in the middle; right: every row fills from the right edge, its first icon at the right and
 the next one to its left; icons view only; left by default), `autoHeight`,
@@ -185,7 +186,9 @@ row goes to the bottom at once and the fence keeps its rect;
 `fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
 rolled-up fence above normal windows while the pointer's hover holds it open, without taking
 keyboard focus, and puts it back under them when it rolls up; a tab uses its host window's
-setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `dock`
+setting; until 0.5.6 it worked only for a fence docked at the top of its screen),
+`keepRolledAboveWindows` (off by default: docked at the top or at a side of its screen, the fence
+stays above normal windows rolled up too, except where a program fills the screen), `dock`
 left/right/none (none by default: the fence goes to that edge of its screen and rolls up to a strip
 with its name there, beside which a hover or a click opens it; `rect` in `fence get` lies flush
 with the edge, its `y` is the strip's and its size the open fence's, `windowRect` is what shows;

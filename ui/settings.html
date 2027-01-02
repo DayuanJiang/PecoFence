@@ -245,6 +245,13 @@
      the thumb's centre, whose travel stops 10 px short of either end. The labelled ticks and
      the value bubble are positioned out of the flow, so a drag never moves the row. */
   .slider { max-width: 100%; }
+  .icon-size { display: flex; align-items: flex-start; gap: 8px; max-width: 100%; }
+  .icon-size .slider { min-width: 0; }
+  /* Slider and box are as wide as a slider alone: the row stays one line where it was one. */
+  .icon-size .slider-track { width: 236px; }
+  /* (The slider is for the pointer: no spin buttons.) */
+  .icon-size input[type=number] { flex: none; min-width: 0; width: 56px; appearance: textfield; }
+  .icon-size input[type=number]::-webkit-inner-spin-button { display: none; }
   .slider-track { position: relative; width: 300px; max-width: 100%; padding-bottom: 14px; }
   .slider input { position: relative; z-index: 1; display: block; width: 100%; height: 32px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
   .slider input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fill, 0), var(--control-strong) var(--fill, 0)); }
@@ -364,6 +371,7 @@
   .own-theme[open] > summary .chev { transform: rotate(180deg); transition: transform var(--slow) var(--decelerate); }
   .theme-files { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
   .theme-files .actions { justify-content: flex-start; }
+  #enableLiveRealtime { align-self: flex-start; margin-left: 40px; height: auto; min-height: 32px; }
   .card .s.style-note { padding-left: 40px; } .card .s.style-note[hidden] { display: none; }
   .tile { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 6px 6px 10px; border-radius: 6px;
     border: 1px solid var(--control-stroke); background: var(--control); }
@@ -882,6 +890,7 @@
             <span class="cap">Liquid Glass · 液态玻璃</span></label>
         </div>
         <div class="s style-note" id="liveWallpaperNote" aria-live="polite" hidden></div>
+        <button type="button" id="enableLiveRealtime" hidden>打开“动态壁纸实时渲染”</button>
         <details class="own-theme" id="ownTheme"><summary class="s"><span>用主题文件自己做一个</span><span class="ic chev">&#xE70D;</span></summary>
           <div class="theme-files">
             <div class="actions"><select id="customTheme" aria-label="主题文件"></select><button id="openThemes">打开主题文件夹</button><button id="themeGuide">写法说明</button></div>
@@ -914,7 +923,8 @@
         <select data-bind="idleOpacity"><option value="1">不淡化</option><option value="0.7">70%</option><option value="0.45">45%</option><option value="0.25">25%</option></select></div>
       <h3>图标</h3>
       <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">默认图标大小</div><div class="s">新建栅栏时使用，每个栅栏可在“栅栏”页或右键菜单中单独设置</div></div></div>
-        <div class="slider"><input type="range" id="iconSize" data-bind="iconSize"></div></div>
+        <div class="icon-size"><div class="slider"><input type="range" id="iconSize" data-bind="iconSize"></div>
+          <input type="number" id="iconSizeValue" inputmode="numeric" title="图标大小，24 到 128 像素"></div></div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t" id="iconTintTitle">图标着色</div></div></div>
           <div class="swatches" id="iconTintSwatches" role="radiogroup" aria-labelledby="iconTintTitle"></div>
@@ -1070,7 +1080,8 @@
         <div class="card child"><div class="l"><div><div class="t">文件夹优先</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="foldersFirst"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">图标大小</div><div class="s">也可以在栅栏内按住 Ctrl 滚动鼠标滚轮</div></div></div>
-        <div class="slider"><input type="range" id="fenceIconSize" data-fence="iconSize"></div></div>
+        <div class="icon-size"><div class="slider"><input type="range" id="fenceIconSize" data-fence="iconSize"></div>
+          <input type="number" id="fenceIconSizeValue" inputmode="numeric" title="图标大小，24 到 128 像素"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xF0E2;</span><div><div class="t">图标间距</div><div class="s">图标之间的距离，以“标准”为基准</div></div></div>
         <div class="slider"><input type="range" id="fenceSpacing" data-fence="spacingPx"></div></div>
       <div class="card" id="fenceNameLines"><div class="l"><span class="ic">&#xE8C1;</span><div><div class="t">图标名称</div><div class="s">不显示时只显示图标，鼠标悬停在图标上可以看到名称</div></div></div>
@@ -1094,6 +1105,7 @@
       <div class="card" id="fenceDockSide"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠到屏幕两侧</div><div class="s">收起时在屏幕边缘露出写着名称的细条，鼠标停在上面或点一下，栅栏就在旁边展开。把展开的栅栏拖离边缘，就不再停靠</div><button type="button" class="link" id="dockTimesLink">调整快慢</button></div></div>
         <select id="fenceDockSideSel" data-fence="dock"><option value="none">不停靠</option><option value="left">左侧</option><option value="right">右侧</option></select></div>
       <div class="card" id="fenceRaiseOnHover"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">悬停展开时显示在窗口前面</div><div class="s">收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口。停靠到屏幕两侧时默认打开：别的窗口盖住细条，鼠标停在屏幕边缘也能展开</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="raiseOnHover"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE840;</span><div><div class="t">收起时保持置顶</div><div class="s">停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="keepRolledAboveWindows"></div></div>
       <div class="card" id="fenceOpenFolders"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击文件夹或文件夹快捷方式时在此栅栏内打开</div><div class="s">在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="openFoldersInside"></div></div>
       <div id="fencePortalGroup">
       <h3 id="fencePortalHeading"></h3>
@@ -1285,9 +1297,10 @@
   const EDITOR = window.PECOFENCE_MODE === 'smartEditor';
   if (EDITOR) document.body.classList.add('se-only');
 
-  // Wires the range input of a .slider and returns { input, value, set(value, force), onInput,
-  // onChange }. A dragged thumb closer than `snap` to a tick lands on it. Arrow keys move by
-  // `step` and Page Up / Down by four steps, both without the snap. A drag, or a run of keys,
+  // Wires the range input of a .slider and returns { input, value, set(value, force, different), onInput,
+  // onChange }. A dragged thumb closer than `snap` to a tick lands on it. Arrow keys move to the
+  // next `step` and Page Up / Down by four steps, both without the snap. `number`: a box that
+  // takes every whole number between `min` and `max`. A drag, or a run of keys,
   // is one gesture: onInput gets its values, at most one per `liveMs`, and onChange the final
   // value when it ends, if the gesture moved the value or sent one. A drag ends on release;
   // keys end on key-up, blur or half a second without a key. `tick` labels the ticks; `value`
@@ -1296,7 +1309,7 @@
   // gesture, nor for half a second after one when the host repeats a value the gesture sent.
   // set(value, true) switches subject (another fence) and drops a gesture. A gesture that already
   // sent values first gets its onChange, which still belongs to the old subject.
-  function slider(input, { min, max, step = 1, ticks = [], snap = 0, liveMs = 0, value = String, name = () => '', tick = name }) {
+  function slider(input, { min, max, number, step = 1, ticks = [], snap = 0, liveMs = 0, value = String, name = () => '', tick = name }) {
     const track = document.createElement('div'), marks = document.createElement('div'), bubble = document.createElement('span');
     track.className = 'slider-track'; marks.className = 'slider-ticks'; bubble.className = 'slider-bubble';
     bubble.setAttribute('aria-hidden', 'true');
@@ -1334,8 +1347,12 @@
     const begin = g => { gesture = g; track.classList.toggle('live', !!g); };
     const quantize = v => Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
     const snapped = v => ticks.find(t => Math.abs(v - t) < snap) ?? quantize(v);
+    let editing = false, mixed = false;
+    // (Only another number: the one in the box may be selected.)
+    const fill = v => { if (number.value !== String(v)) number.value = v; };
     const show = v => {
       control.value = v;
+      if (number && !editing) fill(mixed && v === base ? '' : v);
       input.value = v;
       input.style.setProperty('--fill', at(v));
       bubble.style.left = at(v);
@@ -1377,6 +1394,8 @@
     input.addEventListener('input', () => {
       if (orphan) { input.value = control.value; return; }
       if (!gesture) begin('drag');
+      // A track click sends input before the number loses focus. The click wins.
+      editing = false;
       show(snapped(Number(input.value)));
       live();
     });
@@ -1387,8 +1406,10 @@
       finish();
     });
     input.addEventListener('keydown', e => {
-      const by = { ArrowRight: step, ArrowUp: step, ArrowLeft: -step, ArrowDown: -step, PageUp: step * 4, PageDown: -step * 4 }[e.key];
-      const to = e.key === 'Home' ? min : e.key === 'End' ? max : by ? quantize(control.value + by) : null;
+      const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 4, PageDown: -4 }[e.key];
+      // From a typed number between two steps the next one in that direction.
+      const steps = (control.value - min) / step;
+      const to = e.key === 'Home' ? min : e.key === 'End' ? max : by ? quantize(min + ((by > 0 ? Math.floor(steps) : Math.ceil(steps)) + by) * step) : null;
       if (to == null) return;
       e.preventDefault();
       if (gesture === 'drag' || orphan) return;
@@ -1398,7 +1419,30 @@
       clearTimeout(keyTimer); keyTimer = setTimeout(finish, 500);
     });
     for (const type of ['keyup', 'blur']) input.addEventListener(type, () => { if (gesture === 'keys') finish(); });
-    control.set = (v, force) => {
+    if (number) {
+      Object.assign(number, { min, max, step: 1 });
+      // Keep a partial entry across host refreshes, but never take it to another fence.
+      number.oninput = () => { editing = true; };
+      const take = typed => {
+        editing = false;
+        const next = Number.isFinite(typed) ? Math.min(max, Math.max(min, Math.round(typed))) : null;
+        if (next === null || (!mixed && next === control.value)) { fill(mixed ? '' : control.value); return; }
+        mixed = false;
+        base = emitted = next;
+        show(next);
+        control.onChange?.(next);
+      };
+      // Enter takes the number and Esc the one before; the keyboard stays in the box, and the
+      // next digit begins a new number. The up and down keys count by one in the box.
+      number.onkeydown = e => {
+        if (e.isComposing || !(e.key === 'Enter' || (e.key === 'Escape' && editing))) return;
+        e.preventDefault(); e.stopPropagation();
+        if (editing) take(e.key === 'Enter' ? number.valueAsNumber : NaN);
+        number.select();
+      };
+      number.onblur = () => { if (editing) take(number.valueAsNumber); };
+    }
+    control.set = (v, force, different = false) => {
       if (force) {
         if (gesture && trail.length) control.onChange?.(control.value);
         clearTimeout(timer); clearTimeout(keyTimer); timer = keyTimer = 0;
@@ -1406,6 +1450,8 @@
       } else if (gesture || (v !== control.value && hold && performance.now() < hold.until && hold.values.has(v))) {
         return;
       }
+      if (force) editing = false;
+      mixed = different;
       base = emitted = v;
       ticks.forEach((tv, i) => { marks.children[i].firstChild.textContent = tick(tv); });
       show(v);
@@ -1413,9 +1459,11 @@
     control.set(min);
     return control;
   }
-  // Icon sizes: any multiple of 4 from 24 to 128 (layout::is_icon_size). The ticks are the fence
-  // menu's four sizes, under short names; the bubble and screen readers use the menu's names.
+  // Icon sizes: 24 to 128 (layout::is_icon_size), by fours on the slider and every whole number in
+  // the box beside it. The ticks are the fence menu's four sizes, under short names; the bubble
+  // and screen readers use the menu's names.
   const iconSizeSlider = (input, liveMs) => slider(input, {
+    number: document.getElementById(input.id + 'Value'),
     min: 24, max: 128, step: 4, ticks: [32, 48, 64, 96], snap: 4, liveMs,
     name: v => ({ 32: t("小图标"), 48: t("中等图标"), 64: t("较大图标"), 96: t("大图标") })[v],
     tick: v => ({ 32: t("图标大小\x04小"), 48: t("图标大小\x04中"), 64: t("图标大小\x04较大"), 96: t("图标大小\x04大") })[v],
@@ -1479,7 +1527,15 @@
       : t("右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮");
     // 实时帧率 has a say only while 动态壁纸实时渲染 is on.
     document.getElementById('liveRealtimeCard').hidden = !glass;
-    document.getElementById('liveFpsCard').hidden = !glass || !(settings.liveWallpaper && settings.liveWallpaper.realtime);
+    const realtime = settings.liveWallpaper && settings.liveWallpaper.realtime;
+    document.getElementById('liveFpsCard').hidden = !glass || !realtime;
+    // The host's offer can outlive a click until the next settings update.
+    const offer = live && live.offerRealtime && !realtime && !live.realtime && !live.borderStays;
+    const enable = document.getElementById('enableLiveRealtime');
+    enable.hidden = !offer;
+    enable.onclick = () => {
+      if (!enable.hidden) document.querySelector('#liveRealtimeCard .toggle').click();
+    };
     note.hidden = !live;
     note.textContent = !live ? '' : (live.readable
       ? live.realtime
@@ -1489,7 +1545,7 @@
         ? tf("{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响", live.player)
         : t("这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响"))
       // The switch is off and Windows lets this wallpaper be shown as it plays: say where it is.
-      + (live.offerRealtime ? t("。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸") : '')
+      + (offer ? t("。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸") : '')
       // The Microsoft Store edition asks Windows before a live stream, and Windows asks the user
       // "Let PecoFence turn off the screenshot border ...?". The user answered No: no stream runs.
       + (live.borderStays ? t("。Windows 没有允许 PecoFence 去掉截图边框，所以实时渲染没有开始。可以在 Windows 设置的“隐私和安全性”里，找到截图边框那一项来允许") : '');
@@ -1680,6 +1736,7 @@
     const card = el.closest('.card'), title = card.querySelector('.t'), help = card.querySelector('.s');
     title.id = 'setting-title-' + i;
     el.setAttribute('aria-labelledby', title.id);
+    card.querySelector('.icon-size input[type=number]')?.setAttribute('aria-labelledby', title.id);
     if (help) { help.id = 'setting-help-' + i; el.setAttribute('aria-describedby', help.id); }
   });
   // A line behind its mark describes every control of its row (a button's row had none).
@@ -3226,6 +3283,7 @@
     const body = document.getElementById('fenceBody');
     for (const c of body.querySelectorAll('.scope-hidden')) c.classList.remove('scope-hidden');
     for (const m of body.querySelectorAll('.fence-mixed-indicator, option[data-mixed]')) m.remove();
+    document.getElementById('fenceIconSizeValue').setAttribute('aria-describedby', fenceIconSize.input.getAttribute('aria-describedby'));
     // The bar above the settings: shown while several fences are edited, it names them.
     document.getElementById('fenceScopeBar').hidden = !batch;
     if (!f) { ringFence(); return; }
@@ -3451,7 +3509,7 @@
         // changed: a state that arrives during a drag leaves the drag alone. No live ticks: the
         // fences get the value once, at the release.
         const slider = fenceSliders.get(el), key = 'several ' + targets.map(f => f.id).join(' ');
-        slider.set(value, slider.fence !== key);
+        slider.set(value, slider.fence !== key, mixed);
         if (mixed) el.setAttribute('aria-valuetext', t("不同设置"));
         slider.fence = key;
         slider.onInput = null;
@@ -3466,6 +3524,10 @@
         const label = document.createElement('div');
         label.className = 'fence-mixed-indicator';
         label.textContent = notes.join(' · ');
+        if (prop === 'iconSize') {
+          label.id = 'iconSizeNote';
+          document.getElementById('fenceIconSizeValue').setAttribute('aria-describedby', el.getAttribute('aria-describedby') + ' ' + label.id);
+        }
         (card.querySelector('.l .t')?.parentElement || card.querySelector('.l')).append(label);
       }
     }

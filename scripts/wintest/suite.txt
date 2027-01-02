@@ -44,6 +44,11 @@ compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=
 compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
+# GitHub #372: the hover switches to a tab that the title row cuts off, and a pointer that rests anywhere on a strip switches one tab at most (0.5.7: a tab cut off by 2 px never switched)
+tab-hover-cut      6   ec2    release tab-hover-cut.ps1
+tab-hover-cut-150  4   resize release free-placement.ps1             --part WFQMC --steps tab-hover-cut.ps1 --var Scale=150
+# GitHub #374: with the hover switching tabs the wheel and Ctrl+Tab over the tabs still go from tab to tab while the hand moves the pointer by a pixel: the title row, a left tab column, a rolled-up fence (0.5.7 switches back after every notch)
+tab-wheel-hover    2   ec2    release tab-wheel-hover.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
 rules              2   ec2    debug   holdout-rules.ps1
 fixes-024-A        3   ec2    release holdout2-fixes.ps1             --var Part=A
@@ -164,7 +169,7 @@ free-place-scale   3   resize release free-placement.ps1             --part C
 icon-grid-scale    5   resize release free-placement.ps1             --part S --steps icon-grid-scale.ps1
 icon-grid-monitors 1   manual release icon-grid-scale.ps1            --var Part=M
 first-run-layout   1   ec2    release first-run-layout.ps1
-# Feedback #368, #325: a first start takes the icon size the Windows desktop had. Windows' desktop is set to 大图标 and Explorer ended and started again (it saves the size when it ends): the first start has 默认图标大小 96 and its fences and 「桌面」 show 96; the next start of that configuration keeps 96 with the desktop back at 48; 57 in the saved value becomes 56; no saved value gives 48. Four checks fail on a build without the change (48 each time). The steps put 中等图标 back.
+# Feedback #368, #325: a first start takes the icon size the Windows desktop had. Windows' desktop is set to 大图标 and Explorer ended and started again (it saves the size when it ends): the first start has 默认图标大小 96 and its fences and 「桌面」 show 96; the next start of that configuration keeps 96 with the desktop back at 48; 57 in the saved value is taken as 57 (56 until 0.5.7); no saved value gives 48. Four checks fail on a build without the change (48 each time). The steps put 中等图标 back.
 first-run-icon-size 3  ec2    release fb368-first-run-icon-size.ps1
 # The same at 150 % (a session of 2400x1350): the saved value is the same number at every scale.
 first-run-icon-size-150 4 resize release free-placement.ps1          --part C --steps fb368-first-run-icon-size.ps1 --var Scale=150
@@ -442,6 +447,8 @@ locked-tabs        2   ec2    release fb143-locked-tabs.ps1
 # The same at 150 % (a session of 2400x1350).
 locked-tabs-150    3   resize release free-placement.ps1             --part C --steps fb143-locked-tabs.ps1 --var Scale=150
 polish-metrics     2   ec2    release polish-metrics.ps1
+# GitHub #380: 图标间距 sets the height of the rows in the list and details views (22, 28 and 36 DIPs at 紧凑, 标准 and 宽松; 28 always on 0.5.7), and a click in the last of twelve rows takes the last file.
+row-height         1   ec2    release gh380-row-height.ps1
 polish-quit-name   1   ec2    release polish-quit-namebox.ps1
 # PecoFence is asked to close (what Windows sends at the end of the session, or when an installer or a package update wants it closed) while a box that takes typing is open: a fence title's name box, an icon's name box, a light plugin's one-line box, box of several lines and number box (typed in on the fence itself, and as the popup with tools.ownEditor off), date picker and colour dialog, a note's editor, a fence's filter box. It ends within 5 s with exit code 0 (with the filter box, 0.4.0 to 0.5.6 stayed for 90 s without a window, ended with 0xC0000409 and the watchdog started it again; the builds of 0.5.7 did the same with every name box and plugin box).
 quit-open-box      3   ec2    release quit-open-box.ps1
@@ -468,6 +475,8 @@ owner-frames-B     2   ec2    release owner-frame-pacing.ps1         --var Part=
 owner-settings-open 2  ec2    release owner-settings-host.ps1        --var Part=OK
 owner-settings-page 2  ec2    debug   owner-settings-host.ps1        --var Part=RDK
 issues-settings    2   ec2    debug   issues-settings.ps1
+# GitHub #408, #382: the number beside the icon size slider. With real keys: 42 typed is 42 in the fence, the up key counts by one, Enter, Esc, a click elsewhere, 300 gives 128; the fence keeps its columns at every size from 41 to 55 (on 0.5.7 there is no box, and the sizes go by 4).
+icon-size-box      1   ec2    release icon-size-box.ps1
 owner-settings-ui  1   ec2    debug   owner-settings-ui.ps1
 # Small wishes of 0.5.7: the fence picker of Settings marks a fence hidden while empty (feedback #376); 关于 has the link 更新内容, which opens the running version's release page (feedback #281); the tip of an icon writes the size by its magnitude (feedback #262); a marker file beside the program makes a copy portable (feedback #326).
 wishes-a1          1   ec2    debug   wishes-a1.ps1
@@ -636,6 +645,8 @@ hover-front-row    1   ec2    debug   hover-front-row.ps1
 hover-front-any    2   ec2    release hover-front-any.ps1
 hover-front-any-150 3  resize release free-placement.ps1             --part ABCF --steps hover-front-any.ps1 --var Scale=150
 hover-front-any-admin 1 manual release hover-front-any.ps1           --var Part=E
+# GitHub #393, 「收起时保持置顶」: docked fences above another program's window while rolled up; hover, full screen without a change of the window in front, Peek, show desktop, a pinned window, a double-click, off again.
+rolled-front       2   ec2    release rolled-front.ps1
 # 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar, the two times of docked fences at the default (0.1 s each) and at other values, and that a pointer that passes over the strips (in sight or under a window) opens nothing; the icons of a docked fence at its first opening after a start. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
 side-dock          13  ec2    debug   side-dock.ps1
 # Two commands about a docked fence one right after the other (a script; a layout restored within a tenth of a second) give what they give with a pause between them.
@@ -898,7 +909,7 @@ uac-prompt-held    3   uac    release 284-uac-prompt.ps1            --var Held=2
 open-off-ui        4   uac    release open-off-ui.ps1
 # Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
 fb296-open-kinds   1   ec2    release fb296-open-with.ps1
-# Feedback #161 (0.2.5, Store edition: Windows' box 「…\OneDrive\桌面\六级词汇.docx 找不到应用程序」) and #363: a kind whose registered program file is gone opens Windows' "Open with" window from a fence as it does from File Explorer (a fence ended in Windows' box "Application not found", with nothing to pick), and an open that ends in a box of Windows says in the log what Windows makes of the file (its security zone, the setting for starting programs from it, the mark of a download, the kind's program).
+# Feedback #161 (0.2.5, Store edition: Windows' box 「…\OneDrive\桌面\六级词汇.docx 找不到应用程序」) and #363: a kind whose registered program file is gone opens Windows' "Open with" window from a fence as it does from File Explorer (a fence ended in Windows' box "Application not found", with nothing to pick), and an open that ends in a box of Windows says in the log what Windows makes of the file (its security zone, the setting for starting programs from it, the mark of a download, the kind's program). Feedback #450: This PC and the Recycle Bin open where the program of the files without an extension is gone (0.5.7: Windows' box that no app is associated). GitHub #394: the Recycle Bin opens where its own default verb has no command.
 open-program-gone  1   ec2    release fb161-program-gone.ps1
 # An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
 st-launch-still    1   ec2    release stress-launch.ps1              --var Part=P
@@ -1182,3 +1193,6 @@ search-drag-150    5   resize release free-placement.ps1             --part A --
 # The mouse goes through the tip beside the pointer (up to 0.5.6 a press on an icon that the tip of its neighbour covered went to the tip and did nothing): click, right-click, double-click, drag, wheel and a finger's tap on an icon under a tip that is on screen and under one that is fading out. The tips of a title, a tab, a docked fence, the icon menu and a Peek let the mouse through too.
 tip-clicks         1   ec2    release tip-clicks.ps1
 tip-clicks-150     3   resize release free-placement.ps1             --part A --steps tip-clicks.ps1 --var Scale=150
+# Icons beside Windows' own: sharp in a fence of any width (before: 62 to 89 % of the contrast of their edges), a 16:9 picture on whole rows.
+look-as-windows    1   ec2    release look-as-windows.ps1
+look-as-windows-150 3  resize release free-placement.ps1             --part A --steps look-as-windows.ps1 --var Scale=150

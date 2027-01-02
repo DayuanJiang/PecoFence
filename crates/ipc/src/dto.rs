@@ -217,6 +217,8 @@ pub struct FenceDto {
     /// Whether pointer hover raises this window above normal windows while docked at the top.
     #[serde(default)]
     pub raise_on_hover: bool,
+    #[serde(default)]
+    pub keep_rolled_above_windows: bool,
     /// The side edge of its screen the fence is docked at, if any: `rect` lies flush with it,
     /// with the top of the strip that shows there and the size of the open fence;
     /// `windowRect` is what shows.
@@ -231,7 +233,7 @@ pub struct FenceDto {
     pub tab_host: Option<Uuid>,
     /// Tabs hosted by this fence (strip order), empty when it is a plain window.
     pub tabs: Vec<Uuid>,
-    /// Icon edge in DIPs: 24 to 128 in steps of 4.
+    /// Icon edge in DIPs: 24 to 128.
     pub icon_size: u32,
     /// `compact` | `normal` | `loose`: the preset nearest to `spacingPx`.
     pub spacing: String,

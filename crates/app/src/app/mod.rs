@@ -1299,6 +1299,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::EndHoverFront(_)
             | Command::DockEdgeRested(_)
             | Command::DockedShown
+            | Command::RolledFrontChanged
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
             | Command::FirstRowsDrawn(..)
@@ -2408,10 +2409,10 @@ impl App {
                                     }
                                 }
                                 TIMER_DOCK_EDGES => {
-                                    window::kill_timer(hwnd, TIMER_DOCK_EDGES);
                                     if let Ok(guard) = cell.try_borrow()
                                         && let Some(app) = guard.as_ref()
                                     {
+                                        window::kill_timer(hwnd, TIMER_DOCK_EDGES);
                                         app.show_dock_edges();
                                     }
                                 }
@@ -5208,6 +5209,7 @@ impl App {
                 }
             }
             Command::DockEdgeRested(fence) => self.dock_edge_rested(fence),
+            Command::RolledFrontChanged => self.sync_rolled_front(),
             Command::DockedShown => {
                 self.show_dock_edges();
                 for w in self.fences.values() {
@@ -5226,6 +5228,7 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_front(hwnd);
                 }
+                self.sync_rolled_front();
             }
             Command::RaiseFence(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
