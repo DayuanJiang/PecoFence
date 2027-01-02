@@ -3442,6 +3442,10 @@ impl DesktopAnchor {
             self.on_desktop_button_up(None);
             return;
         }
+        // A touch report read as an absolute mouse position can land near (0, 0) (#414).
+        // Follow the same cursor as the watch timer for touch and pen. A remote mouse still
+        // needs its report: the cursor can be one move behind.
+        let at = at.filter(|_| !window::cursor_suppressed());
         let pt = at.unwrap_or_else(window::cursor_pos);
         if !self.quick.marquee_live {
             let (sx, sy) = window::drag_threshold();

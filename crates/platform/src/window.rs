@@ -1839,6 +1839,16 @@ pub fn set_cursor_where_it_is() -> bool {
     unsafe { SetCursorPos(at.x, at.y).as_bool() }
 }
 
+/// Windows suppresses the mouse cursor while the user is touching the screen or using a pen.
+pub fn cursor_suppressed() -> bool {
+    let mut info = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the output buffer is a local with its size set.
+    unsafe { GetCursorInfo(&mut info).as_bool() && info.flags & CURSOR_SUPPRESSED as u32 != 0 }
+}
+
 /// Screen-space cursor position.
 pub fn cursor_pos() -> POINT {
     let mut pt = POINT::default();
