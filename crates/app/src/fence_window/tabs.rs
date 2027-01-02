@@ -304,10 +304,92 @@ pub(super) fn scroll_to_show(scroll: f32, x: f32, w: f32, room: f32, max: f32) -
     s.clamp(0.0, max.max(0.0))
 }
 
+/// How far a strip of tabs `widths` long, one after the other, is scrolled in `room` DIPs: from
+/// `scroll` just far enough to show the tab `active` whole (`scroll_to_show`), and within its
+/// ends. None: no tab is followed (a drag along the strip scrolls it).
+pub(super) fn strip_scroll_for(
+    widths: &[f32],
+    gap: Option<(usize, f32)>,
+    scroll: f32,
+    room: f32,
+    active: Option<usize>,
+) -> f32 {
+    let max = (tab_strip_span(widths, gap) - room).max(0.0);
+    let scroll = scroll.clamp(0.0, max);
+    let unscrolled = tab_strip_scrolled(widths, gap, 0.0);
+    match active.and_then(|i| unscrolled.get(i)) {
+        Some(&(x, w)) => scroll_to_show(scroll, x - TAB_LEFT, w, room, max),
+        None => scroll,
+    }
+}
+
+/// The hover may switch to the tab `i` of a strip that scrolls (`strip_scroll_for`), with the
+/// pointer `at` DIPs from its start, unless the switches would run on from tab to tab under a
+/// pointer that rests. A switch scrolls the strip: a cut-off tab whose switch would bring another
+/// tab under the pointer takes a click or the wheel only, and so does every tab that a scroll has
+/// `brought` there, until the pointer leaves it: on its way from the tab just shown to that
+/// tab's icons it would switch once more.
+pub(super) fn hover_switch_ends_here(
+    widths: &[f32],
+    (scroll, room): (f32, f32),
+    i: usize,
+    at: f32,
+    brought: bool,
+) -> bool {
+    let from_start = |scroll| {
+        let rects = tab_strip_scrolled(widths, None, scroll).into_iter();
+        rects.map(|(x, w)| (x - TAB_LEFT, w))
+    };
+    let whole = from_start(scroll)
+        .nth(i)
+        .is_some_and(|(x, w)| x >= -0.5 && x + w <= room + 0.5);
+    let to = strip_scroll_for(widths, None, scroll, room, Some(i));
+    let after = from_start(to).position(|(x, w)| at >= x && at < x + w);
+    !brought && (whole || after.is_none_or(|under| under == i))
+}
+
+/// The tab `under` a pointer that rests on the strip takes no hover until the pointer has left
+/// it: a switch `scrolled` the strip and brought it there, or the wheel, Ctrl+Tab or a menu now
+/// shows another tab, `active`. A hand on the wheel moves the pointer by a pixel, and the hover
+/// took each of its switches back (GitHub #374). A pointer that is on another tab than at its
+/// last move (`came_to`) is on its way, along the tabs: it comes to that tab now.
+pub(super) fn hover_waits(
+    scrolled: bool,
+    came_to: Option<usize>,
+    under: Option<usize>,
+    active: usize,
+) -> bool {
+    scrolled || (under == came_to && under != Some(active))
+}
+
+/// The wheel switched a tab while the pointer was on strip index `at_wheel`, and the pointer is
+/// on `now`, `moved` pixels from there. The move must not switch the tab while the pointer is
+/// still on the same tab, or no further than the `slop` of a hand that shakes (on the line
+/// between two tabs, or in the gap there).
+pub(super) fn wheel_holds_tab_hover(
+    at_wheel: Option<usize>,
+    now: Option<usize>,
+    moved: (i32, i32),
+    slop: (i32, i32),
+) -> bool {
+    let shaking = moved.0.abs() <= slop.0 && moved.1.abs() <= slop.1;
+    shaking || (at_wheel.is_some() && at_wheel == now)
+}
+
 impl FenceViewState {
-    /// Keeps the short hover wait while the pointer is on the tabs (`on_tab`) and for
-    /// `TAB_HOVER_NEXT_KEEP` after it left them.
-    pub(super) fn note_tab_strip_pointer(&mut self, on_tab: bool) {
+    /// The pointer moved, onto `tab` or off the tabs (None). Keeps the short hover wait while it is
+    /// on the tabs and for `TAB_HOVER_NEXT_KEEP` after it left them.
+    pub(super) fn note_tab_strip_pointer(&mut self, tab: Option<usize>) {
+        // The pointer has left the tab it rested on, and not only because the pills are still
+        // sliding there.
+        if let Some(((x, y), under)) = self.hover_held {
+            let pt = window::cursor_pos();
+            let moved = (pt.x - x, pt.y - y);
+            if !wheel_holds_tab_hover(under, tab, moved, window::drag_threshold()) {
+                self.hover_held = None;
+            }
+        }
+        let on_tab = tab.is_some();
         if !self.tab_hover_quick {
             return;
         }
@@ -321,6 +403,26 @@ impl FenceViewState {
             }
             (false, None) => self.tab_strip_left = Some(Instant::now()),
             _ => {}
+        }
+    }
+
+    /// A tab was switched: the one under the pointer now may be one that the pointer did not come
+    /// to, or that was just left (`hover_waits`).
+    pub(super) fn hold_hover(&mut self, scrolled: bool) {
+        let pt = window::cursor_pos();
+        let c = window::screen_to_client(self.hwnd, pt);
+        let at = self.tab_axis(c.x, c.y);
+        let under = (self.tab_rects().iter()).position(|(x, w)| at >= *x && at < x + w);
+        if hover_waits(scrolled, self.tab_hover, under, self.active_index()) {
+            let on_strip = self.tab_hover.is_some() || under.is_none();
+            self.hover_held = on_strip.then_some(((pt.x, pt.y), under));
+            tracing::debug!(
+                scrolled,
+                under,
+                active = self.active_index(),
+                held = self.hover_held.is_some(),
+                "tab hover: the tab under the resting pointer waits until the pointer has left it"
+            );
         }
     }
 
@@ -520,23 +622,16 @@ impl FenceViewState {
             let phantom = gap.map(|g| (g, RAIL_ROW_MIN));
             let span = tab_strip_span(&least, phantom);
             if span > room + 0.5 {
-                let max = span - room;
-                let mut scroll = self.tab_scroll.get().clamp(0.0, max);
-                if self.tab_drag.as_ref().is_none_or(|d| !d.moved)
-                    && self.merge_gap.is_none()
-                    && let Some(&(y, h)) =
-                        tab_strip_scrolled(&least, phantom, 0.0).get(self.active_index())
-                {
-                    scroll = scroll_to_show(scroll, y - TAB_LEFT, h, room, max);
-                }
                 let before = self.tab_scroll.get();
+                let scroll =
+                    strip_scroll_for(&least, phantom, before, room, self.strip_follows_tab());
                 if (scroll - before).abs() > 0.5 {
                     tracing::debug!(
                         fence = %self.fence_id,
                         from = before,
                         to = scroll,
                         room,
-                        max,
+                        max = span - room,
                         active = self.active_index(),
                         "tab column scroll: active tab kept in view, or the scroll clamped to the room"
                     );
@@ -587,23 +682,21 @@ impl FenceViewState {
             // enough to show the active tab whole, so a wheel notch or Ctrl+Tab brings the next
             // one in. While a tab is dragged along it or a fence over it, only the pointer at
             // its ends scrolls it (`tab_strip_autoscroll`).
-            let max = span - available;
-            let mut scroll = self.tab_scroll.get().clamp(0.0, max);
-            if self.tab_drag.as_ref().is_none_or(|d| !d.moved)
-                && self.merge_gap.is_none()
-                && let Some(&(x, w)) =
-                    tab_strip_scrolled(&natural, phantom, 0.0).get(self.active_index())
-            {
-                scroll = scroll_to_show(scroll, x - TAB_LEFT, w, available, max);
-            }
             let before = self.tab_scroll.get();
+            let scroll = strip_scroll_for(
+                &natural,
+                phantom,
+                before,
+                available,
+                self.strip_follows_tab(),
+            );
             if (scroll - before).abs() > 0.5 {
                 tracing::debug!(
                     fence = %self.fence_id,
                     from = before,
                     to = scroll,
                     room = available,
-                    max,
+                    max = span - available,
                     active = self.active_index(),
                     "tab strip scroll: active tab kept in view, or the scroll clamped to the room"
                 );
@@ -629,6 +722,13 @@ impl FenceViewState {
             .into_iter()
             .map(|(x, w)| (x + shift, w))
             .collect()
+    }
+
+    /// The tab a scrolled strip is kept on: the shown one, or none while a tab is dragged along
+    /// the strip or a fence over it.
+    fn strip_follows_tab(&self) -> Option<usize> {
+        (self.tab_drag.as_ref().is_none_or(|d| !d.moved) && self.merge_gap.is_none())
+            .then(|| self.active_index())
     }
 
     /// Start and end of the strip, in DIPs along it.
@@ -1369,17 +1469,23 @@ impl FenceViewState {
         }
     }
 
-    /// The tab at strip index `i` shows whole. The cut-off tabs of a scrolled strip take a
-    /// click or the wheel, never a hover switch: switching scrolls the strip and would put the
-    /// next cut-off tab under the resting pointer, one after the other.
-    pub(super) fn tab_fully_shown(&self, i: usize) -> bool {
-        let rects = self.tab_rects();
+    /// The hover may switch to the tab at strip index `i`, which is under the pointer at the
+    /// client point (`x_px`, `y_px`): see `hover_switch_ends_here`.
+    pub(super) fn hover_may_switch(&self, i: usize, x_px: i32, y_px: i32) -> bool {
+        // (The rects bring the scroll up to date with the room.)
+        let n = self.tab_rects().len();
+        let brought = self.hover_held.is_some();
         let Some(clip) = self.tab_strip_clip() else {
-            return true;
+            return !brought;
         };
-        rects
-            .get(i)
-            .is_some_and(|&(x, w)| x >= clip.left - 0.5 && x + w <= clip.right + 0.5)
+        let widths = if self.tabs_on_rail() {
+            vec![RAIL_ROW_MIN; n]
+        } else {
+            self.tab_natural_widths()
+        };
+        let at = self.tab_axis(x_px, y_px) - clip.left;
+        let room = (self.tab_scroll.get(), clip.right - clip.left);
+        hover_switch_ends_here(&widths, room, i, at, brought)
     }
 
     /// Tab header under a client-pixel point.
