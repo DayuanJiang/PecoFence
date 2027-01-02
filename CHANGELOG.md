@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Docked fences can stay above normal windows when rolled up. Enable the per-fence option under Settings › Fences › Behavior. It is off by default.
+- New switch for each fence, off by default: 设置 › 栅栏 › 行为 › 收起时保持置顶 (GitHub pull request #393 by @LostEvangel). A fence docked at the top or at a side of the screen then stays above other windows while it is rolled up, and the pointer opens it there. It makes way for a program that fills the screen: a film, a game, a slide show.
+  - Command line: `pecofence-cli fence set <fence> keepRolledAboveWindows true`.
+  - Opened with a double-click it stays in front too, until another window comes to the front.
+  - Desktop test: the new steps file `rolled-front.ps1` (the line `rolled-front`).
 
 - Plugins can have buttons in the settings of each fence and show a file in File Explorer (GitHub #376 by @LunaticGhoulPiano). A button (`"type": "action"`) is an event for the plugin of that fence. `pf.data.reveal` and `pf.folder.reveal` open File Explorer with one of the plugin's own files selected, or a file of a folder the user picked for it, and need a click. `pf.data.writeBytes` and `readBytes` keep a picture or another file with the plugin's data. Nothing changes for the plugins there are. For plugin authors: [docs/PLUGIN-DATA.md](docs/PLUGIN-DATA.md).
   - `pf.folder.writeBytes` with something that is no text (0.5.1 to 0.5.7) is refused. It emptied the file.

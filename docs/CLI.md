@@ -185,7 +185,9 @@ row goes to the bottom at once and the fence keeps its rect;
 `fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
 rolled-up fence above normal windows while the pointer's hover holds it open, without taking
 keyboard focus, and puts it back under them when it rolls up; a tab uses its host window's
-setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `dock`
+setting; until 0.5.6 it worked only for a fence docked at the top of its screen),
+`keepRolledAboveWindows` (off by default: docked at the top or at a side of its screen, the fence
+stays above normal windows rolled up too, except where a program fills the screen), `dock`
 left/right/none (none by default: the fence goes to that edge of its screen and rolls up to a strip
 with its name there, beside which a hover or a click opens it; `rect` in `fence get` lies flush
 with the edge, its `y` is the strip's and its size the open fence's, `windowRect` is what shows;
@@ -1211,5 +1213,3 @@ ZIP build, put its folder on `PATH` (see *Install and PATH*) so the agent can ca
 by name (and a permission rule such as Claude Code's `Bash(pecofence-cli:*)` matches it). You can
 also copy the short AGENTS.md snippet at the end of the guide into your project's `AGENTS.md`.
 `pecofence-cli describe` prints the machine-readable catalog the guide refers to.
-
-For a fence docked at the top or at either side, `fence set <fence> keepRolledAboveWindows true` keeps the rolled strip above normal windows. The option defaults to false.

@@ -1320,5 +1320,5 @@
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Questo plugin non ha nulla da mostrare qui: porta le finestre Apri e Salva alla cartella aperta in un altro file manager.",
   "发给它的原文：{0}": "Il testo che gli viene inviato: {0}",
   "收起时保持置顶": "Mantieni in primo piano quando ridotto",
-  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开": "Un riquadro ancorato resta sopra le finestre normali quando è ridotto e può aprirsi al passaggio del mouse"
+  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开。程序铺满整个屏幕时，它退到程序后面": "Un riquadro ancorato resta sopra le finestre normali quando è ridotto e può aprirsi al passaggio del mouse. Si fa da parte quando un programma occupa tutto lo schermo"
 }

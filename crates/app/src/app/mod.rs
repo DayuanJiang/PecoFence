@@ -2409,10 +2409,10 @@ impl App {
                                     }
                                 }
                                 TIMER_DOCK_EDGES => {
-                                    window::kill_timer(hwnd, TIMER_DOCK_EDGES);
                                     if let Ok(guard) = cell.try_borrow()
                                         && let Some(app) = guard.as_ref()
                                     {
+                                        window::kill_timer(hwnd, TIMER_DOCK_EDGES);
                                         app.show_dock_edges();
                                     }
                                 }

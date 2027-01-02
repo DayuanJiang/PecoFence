@@ -1320,5 +1320,5 @@
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Dieses Plugin hat hier nichts anzuzeigen: Mit ihm springen Öffnen- und Speichern-Dialoge in den Ordner, der in einem anderen Dateimanager geöffnet ist.",
   "发给它的原文：{0}": "Der Text, der ihm geschickt wird: {0}",
   "收起时保持置顶": "Eingeklappt im Vordergrund halten",
-  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开": "Ein angedockter Bereich bleibt eingeklappt vor normalen Fenstern und lässt sich durch Zeigen ausklappen"
+  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开。程序铺满整个屏幕时，它退到程序后面": "Ein angedockter Bereich bleibt eingeklappt vor normalen Fenstern und lässt sich durch Zeigen ausklappen. Füllt ein Programm den ganzen Bildschirm, macht er Platz"
 }

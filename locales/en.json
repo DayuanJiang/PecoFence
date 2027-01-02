@@ -1320,5 +1320,5 @@
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "This plugin has nothing to show here: it lets Open and Save dialogs go to the folder open in another file manager.",
   "发给它的原文：{0}": "The text sent to it: {0}",
   "收起时保持置顶": "Keep on top when rolled up",
-  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开": "A docked fence stays above normal windows when rolled up and can expand on hover"
+  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开。程序铺满整个屏幕时，它退到程序后面": "A docked fence stays above normal windows when rolled up and can expand on hover. It makes way for a program that fills the screen"
 }

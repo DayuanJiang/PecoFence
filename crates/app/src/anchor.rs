@@ -552,6 +552,7 @@ pub struct DesktopAnchor {
     /// A fence that a hover opened, and its shadow, temporarily at the bottom of the topmost
     /// band (「悬停展开时显示在窗口前面」).
     hover_front: Vec<(HWND, Option<HWND>)>,
+    /// The docked fences that stay there rolled up too (「收起时保持置顶」).
     rolled_front: Vec<HWND>,
     show_desktop_active: bool,
     /// When show desktop began (how long it lasted goes into the log when it ends).
@@ -1505,6 +1506,10 @@ impl DesktopAnchor {
         self.fences.iter().any(|(f, shadow)| {
             (*f == hwnd || *shadow == Some(hwnd)) && self.rolled_front.contains(f)
         })
+    }
+
+    pub fn keeps_in_front(&self, hwnd: HWND) -> bool {
+        self.rolled_front.contains(&hwnd)
     }
 
     pub fn set_rolled_front(&mut self, windows: Vec<HWND>) {
