@@ -792,11 +792,12 @@ pub struct FenceViewState {
     pub(super) tab_hover_switch: Option<usize>,
     /// A hover switched a tab of this strip: the next tabs wait `TAB_HOVER_NEXT_MS` only.
     pub(super) tab_hover_quick: bool,
-    /// Where the pointer was (client pixels) when the wheel last switched a tab: the tab under
-    /// it is not switched to by hover until the pointer has gone to another one or off the tabs.
-    pub(super) tab_wheel_at: Option<(i32, i32)>,
     /// When the pointer left the tabs while `tab_hover_quick` (`TAB_HOVER_NEXT_KEEP`).
     pub(super) tab_strip_left: Option<Instant>,
+    /// Where the pointer rested on the strip (screen px) when a switch that it did not make showed
+    /// another tab or scrolled the strip (`hover_waits`), and the tab there since, until the
+    /// pointer leaves that tab (`hover_may_switch`).
+    pub(super) hover_held: Option<((i32, i32), Option<usize>)>,
     /// The hover switch on its way followed another: its content is placed without the swap.
     pub(super) tab_swap_at_once: bool,
     /// That switch has placed its tab: the item list that follows stands at once

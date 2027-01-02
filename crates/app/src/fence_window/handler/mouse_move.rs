@@ -787,6 +787,7 @@ pub(super) fn on_mousemove(
     let chev = v.chevron_at(x, y);
     let view_button = v.view_button_at(x, y);
     let tab = v.tab_at(x, y);
+    let tab_came = tab != v.tab_hover;
     let chrome_changed = (std::mem::replace(&mut v.up_hovered, up) != up)
         | (std::mem::replace(&mut v.chevron_hovered, chev) != chev)
         | (std::mem::replace(&mut v.view_hovered, view_button) != view_button)
@@ -796,11 +797,25 @@ pub(super) fn on_mousemove(
     // delay of 「悬停等待时间」 (the one a rolled fence waits); moving onto a different tab restarts
     // the wait. Once a hover has switched a tab, the next ones follow the pointer after
     // `TAB_HOVER_NEXT_MS`, as Windows' menus and tips do.
-    v.note_tab_strip_pointer(tab.is_some());
-    // The wheel switched away from the tab under the pointer: resting there does not switch back.
-    let held = v.tab_hover_held_by_wheel(x, y, tab);
+    v.note_tab_strip_pointer(tab);
+    let may_switch = tab.filter(|&i| v.hover_may_switch(i, x, y));
+    if tab_came
+        && may_switch.is_none()
+        && let Some(i) = tab
+        && i != v.active_index()
+        && behavior.switch_tab_on_hover.get()
+    {
+        tracing::info!(
+            fence = %v.fence_id,
+            tab = i,
+            active = v.active_index(),
+            scroll = v.tab_scroll.get(),
+            brought = v.hover_held.is_some(),
+            "tab hover: a switch would scroll another tab under the pointer, or a scroll brought this one there: it takes a click or the wheel"
+        );
+    }
     let switch_to = hover_switch_target(
-        tab.filter(|&i| !held && v.tab_fully_shown(i)),
+        may_switch,
         v.active_index(),
         v.tabs.len(),
         behavior.switch_tab_on_hover.get(),

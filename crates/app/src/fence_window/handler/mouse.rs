@@ -141,6 +141,7 @@ pub(super) fn on_mouseleave(
     if let Some(v) = guard.as_mut() {
         if !inside {
             v.set_mouse_inside(false);
+            v.hover_held = None;
             if v.rolled_up || v.peeking {
                 h.behavior.note_rolled_title_pointer(false);
             }
@@ -170,14 +171,7 @@ pub(super) fn on_mouseleave(
         {
             v.hide_tip();
         }
-        v.note_tab_strip_pointer(false);
-        if inside {
-            // The gap between two tabs is caption, so a hand that shakes there comes and goes.
-            let c = window::screen_to_client(hwnd, pt);
-            v.tab_hover_held_by_wheel(c.x, c.y, None);
-        } else {
-            v.tab_wheel_at = None;
-        }
+        v.note_tab_strip_pointer(None);
         let chrome_changed = std::mem::take(&mut v.up_hovered)
             | std::mem::take(&mut v.chevron_hovered)
             | std::mem::take(&mut v.view_hovered)
@@ -1665,14 +1659,6 @@ pub(super) fn on_mousewheel(
             v.wheel_tab_accum -= notches * msg::WHEEL_DELTA;
             let cur = v.active_index();
             let next = wheel_tab_target(cur, v.tabs.len(), notches);
-            if notches != 0 {
-                // The wheel has the tabs now: a hover switch on its way is off, and the tab
-                // under the pointer is not switched back to while the pointer stays on it.
-                v.tab_wheel_at = Some((pt.x, pt.y));
-                if v.tab_hover_switch.take().is_some() {
-                    window::kill_timer(hwnd, TIMER_TAB_HOVER);
-                }
-            }
             if next != cur {
                 // An open item rename closes, as it does when the content scrolls.
                 v.dismiss_rename_for_scroll();

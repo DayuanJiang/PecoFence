@@ -473,8 +473,9 @@ pub(super) fn on_timer_tab_hover(
         && let Some(v) = guard.as_mut()
         && let Some(i) = v.tab_hover_switch.take()
     {
+        let at = window::screen_to_client(hwnd, window::cursor_pos());
         let target = hover_switch_target(
-            v.tab_hover.filter(|&i| v.tab_fully_shown(i)),
+            v.tab_hover.filter(|&i| v.hover_may_switch(i, at.x, at.y)),
             v.active_index(),
             v.tabs.len(),
             behavior.switch_tab_on_hover.get(),

@@ -44,6 +44,11 @@ compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=
 compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
+# GitHub #372: the hover switches to a tab that the title row cuts off, and a pointer that rests anywhere on a strip switches one tab at most (0.5.7: a tab cut off by 2 px never switched)
+tab-hover-cut      6   ec2    release tab-hover-cut.ps1
+tab-hover-cut-150  4   resize release free-placement.ps1             --part WFQMC --steps tab-hover-cut.ps1 --var Scale=150
+# GitHub #374: with the hover switching tabs the wheel and Ctrl+Tab over the tabs still go from tab to tab while the hand moves the pointer by a pixel: the title row, a left tab column, a rolled-up fence (0.5.7 switches back after every notch)
+tab-wheel-hover    2   ec2    release tab-wheel-hover.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
 rules              2   ec2    debug   holdout-rules.ps1
 fixes-024-A        3   ec2    release holdout2-fixes.ps1             --var Part=A
