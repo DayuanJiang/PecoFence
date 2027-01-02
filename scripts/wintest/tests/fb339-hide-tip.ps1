@@ -207,7 +207,7 @@ if ($Part -match 'F') {
 }
 if ($Part -match 'L') {
   Case 'L the title in each language'
-  $want = @{ 'zh-CN' = '栅栏已隐藏'; 'en' = 'Fences are hidden'; 'ja' = 'フェンスを非表示にしました'; 'zh-TW' = '圍欄已隱藏'; 'ko' = '펜스를 숨겼습니다'; 'de' = 'Bereiche ausgeblendet'; 'fr' = 'Groupes masqués'; 'es' = 'Grupos ocultos'; 'pt-BR' = 'Grupos ocultos'; 'ru' = 'Области скрыты'; 'it' = 'Riquadri nascosti'; 'tr' = 'Kutular gizlendi' }
+  $want = @{ 'zh-CN' = '栅栏已隐藏'; 'en' = 'Fences are hidden'; 'ja' = 'フェンスを非表示にしました'; 'zh-TW' = '圍欄已隱藏'; 'ko' = '펜스를 숨겼습니다'; 'de' = 'Bereiche ausgeblendet'; 'fr' = 'Groupes masqués'; 'es' = 'Grupos ocultos'; 'pt-BR' = 'Grupos ocultos'; 'ru' = 'Области скрыты'; 'it' = 'Riquadri nascosti'; 'tr' = 'Kutular gizlendi'; 'pl' = 'Panele są ukryte' }
   Fresh
   foreach ($lang in $want.Keys) {
     PfStartPlain

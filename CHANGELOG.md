@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Polish joins the display languages (thanks to @FinalProofMag, GitHub #403). 「显示语言」 in Settings › 常规 › 语言 offers Polski, and 「跟随系统」 picks it when Windows shows Polish. Every text of the program and the Store listing are in Polish; the setup, the online manual, the website and the README are not yet, as with Turkish.
+  - With it: the Store package names Polish among its languages (`AppxManifest.xml`), the published schema of `config.json` knows `"language": "pl"`, and so do the lists of `docs/CLI.md` (`PECOFENCE_LANGUAGE`), `docs/LOCALIZATION.md` and `docs/PORTABLE.md`, the site's `update.json`, all language loops of the Settings page test and the desktop line `o2-lang-B`.
 - Plugins can have buttons in the settings of each fence and show a file in File Explorer (GitHub #376 by @LunaticGhoulPiano). A button (`"type": "action"`) is an event for the plugin of that fence. `pf.data.reveal` and `pf.folder.reveal` open File Explorer with one of the plugin's own files selected, or a file of a folder the user picked for it, and need a click. `pf.data.writeBytes` and `readBytes` keep a picture or another file with the plugin's data. Nothing changes for the plugins there are. For plugin authors: [docs/PLUGIN-DATA.md](docs/PLUGIN-DATA.md).
   - `pf.folder.writeBytes` with something that is no text (0.5.1 to 0.5.7) is refused. It emptied the file.
   - Desktop test: the new steps file `plugin-data.ps1` (the line `plugin-data`).
@@ -15,6 +17,10 @@
   - For plugin authors: `permissions.fileManager` in `plugin.json` names the file manager's window, its program files and the question that PecoFence sends to the window (`WM_COPYDATA`); `pf.fileManager.folder(fn)` in `main.js` reads the folder from the answer. Such a plugin can do nothing else, needs `minPecoFence` 0.6.0, and asks the user again when an update changes the window, the programs or the question. A path that is not in the answer is not taken. `pecofence-plugin-check` tries `main.js` on the real answers in the plugin's README.
   - The log says which plugin's window was noted, how long the answer took and why there was no folder (`dialog jump: folder read by a plugin`, `dialog jump: folder not read by a plugin`).
   - For the desktop tests: the new steps files `dialog-jump-managers.ps1` (the line `dialog-jump-plugin`, and by hand `dialog-jump-arke` and `dialog-jump-arke-admin`, which need Arke) and `dialog-jump-plugin-install.ps1` (a debug build).
+- A Liquid Glass fence set to 「更透明」 shows a moving wallpaper once (GitHub #279 by @ASE-128; with 「动态壁纸实时渲染」 on). The desktop showed through its glass, and the desktop is the picture in the glass one moment further on: everything that moved stood there twice, a few pixels apart. The glass covers the desktop now while the live picture runs, with 30 % of the blur of 「默认」, so that such a fence still looks clearer than the others. With a still wallpaper it looks as before.
+  - `make-windows.ps1` builds the setup with Inno Setup 6.3 or later too, by the same pull request. Inno Setup 7 comes first where both are installed; releases are built with 7.
+  - Unit tests: `a_live_capture_on_a_clearer_plate_is_one_picture`, `a_live_line_shows_once_on_a_clearer_plate_and_sharper_than_on_the_default_one`.
+- Fences snapped one above the other keep their gap when the taskbar takes space and gives it back. The lower one could end up further down each time (GitHub #392).
 
 ## 0.5.7
 
