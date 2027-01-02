@@ -11,6 +11,9 @@ use windows_core::{Interface, Result};
 /// How much Liquid Glass frosts a live wallpaper frame, in DIPs. The still path applies the
 /// same blur on the CPU (`MonitorRecipe::show_live`).
 pub const LIVE_FROST_DIP: f32 = 3.0;
+/// The share of it a 更透明 fence gets. Its live frame is drawn at full strength, and with all of
+/// the blur it looked like one at 默认.
+pub const LIVE_FROST_CLEAR: f32 = 0.3;
 
 /// A live wallpaper window's latest frame, on the renderer's Direct3D device.
 #[derive(Clone, Copy, Debug)]
