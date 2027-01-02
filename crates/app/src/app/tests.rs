@@ -483,18 +483,18 @@ mod ipc {
                 .contains("bool")
         );
 
-        for size in [20, 50, 132] {
+        for size in [20, 23, 132] {
             let err =
                 patch_settings_path(&Settings::default(), "iconSize", json!(size)).unwrap_err();
             assert_eq!(err.code, ErrorCode::ValidationFailed, "{size}");
             assert!(
-                err.message.contains("24 and 128 in steps of 4"),
+                err.message.contains("a whole number from 24 to 128"),
                 "{}",
                 err.message
             );
             assert_eq!(
                 err.details.unwrap()["expected"],
-                json!({ "min": 24, "max": 128, "step": 4 })
+                json!({ "min": 24, "max": 128, "step": 1 })
             );
         }
         for size in [24, 52, 128] {
@@ -722,24 +722,18 @@ mod ipc {
             assert!(allowed.as_array().unwrap().contains(&json!(p)), "{allowed}");
         }
 
-        for bad in [
-            json!(50),
-            json!(20),
-            json!(132),
-            json!(-48),
-            json!(48.5),
-            json!("48"),
-        ] {
+        for bad in [json!(20), json!(132), json!(-48), json!(48.5), json!("48")] {
             let err = parse_fence_prop("iconSize", &bad).unwrap_err();
             assert_eq!(err.code, ErrorCode::InvalidValue, "{bad}");
             assert!(
-                err.message.contains("allowed: 24 to 128 in steps of 4"),
+                err.message
+                    .contains("allowed: whole numbers from 24 to 128"),
                 "{}",
                 err.message
             );
             assert_eq!(
                 err.details.unwrap()["allowed"],
-                json!(["24 to 128 in steps of 4"])
+                json!(["whole numbers from 24 to 128"])
             );
         }
         for size in [24, 52, 64, 128] {

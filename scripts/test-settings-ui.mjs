@@ -1728,13 +1728,22 @@ async function runTests() {
     assert(box.value === '48' && box.getAttribute('aria-labelledby') === doc.getElementById('iconSize').getAttribute('aria-labelledby'), 'Missing value or label');
     type(box, '2'); win.testRefresh();
     assert(box.value === '2' && saves() === before, 'Refresh replaced a partial entry');
-    type(box, '29'); keyOn('iconSizeValue', 'keydown', 'Enter'); await settle();
-    assert(box.value === '28' && current().settings.iconSize === 28 && saves() === before + 1, 'Typed size snapped to a preset or saved twice');
+    type(box, '42'); keyOn('iconSizeValue', 'keydown', 'Enter'); await settle();
+    assert(box.value === '42' && current().settings.iconSize === 42 && saves() === before + 1, 'The size is not the one typed, or it was saved twice');
+    assert(doc.activeElement === box && doc.getElementById('iconSize').value === '42', 'Enter took the keyboard out of the box, or the slider stands elsewhere');
+    box.blur();
+    assert(saves() === before + 1, 'Leaving the box saved it again');
     type(box, '96'); keyOn('iconSizeValue', 'keydown', 'Escape');
+    assert(box.value === '42' && doc.activeElement === box, 'Esc did not bring the size back');
     type(box, ''); box.blur();
-    assert(box.value === '28' && saves() === before + 1, 'Cancelled or empty entry was saved');
+    assert(box.value === '42' && saves() === before + 1, 'Cancelled or empty entry was saved');
+    // One pixel with the keys of the box, and the slider goes on from there to its own steps.
+    box.focus(); box.stepUp(); box.dispatchEvent(new win.Event('input')); keyOn('iconSizeValue', 'keydown', 'Enter'); await settle();
+    assert(box.value === '43' && current().settings.iconSize === 43, 'The box does not count by one');
     tap('iconSize', 'ArrowRight');
-    assert(box.value === '32', 'Number did not follow the slider');
+    assert(box.value === '44', 'The slider goes from 43 to ' + box.value);
+    type(box, '42'); box.blur(); tap('iconSize', 'ArrowLeft');
+    assert(box.value === '40', 'The slider goes from 42 to ' + box.value);
     type(box, '80');
     slide('iconSize', '120'); box.blur(); release('iconSize'); await settle();
     assert(box.value === '120' && current().settings.iconSize === 120, 'Pending entry overrode a track click');
