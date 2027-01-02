@@ -58,7 +58,8 @@ impl GridSteps {
         if !self.cells {
             return w.max((pad + cell).round() as i32);
         }
-        (pad + ((w as f32 - pad) / cell).floor().max(1.0) * cell).round() as i32
+        // (Half a pixel: a width of whole columns may have been rounded down, and stays.)
+        (pad + ((w as f32 + 0.5 - pad) / cell).floor().max(1.0) * cell).round() as i32
     }
 }
 
