@@ -1,5 +1,5 @@
 """Check update.json's notes: the first point of the Store notes for every language that has
-them, the website's languages and those with a Store notes file only (Turkish).
+them, the website's languages and those with a Store notes file only (Turkish, Polish).
 Usage: python scripts/test-site-update.py"""
 import importlib.util
 import io
@@ -71,10 +71,10 @@ def main():
     assert update["notes"] == {"en": "Only English."}, update["notes"]
 
     # The real checkout: every display language of the program that has Store notes is asked,
-    # Turkish among them.
+    # Turkish and Polish among them.
     site = json.loads((build_site.SITE / "site.json").read_text(encoding="utf-8"))["languages"]
     real = build_site.store_note_codes(site)
-    assert "tr" in real and "en" in real and "en-US" not in real, real
+    assert "tr" in real and "pl" in real and "en" in real and "en-US" not in real, real
     assert real[:len(site)] == [language["code"] for language in site], real
     print(f"update.json notes: {len(real)} languages asked ({', '.join(real)})")
 

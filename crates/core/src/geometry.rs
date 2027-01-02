@@ -246,6 +246,26 @@ fn denormalize_with(geo: &NormGeometry, work: &WorkArea, edge: f32) -> PxRect {
     }
 }
 
+/// Pulling a fence out of an overlap put it back at its saved spot on a shorter work area.
+/// Keep the original reference height for its snapped group and hold the top edge so that
+/// the saved rect agrees with the window both now and when the taskbar goes away (#392).
+pub fn keep_saved_place(saved: &NormGeometry, now: &mut NormGeometry) -> bool {
+    if now.monitor != saved.monitor
+        || now.work_h >= saved.work_h
+        || now.work_w != saved.work_w
+        || (now.x, now.y, now.w, now.h) != (saved.x, saved.y, saved.w, saved.h)
+    {
+        return false;
+    }
+    now.work_h = saved.work_h;
+    now.anchor = match now.anchor {
+        Anchor::LeftTop | Anchor::LeftBottom | Anchor::LeftVCenter => Anchor::LeftTop,
+        Anchor::RightTop | Anchor::RightBottom | Anchor::RightVCenter => Anchor::RightTop,
+        Anchor::HCenterTop | Anchor::HCenterBottom | Anchor::Center => Anchor::HCenterTop,
+    };
+    true
+}
+
 /// Which side of each axis an anchor holds on to: 0 the middle, 1 the left or top edge, 2 the
 /// right or bottom edge (horizontal, vertical).
 fn anchor_sides(anchor: Anchor) -> (u8, u8) {
@@ -458,6 +478,49 @@ mod tests {
         let g = normalize(r, &wa);
         assert_eq!(g.anchor, Anchor::LeftTop);
         assert_eq!(denormalize(&g, &wa), r);
+    }
+
+    /// GitHub #392: the taskbar takes 60 px and gives them back (1080, 1020, 1080 at 125 %).
+    /// The lower of two stacked fences, held by the middle, goes up onto the upper one and is
+    /// pulled apart to where it was; it has to be there on the old work area as well.
+    #[test]
+    fn a_fence_pulled_back_to_its_place_stays_when_the_work_area_returns() {
+        fn placed(geos: &[NormGeometry; 3], wa: &WorkArea) -> [PxRect; 3] {
+            geos.each_ref().map(|g| denormalize(g, wa))
+        }
+        let px = |left, top, right, bottom| PxRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let full = work(120, 1920, 1080);
+        let short = work(120, 1920, 1020);
+        let rects = [
+            px(771, 10, 1555, 694),
+            px(1565, 10, 1910, 347),
+            px(1565, 357, 1910, 694),
+        ];
+        let mut saved = rects.map(|r| normalize(r, &full));
+        assert_eq!(
+            saved.each_ref().map(|g| g.anchor),
+            [Anchor::RightTop, Anchor::RightTop, Anchor::RightVCenter]
+        );
+        assert_eq!(placed(&saved, &short)[2].top, 328);
+
+        // The overlap repair puts the lower fence back at 357. Saving it against the shorter
+        // work area used to move it down 31 px when the taskbar went away.
+        let mut repaired = normalize(rects[2], &short);
+        assert_eq!(denormalize(&repaired, &full).top, 388);
+        let mut moved = repaired.clone();
+        moved.y += 1.0 / short.scale();
+        assert!(!keep_saved_place(&saved[2], &mut moved));
+
+        assert!(keep_saved_place(&saved[2], &mut repaired));
+        assert_eq!(repaired.work_h, saved[2].work_h);
+        saved[2] = repaired;
+        assert_eq!(placed(&saved, &short), rects);
+        assert_eq!(placed(&saved, &full), rects);
     }
 
     #[test]
