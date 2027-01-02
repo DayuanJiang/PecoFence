@@ -3102,6 +3102,18 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// On some Windows 10 desktops the Recycle Bin's default verb brings up a "no association"
+/// dialog (GitHub #394). Ask Explorer to open the folder directly, before that dialog appears.
+fn recycle_bin_launch(path: &Path, verb: Option<&str>) -> Option<(PathBuf, &'static str)> {
+    if verb.is_some() || !is_recycle_bin_path(path) {
+        return None;
+    }
+    let explorer = PathBuf::from(crate::crashlog::windows_dir()).join("explorer.exe");
+    explorer
+        .is_absolute()
+        .then_some((explorer, "shell:RecycleBinFolder"))
+}
+
 /// Opens an item with the shell (default verb), or runs `verb` (`"runas"`, `"properties"`,
 /// `"openas"`…). A file or a namespace item goes in as its id list, as Explorer opens it: as a
 /// path, one without an extension (a folder `Foo`, a file `README`) was completed with `.com`,
@@ -3132,10 +3144,18 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         );
         return outcome;
     }
-    let file = path_wide(path);
+    let recycle_bin = recycle_bin_launch(path, verb);
+    let (file, parameters, flags) = match &recycle_bin {
+        Some((exe, folder)) => (path_wide(exe), Some(to_wide(folder)), SEE_MASK_NOASYNC),
+        None => (
+            path_wide(path),
+            None,
+            SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC,
+        ),
+    };
     let verb_w = verb.map(to_wide);
     let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
-    if path.is_absolute() || is_namespace_path(path) {
+    if recycle_bin.is_none() && (path.is_absolute() || is_namespace_path(path)) {
         // SAFETY: the string outlives the call; the id list is freed below. A path the shell
         // cannot parse (gone) goes in as a path, so Windows reports it as before.
         let _ =
@@ -3186,7 +3206,7 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
     }
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32 | SEE_MASK_HMONITOR,
+        fMask: flags as u32 | SEE_MASK_HMONITOR,
         hwnd: owner.unwrap_or_default(),
         Anonymous: SHELLEXECUTEINFOW_0 {
             hMonitor: HANDLE(monitor.0),
@@ -3200,6 +3220,9 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         } else {
             PCWSTR::null()
         },
+        lpParameters: parameters
+            .as_ref()
+            .map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
         lpDirectory: dir_w
             .as_ref()
             .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
@@ -4694,6 +4717,19 @@ mod namespace_tests {
         assert!(!is_recycle_bin_path(Path::new(
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
         )));
+    }
+
+    #[test]
+    fn only_the_recycle_bin_default_open_goes_through_explorer() {
+        let bin = PathBuf::from(format!("::{RECYCLE_BIN_CLSID}"));
+        let (exe, folder) = recycle_bin_launch(&bin, None).unwrap();
+        assert!(exe.is_absolute());
+        assert!(exe.ends_with("explorer.exe"));
+        assert_eq!(folder, "shell:RecycleBinFolder");
+        assert!(recycle_bin_launch(&bin, Some("properties")).is_none());
+        let pc = Path::new("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
+        assert!(recycle_bin_launch(pc, None).is_none());
+        assert!(recycle_bin_launch(Path::new("Recycle Bin.lnk"), None).is_none());
     }
 
     #[test]
