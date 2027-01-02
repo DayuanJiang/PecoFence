@@ -12,6 +12,13 @@
 #     makes of the file: a shortcut marked as downloaded (Zone.Identifier, zone 3) is asked
 #     about in "Open File - Security Warning"; closed, the log has zone=3 launch=1 marked=true.
 #   - A plain file that opens writes no such line.
+#   - Feedback #450 (0.5.7): This PC and the Recycle Bin are no files and have no kind. Asked for
+#     theirs, Windows answered for the files without an extension; on a PC where the program of
+#     those is gone, a double-click on either from a fence ended in Windows' box that no app is
+#     associated with it. File Explorer opens both there, and so does a fence.
+#   - GitHub #394 (0.5.7): the same box for the Recycle Bin alone, This PC opened. It comes where the
+#     bin's own registration names a default verb without a command; File Explorer is asked for
+#     the bin's folder then, and no box comes.
 # The boxes and the window are Windows' own. The kind is a test extension registered for pf
 # alone; all of it is removed at the end.
 trap { PfTrap $_; continue }
@@ -21,17 +28,21 @@ using System; using System.Runtime.InteropServices;
 public static class Fb161 { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b); }
 '@
 # What a double-click led to within 10 s: 'Open with' (Windows' window, closed again), 'box
-# <title>' (a box of Windows that pecofence.exe or explorer.exe owns, closed with Esc), 'nothing'.
+# <title>' (a box of Windows that pecofence.exe or explorer.exe owns, closed with Esc), 'folder
+# <title>' (a new folder window), 'nothing'.
 function Outcome([scriptblock]$act) {
   trap { PfTrap $_; continue }
   Get-Process OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  $before = @([W]::Tops('#32770'))
+  $before = @([W]::Tops('#32770')); $folders = @([W]::Tops('CabinetWClass'))
   & $act
   $what = 'nothing'
   for ($i = 0; $i -lt 40 -and $what -eq 'nothing'; $i++) {
     Start-Sleep -Milliseconds 250
     $box = @([W]::Tops('#32770') | Where-Object { $before -notcontains $_ -and @('pecofence', 'explorer') -contains [W]::ProcOf($_) }) | Select-Object -First 1
-    if ($box) {
+    $dir = @([W]::Tops('CabinetWClass') | Where-Object { $folders -notcontains $_ }) | Select-Object -First 1
+    if ($dir) {
+      Start-Sleep -Milliseconds 900; $what = "folder '$([L]::Text($dir))'"
+    } elseif ($box) {
       $what = "box '$([L]::Text($box))'"
       [G]::SetForegroundWindow($box) | Out-Null; Start-Sleep -Milliseconds 300; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
     } elseif (Get-Process OpenWith -ErrorAction SilentlyContinue) {
@@ -62,6 +73,11 @@ Set-Item "$Class\PfFb161.Gone\shell\open\command" ('"' + "$PfRun\fb161-gone-prog
 New-Item "$Class\.pffb161" -Force | Out-Null
 Set-Item "$Class\.pffb161" 'PfFb161.Gone'
 [Fb161]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+$PcId = '{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
+$Hdi = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
+if (-not (Test-Path $Hdi)) { New-Item $Hdi -Force | Out-Null }
+$PcWas = (Get-ItemProperty $Hdi -ErrorAction SilentlyContinue).$PcId
+Set-ItemProperty $Hdi -Name $PcId -Value 0 -Type DWord
 $marked = DeskLink 'fb161 marked.lnk'
 Set-Content -LiteralPath $marked -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
 $gone = DeskFile 'fb161 gone.pffb161'
@@ -97,6 +113,35 @@ Check 'the fence''s double-click brings the same window, not the box that no app
 $line = PfWaitLog 'open: the item goes to Windows.*file_ext="?pffb161' 10
 Check 'the log says that the kind''s program is gone' ("$line" -match 'program_gone=true') "$($line -replace '^.*?file_ext', 'file_ext')"
 
+Case 'This PC and the Recycle Bin, with the program of files without an extension gone'
+# (the provider's path cannot name the key ".")
+$classes = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes', $true)
+$dot = $classes.CreateSubKey('.'); $dot.SetValue('', 'PfFb161.Gone'); $dot.Close()
+[Fb161]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+Pf fence create --title NS --rect '1000,330,300,200' | Out-Null
+foreach ($n in 'This PC', 'Recycle Bin') { Pf item move --glob $n --to NS | Out-Null }
+Pf fence set NS sort name | Out-Null
+Start-Sleep -Milliseconds 2500
+foreach ($n in 'This PC', 'Recycle Bin') {
+  $p = ItemPt 'NS' $n
+  $fe = if ($p) { Outcome { DoubleClick $p[0] $p[1] } } else { 'no icon' }
+  Check "$n opens its folder window from a fence" ($fe -like 'folder *') "fence: $fe"
+  CloseWindows
+}
+$classes.DeleteSubKeyTree('.', $false); $classes.Close()
+[Fb161]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+
+Case 'the Recycle Bin, with a default verb of its own that has no command'
+$BinKey = 'HKCU:\Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}'
+New-Item "$BinKey\shell\pffb161" -Force | Out-Null; Set-Item "$BinKey\shell" 'pffb161'
+$p = ItemPt 'NS' 'Recycle Bin'
+$fe = if ($p) { Outcome { DoubleClick $p[0] $p[1] } } else { 'no icon' }
+Check 'Recycle Bin opens its folder window all the same, without a box' ($fe -like 'folder *') "fence: $fe"
+$line = PfWaitLog 'the Recycle Bin does not open by its default verb here' 5
+Check 'the log says that File Explorer was asked for it' ("$line" -match 'started=true') "$($line -replace '^.*?error', 'error')"
+CloseWindows
+Remove-Item $BinKey -Recurse -Force
+
 Case 'a shortcut marked as downloaded'
 $n0 = @(FactLines).Count
 $p = ItemPt 'FB' 'fb161 marked'
@@ -121,6 +166,7 @@ CloseWindows
 PfQuit
 foreach ($f in $marked, $gone, $plain) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
 foreach ($k in 'PfFb161.Gone', '.pffb161') { Remove-Item "$Class\$k" -Recurse -Force -ErrorAction SilentlyContinue }
+if ($null -eq $PcWas) { Remove-ItemProperty $Hdi -Name $PcId -ErrorAction SilentlyContinue } else { Set-ItemProperty $Hdi -Name $PcId -Value $PcWas -Type DWord }
 Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pffb161' -Recurse -Force -ErrorAction SilentlyContinue
 [Fb161]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 Check 'the test kind is gone' (-not (Test-Path "$Class\PfFb161.Gone") -and -not (Test-Path "$Class\.pffb161")) ''
