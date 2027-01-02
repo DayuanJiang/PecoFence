@@ -1,7 +1,7 @@
 # 「收起时保持置顶」 (keepRolledAboveWindows, GitHub #393): a fence docked at the top and one docked at the
 # left stay above another program's window while they are rolled up. Off (the default) they lie
 # under it. On: the window keeps the keyboard, a hover opens them in front, a Peek and show desktop
-# leave them where they were, a pinned window stays above them, and a program that fills the
+# leave them where they were, a pinned window and the open panel at the top stay above them, and a program that fills the
 # screen has it to itself within a few seconds, also when it does so without coming to the front
 # first (F11). Opened with a double-click the fence stays until the window is clicked.
 Add-Type @'
@@ -74,7 +74,8 @@ Cover $wa.Height
 Strips 'full screen ended: both are above the window again' $Fence
 
 Case 'a Peek and show desktop'
-PeekKey; Start-Sleep -Milliseconds 1500; [G]::Press(0x1B); Start-Sleep -Milliseconds 1500
+PeekKey; Start-Sleep -Milliseconds 1500; Strips 'in a Peek both show with the other fences' $Fence
+[G]::Press(0x1B); Start-Sleep -Milliseconds 1500
 Strips 'after a Peek both are above the window' $Fence
 Chord 0x5B 0x44; Start-Sleep -Milliseconds 2000; Strips 'show desktop: both show' $Fence
 Chord 0x5B 0x44; Start-Sleep -Milliseconds 2000; [G]::Click(1200, 600)
@@ -97,6 +98,18 @@ $ms = WaitAt $Open $Cov
 Check 'a click on the window puts the open fence under it' ($ms -ge 0) "after $ms ms"
 Pf fence roll 抽屉 | Out-Null
 Strips 'rolled up again: both are above the window' $Fence
+
+if ("$(Pf settings get topPanel.enabled 2>$null)" -match 'true|false') {
+  Case 'the panel at the top of the screen'
+  Pf settings set featureTips false | Out-Null; Pf settings set topPanel.enabled true | Out-Null; Start-Sleep -Seconds 2
+  Pf panel open | Out-Null; Start-Sleep -Milliseconds 1500
+  $q = Rect ([G]::FindWindowW('PecoFence.TopPanel', [NullString]::Value)); $at = [W]::RootClassAt($Top[0], $Top[1])
+  Check 'the open panel lies over the fence at the top' ($q.L -lt $Top[0] -and $q.R -gt $Top[0] -and $at -ne $Fence -and $at -ne $Cov) "panel $($q.L),$($q.T),$($q.R),$($q.B); at the fence's place: $at"
+  Shot 'rolled-front-panel'
+  Pf panel close | Out-Null
+  Strips 'the panel closed: both are above the window' $Fence
+  Pf settings set topPanel.enabled false | Out-Null
+} else { Log 'this build has no panel at the top: its case is skipped' }
 
 Case 'off again'
 foreach ($t in '抽屉', '侧栏') { Pf fence set $t keepRolledAboveWindows false | Out-Null }

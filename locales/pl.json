@@ -464,7 +464,7 @@
   "悬停展开时显示在窗口前面": "Pokaż na wierzchu po najechaniu",
   "收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口。停靠到屏幕两侧时默认打开：别的窗口盖住细条，鼠标停在屏幕边缘也能展开": "Zwinięty panel rozwijany po najechaniu pojawia się tymczasowo nad zwykłymi oknami i wraca pod nie po odsunięciu kursora. Fokus klawiatury pozostaje w aktywnym oknie. Dla paneli zadokowanych przy bokach ekranu opcja jest włączona domyślnie: panel otwiera się także po zatrzymaniu kursora na krawędzi ekranu zasłoniętej przez inne okno.",
   "收起时保持置顶": "Trzymaj na wierzchu po zwinięciu",
-  "停靠在屏幕边缘的栅栏收起后仍显示在普通窗口前面，鼠标悬停时可展开。程序铺满整个屏幕时，它退到程序后面": "Panel zadokowany przy krawędzi ekranu pozostaje po zwinięciu nad zwykłymi oknami i rozwija się po najechaniu. Gdy program zajmuje cały ekran, panel chowa się za nim",
+  "停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外": "Zadokowany panel pozostaje po zwinięciu przed innymi oknami, chyba że jakiś program działa na pełnym ekranie",
   "关闭后双击子文件夹改为在资源管理器中打开": "Po wyłączeniu dwukrotne kliknięcie podfolderu otwiera go w Eksploratorze plików",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Pokazuje zawartość folderu wewnątrz panelu; strzałka w górę lub Backspace wraca do wcześniejszych ikon",
   "在标题前显示一个小文件夹图标": "Pokaż małą ikonę folderu przed tytułem",
