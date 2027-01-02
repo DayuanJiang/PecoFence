@@ -184,6 +184,7 @@ impl App {
     /// 对话框跳转 follows its switch.
     pub(super) fn sync_dialog_jump(&self) {
         let settings = &self.state.config.settings;
+        self.sync_file_managers();
         crate::dialog_jump::set_enabled(settings.tools.dialog_jump, self.control.hwnd());
         self.sync_dialog_jump_offer();
     }
@@ -397,7 +398,8 @@ impl App {
 
     /// The installed plugins 新建小工具 offers (a taken-down one left out), by their name.
     fn tool_menu_plugins(&self) -> Vec<(String, String)> {
-        let installed = self.plugins.installed.iter().filter(|(_, p)| p.usable());
+        let installed = self.plugins.installed.iter();
+        let installed = installed.filter(|(_, p)| p.usable() && !p.has_no_fence());
         let mut list: Vec<_> = installed
             .map(|(id, _)| (self.plugin_name(id), id.clone()))
             .collect();
@@ -1617,6 +1619,12 @@ impl App {
     }
 
     pub(super) fn refresh_script(&mut self, id: FenceId) {
+        if self.web_plugin_of(id).is_some() {
+            tracing::info!(%id, "web plugin restarted");
+            self.stop_light(id);
+            self.restart_web_page(id);
+            return;
+        }
         if self.script_runs.streams.remove(&id).is_some() {
             tracing::info!(%id, "script fence stream restarted");
         }

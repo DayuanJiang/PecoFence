@@ -62,7 +62,7 @@ const MAX_LOG: u64 = 256 * 1024;
 /// (`<config>\local-plugin-logs\<id>.log`, which 打开插件日志 in the fence's menu opens): the
 /// time, the level, the text. Never called on the UI thread: Windows can keep a file's open
 /// waiting.
-pub(super) fn dev_log(file: &Path, level: &str, text: &str) {
+pub(crate) fn dev_log(file: &Path, level: &str, text: &str) {
     use std::io::Write;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.map_or(0, |d| d.as_millis() as i64);
@@ -281,20 +281,32 @@ impl AppHost {
         let file = dir.join(args[0].as_str().unwrap_or_default());
         let big = || format!("{} is larger than 20 MB", args[0]);
         match name {
-            "data.read" => match std::fs::metadata(&file) {
+            // As text, or the bytes in base64 (a picture, say).
+            "data.read" | "data.readBytes" => match std::fs::metadata(&file) {
                 Ok(m) if m.len() > MAX_FILE => Err(big()),
-                Ok(_) => Ok(String::from_utf8_lossy(&std::fs::read(&file).map_err(io)?).into()),
+                Ok(_) => {
+                    let bytes = std::fs::read(&file).map_err(io)?;
+                    Ok(if name == "data.read" {
+                        String::from_utf8_lossy(&bytes).into()
+                    } else {
+                        base64(&bytes).into()
+                    })
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
                 Err(e) => Err(io(e)),
             },
-            "data.write" => {
-                let text = text_of(&args[1]);
-                if text.len() as u64 > MAX_FILE {
+            "data.write" | "data.writeBytes" => {
+                let bytes = if name == "data.write" {
+                    text_of(&args[1]).into_bytes()
+                } else {
+                    let bytes = args[1].as_str().and_then(folder_write::decode_base64);
+                    bytes.ok_or("data.writeBytes: not base64")?
+                };
+                if bytes.len() as u64 > MAX_FILE {
                     return Err(big());
                 }
-                let bytes = text.len() as u64;
-                self.write_data(fence, &file, bytes, |dir| {
-                    replace_file(dir, &file, text.as_bytes(), false)
+                self.write_data(fence, &file, bytes.len() as u64, |dir| {
+                    replace_file(dir, &file, &bytes, false)
                 })?;
                 Ok(Value::Null)
             }
@@ -886,6 +898,29 @@ impl AppHost {
         Ok(json!({ "items": list, "cut": cut }))
     }
 
+    /// `pf.data.reveal(name)` and `pf.folder.reveal(path)`: File Explorer with that file selected.
+    /// The file is only shown, not read: one that is open in its program is shown too.
+    fn reveal(&self, fence: FenceId, name: &str, args: &Value) -> Result<Value, String> {
+        let asked = args[0].as_str().unwrap_or_default();
+        let real = if name == "data.reveal" {
+            std::fs::canonicalize(self.data_dir(fence)?.join(asked)).map_err(io)
+        } else {
+            inside(asked, &self.picked(fence)?)
+        };
+        let shown = real.and_then(|path| {
+            if !path.exists() {
+                return Err(format!("{asked} is not there"));
+            }
+            let _com = pecofence_platform::com::OleGuard::init();
+            super::search::open_containing_folder(Path::new(&shell_path(&path)));
+            Ok(())
+        });
+        tracing::info!(%fence, name, ok = shown.is_ok(), "plugin asked File Explorer to show a file");
+        shown
+            .map(|_| Value::Null)
+            .map_err(|e| format!("{name}: {e}"))
+    }
+
     /// `pf.folder.write` / `mkdir` / `trash` (`folders: "readwrite"`): inside a folder the user
     /// picked for this fence, and every call checked (plan v6 change 5) first by the path's text,
     /// then by its real path (links resolved; a new file's parent). `write` takes a data file of
@@ -925,8 +960,8 @@ impl AppHost {
                 let bytes = if name == "folder.write" {
                     text_of(&args[1]).into_bytes()
                 } else {
-                    let text = args[1].as_str().unwrap_or_default();
-                    folder_write::decode_base64(text).ok_or_else(|| refuse("not base64"))?
+                    let bytes = args[1].as_str().and_then(folder_write::decode_base64);
+                    bytes.ok_or_else(|| refuse("not base64"))?
                 };
                 if bytes.len() as u64 > MAX_FILE {
                     return Err(refuse("the file is larger than 20 MB"));
@@ -965,14 +1000,9 @@ impl AppHost {
                     let kinds = folder_write::DATA_TYPES.join(" ");
                     return Err(refuse(&format!("only these kinds of files: {kinds}")));
                 }
-                // The shell takes no `\\?\` path.
-                let text = real.to_string_lossy();
-                let plain = match text.strip_prefix(r"\\?\UNC\") {
-                    Some(unc) => format!(r"\\{unc}"),
-                    None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
-                };
                 let _com = pecofence_platform::com::OleGuard::init();
-                let moved = pecofence_platform::shell::recycle_quietly(Path::new(&plain));
+                let moved =
+                    pecofence_platform::shell::recycle_quietly(Path::new(&shell_path(&real)));
                 if let Err(e) = moved {
                     tracing::info!(%fence, error = %e, "plugin: a file or folder of a picked folder not moved to the Recycle Bin");
                     return Err(format!("{name}: {asked}: {}", e.message()));
@@ -1060,6 +1090,15 @@ pub(super) fn share_of_this_computer(path: &str) -> bool {
         "plugin folder to write in: a share, is it this computer"
     );
     here
+}
+
+/// `real` as the shell takes it, without the `\\?\` of a resolved path.
+fn shell_path(real: &Path) -> String {
+    let text = real.to_string_lossy();
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => format!(r"\\{unc}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    }
 }
 
 /// The real path of `path`: itself with its links resolved, or for one that does not exist yet
@@ -1340,6 +1379,7 @@ impl pecofence_plugin_host::Host for AppHost {
                 let body = String::from_utf8_lossy(&bytes);
                 Ok(json!({ "status": status, "headers": headers, "body": body }))
             }
+            "data.reveal" | "folder.reveal" => self.reveal(fence, name, &args),
             n if n.starts_with("data.") => self.data(fence, name, &args),
             n if n.starts_with("drop.") => self.dropped(fence, name, &args),
             n if n.starts_with("clipboard.") => self.clipboard(fence, name, &args),
@@ -1731,6 +1771,27 @@ mod tests {
         call("data.write", json!(["a.txt", "one"])).unwrap();
         call("data.write", json!(["a.txt", "two"])).unwrap();
         assert_eq!(call("data.read", json!(["a.txt"])), Ok(json!("two")));
+        // The bytes of a file go in and out in base64.
+        call("data.writeBytes", json!(["b.png", "iVBORw=="])).unwrap();
+        let written = std::fs::read(dir.join("t").join("b.png")).unwrap();
+        assert_eq!(written, b"\x89PNG");
+        assert_eq!(
+            call("data.readBytes", json!(["b.png"])),
+            Ok(json!("iVBORw=="))
+        );
+        assert_eq!(call("data.readBytes", json!(["none.png"])), Ok(Value::Null));
+        for not_base64 in [
+            json!("data:image/png;base64,iVBORw=="),
+            json!(1),
+            Value::Null,
+        ] {
+            let why = call("data.writeBytes", json!(["b.png", not_base64])).unwrap_err();
+            assert!(why.contains("not base64"), "{why}");
+        }
+        assert_eq!(std::fs::read(dir.join("t").join("b.png")).unwrap(), written);
+        call("data.remove", json!(["b.png"])).unwrap();
+        let why = call("data.reveal", json!(["none.png"])).unwrap_err();
+        assert!(why.starts_with("data.reveal: "), "{why}");
         // No temporary file is left or listed.
         assert_eq!(call("data.list", json!([])), Ok(json!(["a.txt"])));
         assert_eq!(std::fs::read_dir(dir.join("t")).unwrap().count(), 1);

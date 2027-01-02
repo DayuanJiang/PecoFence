@@ -1623,9 +1623,9 @@ impl App {
                 Some("pluginPictures") => self.send_plugin_pictures(&v),
                 Some(
                     name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
-                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
-                    | "pluginAsked" | "pluginDeclined" | "pluginLocalFolder"
-                    | "pluginLocalInstall" | "pluginLocalCancel"),
+                    | "pluginPage" | "pluginSetting" | "pluginAction" | "pluginKey"
+                    | "pluginItemRemove" | "pluginAsked" | "pluginDeclined"
+                    | "pluginLocalFolder" | "pluginLocalInstall" | "pluginLocalCancel"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;

@@ -357,6 +357,8 @@ impl App {
         let gated = [
             "menu",
             "open",
+            "data.reveal",
+            "folder.reveal",
             "launch.open",
             "launch.pick",
             "media.control",
@@ -398,6 +400,10 @@ impl App {
                 drop(web);
                 tracing::info!(plugin, %fence, "web plugin: an error nobody caught in the page");
                 self.plugin_stopped(fence, began, true);
+            }
+            "escaped" => {
+                drop(web);
+                self.end_peek("Esc pressed");
             }
             "navigate" => {
                 let uri = crate::web_plugin::short(args[0].as_str().unwrap_or(""));

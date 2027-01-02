@@ -4,7 +4,8 @@
 //! - A dialog keeps its own folder when it opens.
 //! - Coming back to it from an Explorer window makes it jump, once, to that window's folder.
 //!   A Directory Opus lister counts like an Explorer window (#240): its folder comes from
-//!   Directory Opus's `dopusrt.exe` (`pecofence_platform::dopus`).
+//!   Directory Opus's `dopusrt.exe` (`pecofence_platform::dopus`). So does the window of a file
+//!   manager that a plugin brings (#361, `file_managers.rs`).
 //! - Pressing a folder fence (a folder portal, or a fence showing an opened folder) counts like
 //!   an Explorer window; with the dialog in front it jumps at once.
 //! - Ctrl+G in the dialog jumps there at any time. The shortcut is registered only while a
@@ -23,12 +24,14 @@
 //! The foreground is followed with an out-of-context WinEvent hook (callbacks on this thread);
 //! the jump itself runs on a short-lived worker thread, as it waits for the other program.
 
+use crate::file_managers::{self, Manager};
 use pecofence_platform::dialogs::{self, JumpOutcome};
 use pecofence_platform::dopus;
 use pecofence_platform::winevent::{self, WinEventHook};
 use pecofence_platform::{HWND, desktop, hotkey};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// `WM_HOTKEY` id of Ctrl+G on the control window.
 pub const HOTKEY_ID: i32 = 4;
@@ -55,6 +58,8 @@ enum Source {
     Explorer(isize),
     /// A Directory Opus lister: its active tab's folder is read when the jump runs.
     Opus(isize),
+    /// A window of a file manager that a plugin brings: asked when the jump runs.
+    Plugin(isize, Arc<Manager>),
     /// A folder fence's folder.
     Folder(PathBuf),
 }
@@ -219,6 +224,22 @@ fn on_foreground(hwnd: HWND) {
                 lister = raw,
                 "dialog jump: Directory Opus lister in front, noted as the source"
             );
+        } else if let Some(m) = file_managers::of(hwnd) {
+            // (A dialog of its own may have the same class, as XYplorer's have: the window it
+            // belongs to is the one with the folder.)
+            let owner = desktop::owner_window(hwnd);
+            let raw = if m.is_window(owner) {
+                owner.0 as isize
+            } else {
+                raw
+            };
+            tracing::info!(
+                window = raw,
+                plugin = m.plugin,
+                "dialog jump: a plugin's file manager in front, noted as the source"
+            );
+            j.source = Some(Source::Plugin(raw, m));
+            j.pending = true;
         }
     });
 }
@@ -370,7 +391,7 @@ pub fn note_folder(dir: &Path) {
 }
 
 /// Ctrl+G (`WM_HOTKEY` with [`HOTKEY_ID`]): the dialog in front jumps to the last source, or
-/// to the topmost Explorer window or Directory Opus lister when there is none yet.
+/// to the topmost file manager's window when there is none yet.
 pub fn on_hotkey() {
     let front = desktop::foreground_window();
     if !dialogs::is_file_dialog(front) {
@@ -428,23 +449,21 @@ pub fn send_to_dialog(dlg: HWND, path: PathBuf, is_folder: bool) {
     }
 }
 
-/// The Explorer window or Directory Opus lister nearest the top of the z-order.
+/// The window of Explorer, Directory Opus or a plugin's file manager nearest the top of the
+/// z-order.
 fn topmost_file_window() -> Option<Source> {
     let explorer = dialogs::topmost_explorer();
     let lister = dopus::topmost_lister();
-    let (e, l) = match (explorer, lister) {
-        (Some(e), Some(l)) => (e, l),
-        (Some(e), None) => return Some(Source::Explorer(e.0 as isize)),
-        (None, Some(l)) => return Some(Source::Opus(l.0 as isize)),
-        (None, None) => return None,
-    };
-    let first = desktop::top_level_windows()
-        .into_iter()
-        .find(|&w| w == e || w == l);
-    Some(if first == Some(l) {
-        Source::Opus(l.0 as isize)
-    } else {
-        Source::Explorer(e.0 as isize)
+    desktop::top_level_windows().into_iter().find_map(|w| {
+        let raw = w.0 as isize;
+        if Some(w) == explorer {
+            Some(Source::Explorer(raw))
+        } else if Some(w) == lister {
+            Some(Source::Opus(raw))
+        } else {
+            let m = file_managers::of(w).filter(|_| desktop::is_visible(w))?;
+            Some(Source::Plugin(raw, m))
+        }
     })
 }
 
@@ -592,6 +611,17 @@ pub fn jump_to(dlg: HWND, dir: PathBuf) {
 }
 
 fn start_jump(dlg: HWND, source: Source, reason: &'static str) {
+    // The plugin as it is installed now: one that is gone since its window was noted asks nothing.
+    let source = match source {
+        Source::Plugin(w, m) => match file_managers::of_plugin(&m.plugin) {
+            Some(m) => Source::Plugin(w, m),
+            None => {
+                tracing::info!(reason, "dialog jump: the file manager's plugin is gone");
+                return;
+            }
+        },
+        source => source,
+    };
     pecofence_core::usage::event_with(
         "dialog_jump",
         match reason {
@@ -629,11 +659,27 @@ fn start_jump(dlg: HWND, source: Source, reason: &'static str) {
                     };
                     lister.and_then(dopus::lister_folder)
                 }
+                Source::Plugin(w, m) => {
+                    let noted = h(*w);
+                    let mine = m.is_window(noted);
+                    let read = mine.then(|| file_managers::folder(noted, m)).flatten();
+                    // The window noted is closed, or was closing just now (its end is what
+                    // brings the dialog back to the front): another one still open will do.
+                    let open = |&w: &HWND| w != noted && desktop::is_visible(w) && m.is_window(w);
+                    match read {
+                        None if !desktop::is_window(noted) => {
+                            let other = desktop::top_level_windows().into_iter().find(open);
+                            other.and_then(|w| file_managers::folder(w, m))
+                        }
+                        read => read,
+                    }
+                }
             };
             let Some(dir) = dir.filter(|d| d.is_dir()) else {
                 let kind = match &source {
                     Source::Explorer(_) => "Explorer",
                     Source::Opus(_) => "Directory Opus",
+                    Source::Plugin(..) => "a plugin's file manager",
                     Source::Folder(_) => "folder fence",
                 };
                 tracing::info!(

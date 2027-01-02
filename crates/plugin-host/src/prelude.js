@@ -46,10 +46,10 @@
   };
   for (const [group, names] of Object.entries({
     http: ["get", "post", "save"],
-    data: ["read", "write", "list", "remove"],
+    data: ["read", "write", "readBytes", "writeBytes", "list", "remove", "reveal"],
     clipboard: ["text", "files", "image", "setText", "setFiles", "setImage"],
     sys: ["cpu", "memory", "drives", "ip", "network", "battery", "gpu"],
-    folder: ["pick", "list", "read", "write", "writeBytes", "mkdir", "trash"],
+    folder: ["pick", "list", "read", "write", "writeBytes", "mkdir", "trash", "reveal"],
     launch: ["pick", "add", "list", "remove", "open"],
     media: ["current", "control"],
     apps: ["running", "front"],

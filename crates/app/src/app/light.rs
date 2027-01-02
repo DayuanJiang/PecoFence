@@ -309,8 +309,10 @@ impl App {
         if self.hold_light(fence, Some((id, main))) {
             return;
         }
-        // A plugin that needs a newer PecoFence has its main.js on the disk and does not run.
-        let Some(p) = self.plugin(id).filter(|p| p.usable()) else {
+        // A plugin that needs a newer PecoFence has its main.js on the disk and does not run; a
+        // file manager's has nothing for a fence.
+        let runs = |p: &&super::plugins::Installed| p.usable() && !p.has_no_fence();
+        let Some(p) = self.plugin(id).filter(runs) else {
             return;
         };
         let (local, dir) = (p.local_source, p.dir.clone());
@@ -595,7 +597,7 @@ impl App {
         let Some(name) = host::EVENTS.iter().find(|e| **e == name).copied() else {
             return tracing::warn!(%fence, name, "plugin event of an unknown name dropped");
         };
-        if name == "settings" {
+        if matches!(name, "settings" | "settingsAction") {
             // A web plugin's page hears of its settings too.
             self.web_event(fence, name, data.clone());
         }

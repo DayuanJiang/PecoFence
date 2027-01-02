@@ -233,9 +233,10 @@ impl App {
         let Some(hwnd) = self.window_for(fence).map(|w| w.hwnd()) else {
             return;
         };
-        let same_window = self.peek.is_some() && self.peek_only == Some(hwnd);
+        let peeking = self.peek.is_some();
+        let same_window = peeking && self.peek_only == Some(hwnd);
         let ours = same_window && self.peek_plugin == Some(fence);
-        tracing::info!(%fence, command, hotkey = %h, peek = self.peek.is_some(), same_window, ours, "plugin shortcut pressed (same_window: a Peek of this fence's window alone is up; ours: this fence's shortcut opened it, so it ends)");
+        tracing::info!(%fence, command, hotkey = %h, peek = peeking, same_window, ours, "plugin shortcut pressed (same_window: a Peek of this fence's window alone is up; ours: this fence's shortcut opened it, so it ends)");
         if ours {
             return self.end_peek("hotkey or tray menu");
         }
@@ -265,7 +266,22 @@ impl App {
             }
         }
         self.sync_light();
+        // A Peek that opens gives its page the keyboard once it has it (`on_peek_focused`).
+        if peeking {
+            self.focus_plugin_page(fence);
+        }
         self.plugin_event(fence, "command", json!({ "id": command, "via": "key" }));
+    }
+
+    /// The keyboard goes into `fence`'s page, if a web plugin shows one: typing after its
+    /// shortcut goes there without a click first (GitHub #375).
+    pub(super) fn focus_plugin_page(&self, fence: FenceId) -> bool {
+        let shown = self.window_for(fence).and_then(|w| w.web());
+        let Some(web) = shown.filter(|p| p.fence == fence) else {
+            return false;
+        };
+        web.focus();
+        true
     }
 
     /// What `fence`'s plugin takes dropped (`drop`; folders only for a launcher), if anything.

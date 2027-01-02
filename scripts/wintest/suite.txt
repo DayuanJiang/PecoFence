@@ -226,6 +226,8 @@ web-plugin-A       2   ec2    debug   web-plugin.ps1                 --var Part=
 web-plugin-C       3   ec2    debug   web-plugin.ps1                 --var Part=C
 web-plugin-L       2   ec2    debug   web-plugin.ps1                 --var Part=L
 web-plugin-V       1   ec2    debug   web-plugin.ps1                 --var Part=V
+# GitHub #375, #373: a web plugin's shortcut and the keyboard, and the plugin started again.
+web-plugin-keys    2   ec2    release web-plugin-shortcut.ps1
 # PR #336: a web plugin's page is told when another program's window covers its fence and when it shows again (the event occluded), also without a change of the front window: the window in front maximised and put back by its title, a Peek over it, the fence moved, the window dragged away, a window over a part of the fence (6 of 15 checks fail on the pull request's head).
 plugin-covered     1   ec2    release plugin-covered.ps1
 # Web plugins' browser permissions (interface 3): screen picker, camera, microphone, location,
@@ -310,6 +312,8 @@ plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
 # What a plugin offers other programs (pecofence-cli plugin list, describe, call; pull request #316), a light and a web plugin: errors, calls that wait, rolled-up, hidden and suspended fences, a handler that never comes back.
 plugin-methods     2   ec2    release plugin-methods.ps1
+# Buttons in a plugin's settings (type "action"), pf.data.writeBytes and readBytes, and a file shown in File Explorer after a click (pf.data.reveal, pf.folder.reveal), for a web and a light plugin; the web one runs the example of docs/PLUGIN-DATA.md.
+plugin-data        3   ec2    debug   plugin-data.ps1
 # Plugin interface 3, lifted limits (L8 to L11): 127.0.0.1 and localhost in network, refused
 # ports for any host, a 1.5 MB answer, folders any with the Mark of the Web, batch files and
 # scripts with their arguments as text, no program from the web or the picked folder.
@@ -747,6 +751,11 @@ undo-notices       3   ec2    release undo-notices.ps1
 undo-page          2   ec2    debug   undo-notices.ps1               --var Part=P
 # 对话框跳转 with Directory Opus (#240): manual, Directory Opus has to be installed on the box first (the file's header).
 dialog-jump-dopus  2   manual release dialog-jump-dopus.ps1
+# 对话框跳转 with a file manager that a plugin brings (#361, permissions.fileManager; first PR #371 by bq732): a stand-in window that answers late, wrongly, too much or not at all, a right answer, a program the plugin does not name. The two manual lines need Arke (the file's header).
+dialog-jump-plugin 2   ec2    release dialog-jump-managers.ps1       --var Part=S
+dialog-jump-plugin-install 2 ec2 debug dialog-jump-plugin-install.ps1
+dialog-jump-arke   4   manual release dialog-jump-managers.ps1
+dialog-jump-arke-admin 2 manual release dialog-jump-managers.ps1     --var Part=A
 # 对话框跳转 in old-style Open / Save dialogs without an address bar (#263, feedback #227; tools/old-dialog shows them) beside the modern dialog: back from Explorer, Ctrl+G, a folder fence, a search result, the offer card; the typed file name stays, nothing is opened or saved.
 dialog-jump-old    4   ec2    release dialog-jump-old.ps1            --extra @shellext
 # 对话框跳转 in the file dialog Autodesk's programs draw themselves (GitHub #263: "Select File" of AutoCAD, AutoCAD LT and DWG TrueView; Explorer's file list between controls of their own, the file name box is the edit of combo box 13006): back from Explorer, a typed file name that stays, Ctrl+G, a press on a folder fence; nothing is opened. Then the save kind of that dialog (plot to a PDF file), which writes the file when a folder is typed and OK pressed: left alone, nothing is written (its four checks marked (new) fail on the first fix, 4c5f051f, which wrote the plot). Manual: DWG TrueView has to be installed on the box first (the file's header). On 0.5.6 six of its twenty checks fail.
