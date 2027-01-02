@@ -1092,6 +1092,7 @@
   "保留 Liquid Glass": "Tieni Liquid Glass",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "L’immagine dello sfondo di {0} non si può leggere, quindi i riquadri Liquid Glass per ora sono un vetro traslucido senza rifrazione. Tornano normali quando lo sfondo animato viene chiuso; Fluent non è interessato",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "L’immagine di questo tipo di sfondo animato non si può leggere, quindi i riquadri Liquid Glass per ora sono un vetro traslucido senza rifrazione. Tornano normali quando lo sfondo animato viene chiuso; Fluent non è interessato",
+  "打开“动态壁纸实时渲染”": "Attiva «Sfondo animato in tempo reale»",
   "动态壁纸实时渲染": "Sfondo animato in tempo reale",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "I riquadri Liquid Glass mostrano lo sfondo animato mentre è in riproduzione. Disattivato: un’immagine fissa dello sfondo o un vetro traslucido",
   "实时帧率": "Frequenza fotogrammi",

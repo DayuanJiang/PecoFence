@@ -1092,6 +1092,7 @@
   "保留 Liquid Glass": "Seguir con Liquid Glass",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "La imagen del fondo de {0} no se puede leer, así que los grupos Liquid Glass son por ahora un cristal translúcido sin refracción. Vuelven a la normalidad al cerrar el fondo animado; Fluent no se ve afectado",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "La imagen de este tipo de fondo animado no se puede leer, así que los grupos Liquid Glass son por ahora un cristal translúcido sin refracción. Vuelven a la normalidad al cerrar el fondo animado; Fluent no se ve afectado",
+  "打开“动态壁纸实时渲染”": "Activar «Fondo animado en tiempo real»",
   "动态壁纸实时渲染": "Fondo animado en tiempo real",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "Los grupos Liquid Glass muestran el fondo animado mientras se reproduce. Desactivado: una imagen fija del fondo o un cristal translúcido",
   "实时帧率": "Fotogramas por segundo",

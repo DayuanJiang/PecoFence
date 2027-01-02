@@ -1094,6 +1094,7 @@
   "保留 Liquid Glass": "Zachowaj Liquid Glass",
   "{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "Nie można odczytać obrazu tapety {0}, więc panele Liquid Glass działają jako półprzezroczyste szkło bez załamania światła. Po wyłączeniu żywej tapety wszystko wraca do normy; styl Fluent działa bez zmian",
   "这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响": "Nie można odczytać obrazu tej żywej tapety, więc panele Liquid Glass działają jako półprzezroczyste szkło bez załamania światła. Po wyłączeniu żywej tapety wszystko wraca do normy; styl Fluent działa bez zmian",
+  "打开“动态壁纸实时渲染”": "Włącz „Żywa tapeta w czasie rzeczywistym”",
   "动态壁纸实时渲染": "Żywa tapeta w czasie rzeczywistym",
   "Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃": "Panele Liquid Glass pokazują odtwarzaną żywą tapetę. Po wyłączeniu wyświetlają nieruchomy kadr lub półprzezroczyste szkło",
   "实时帧率": "Liczba klatek na sekundę",

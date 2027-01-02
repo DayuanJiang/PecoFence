@@ -2420,6 +2420,30 @@ async function runTests() {
     assert(current().settings.customTheme === null && error.hidden, 'A built-in card did not clear the theme and its error');
     assert(styleRadio(doc, 'fluent').checked, 'The built-in style is not checked again');
   });
+  await test('The Liquid Glass wallpaper hint can turn on real-time rendering once', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, enable = doc.getElementById('enableLiveRealtime');
+    const host = async live => { current().liveWallpaper = live; win.testRefresh(); await settle(); };
+    current().settings.liveWallpaper = { realtime: false, fps: 30 };
+    const offer = { readable: false, offerRealtime: true };
+    await host(offer);
+    assert(enable.hidden, 'Fluent offered real-time rendering');
+    styleRadio(doc, 'liquidGlass').click(); await settle();
+    await host({ readable: false });
+    assert(enable.hidden, 'Offered without host support');
+    await host(offer);
+    assert(enable.getClientRects().length && !current().settings.liveWallpaper.realtime, 'Expected an explicit choice');
+    change(doc, 'language', 'en'); await settle();
+    assert(enable.textContent === 'Turn on “Real-time live wallpaper”', 'The action did not change language');
+    const before = win.testMessages.length;
+    enable.click(); enable.click(); await settle();
+    const patches = win.testMessages.slice(before).filter(m => m.type === 'patchSettings');
+    assert(patches.length === 1 && patches[0].settings.liveWallpaper.realtime, 'Expected one enable request');
+    assert(enable.hidden && !doc.getElementById('liveFpsCard').hidden, 'The old offer survived the click');
+    assert(!doc.getElementById('liveWallpaperNote').textContent.includes('Turn on'), 'The hint still asks to turn it on');
+    assert(doc.querySelector('#liveRealtimeCard .toggle').getAttribute('aria-checked') === 'true', 'Switch out of sync');
+  });
+
   await test('Liquid Glass over a live wallpaper: one line under 主题风格 says how the fences look and why', async () => {
     doc = await reset();
     const note = () => doc.getElementById('liveWallpaperNote');
