@@ -548,6 +548,9 @@ pub struct Grid {
     slots: Vec<CellRect>,
     /// 自由摆放: the slots stand anywhere on the desktop, not down the columns in list order.
     free: bool,
+    /// Device pixels per DIP: every cell begins on a whole one (`on_pixels`). 0: it stands where
+    /// its share of the width puts it.
+    px: f32,
 }
 
 impl Grid {
@@ -570,6 +573,7 @@ impl Grid {
             rtl: false,
             slots: Vec::new(),
             free: false,
+            px: 0.0,
         }
     }
 
@@ -638,6 +642,14 @@ impl Grid {
             })
     }
 
+    /// The cells begin on whole device pixels at `scale`. The columns share the width the whole
+    /// ones leave, so in a fence of any other width than theirs each began on another part of a
+    /// pixel and its icon was blended over two: the edges kept 62 to 89 % of their contrast.
+    pub fn on_pixels(mut self, scale: f32) -> Self {
+        self.px = scale;
+        self
+    }
+
     /// 图标对齐 居中 (#154): a row that does not fill the columns, the last one too, moves
     /// right by half the width its missing cells leave, so that width is split on both sides.
     pub fn centred(mut self, on: bool) -> Self {
@@ -681,12 +693,18 @@ impl Grid {
         }
         let (gi, row, col) = self.bands.place(index);
         let shift = self.row_shift(self.bands.row_items(gi, row).len());
+        let snap = |v: f32| match self.px > 0.0 {
+            true => (v * self.px).round() / self.px,
+            false => v,
+        };
         CellRect {
-            x: self.metrics.pad_x
-                + shift
-                + self.mirror(col) as f32 * self.pitch
-                + (self.pitch - self.metrics.cell_w) / 2.0,
-            y: self.bands.groups[gi].rows_y + row as f32 * self.bands.row_h,
+            x: snap(
+                self.metrics.pad_x
+                    + shift
+                    + self.mirror(col) as f32 * self.pitch
+                    + (self.pitch - self.metrics.cell_w) / 2.0,
+            ),
+            y: snap(self.bands.groups[gi].rows_y + row as f32 * self.bands.row_h),
             w: self.metrics.cell_w,
             h: self.metrics.cell_h,
         }
@@ -1896,6 +1914,31 @@ mod tests {
             .with_line_h(20.0)
             .with_spacing(pecofence_core::Spacing::Compact.px());
         assert_eq!(compact.cell_h, big.cell_h - 8.0);
+    }
+
+    /// On a screen every cell begins on a whole pixel, whatever the fence's width and scale, at
+    /// most half a pixel from where its share of the width puts it.
+    #[test]
+    fn cells_begin_on_whole_pixels_at_every_width() {
+        let m = GridMetrics::for_icon_size(48, 2);
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            for width_px in 300..420 {
+                let width = width_px as f32 / scale;
+                let shared = Grid::grouped(m, width, 9, &[]);
+                let grid = Grid::grouped(m, width, 9, &[]).on_pixels(scale);
+                for i in 0..9 {
+                    let (at, c) = (shared.cell(i), grid.cell(i));
+                    for (v, was) in [(c.x, at.x), (c.y, at.y)] {
+                        let px = v * scale;
+                        assert!(
+                            (px - px.round()).abs() < 1e-3,
+                            "{width_px} px at {scale}: {px}"
+                        );
+                        assert!((v - was).abs() * scale < 0.501);
+                    }
+                }
+            }
+        }
     }
 
     /// Any width fills: the space past the whole columns widens every column's pitch equally,

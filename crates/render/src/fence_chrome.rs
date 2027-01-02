@@ -2257,118 +2257,24 @@ pub fn cloud_mark_image(mark: CloudMark, px: u32) -> Image {
     }
 }
 
-/// Destination rectangle in device pixels for an icon bitmap of `img_w` x `img_h` fitted
-/// inside the DIP square `(x, y, size, size)` at scale `scale`. Returns `(rect_px, exact)`
-/// where `exact` is true when the fitted size matches the bitmap's pixel size (within half a
-/// device pixel) so it can be copied 1:1 with nearest-neighbor sampling and no blur.
-fn icon_dest_px(
-    img_w: u32,
-    img_h: u32,
-    x: f32,
-    y: f32,
-    size: f32,
-    scale: f32,
-) -> (b::D2D_RECT_F, bool) {
-    let (iw, ih) = (img_w as f32, img_h as f32);
-    let k = (size / iw).min(size / ih);
-    let (dw_px, dh_px) = (iw * k * scale, ih * k * scale);
-    let exact = (dw_px - iw).abs() <= 0.5 && (dh_px - ih).abs() <= 0.5;
-    let (w_px, h_px) = if exact {
-        (iw, ih)
-    } else {
-        (dw_px.round().max(1.0), dh_px.round().max(1.0))
+/// Where the picture of an icon stands in its box of `size` DIPs at (`x`, `y`), its sides in
+/// their proportion (thumbnails are not square). A picture made for this box is drawn pixel for
+/// pixel, and by whole pixels from the box's corner: a 16:9 one stood half a pixel lower and was
+/// blended over two rows.
+fn icon_rect(width: u32, height: u32, x: f32, y: f32, size: f32, px: Px) -> Rect {
+    let (iw, ih) = (width as f32, height as f32);
+    let long = iw.max(ih);
+    let k = match (long - size * px.scale).abs() < 1.0 {
+        true => 1.0 / px.scale,
+        false => size / long,
     };
-    let left = ((x + (size - w_px / scale) / 2.0) * scale).round();
-    let top = ((y + (size - h_px / scale) / 2.0) * scale).round();
-    (
-        b::D2D_RECT_F {
-            left,
-            top,
-            right: left + w_px,
-            bottom: top + h_px,
-        },
-        exact,
-    )
-}
-
-/// Draws an icon bitmap fitted inside `(x, y, size, size)` (DIPs). Under the standard pure
-/// translation + uniform `px.scale` transform, snaps the destination to whole device pixels;
-/// when the bitmap matches 1:1, copies with nearest-neighbor sampling and aliased quad edges
-/// so icons stay as sharp as Explorer's desktop icons (no half-pixel bilinear blur).
-#[allow(clippy::too_many_arguments)]
-fn draw_bitmap_crisp(
-    session: &DrawingSession<'_>,
-    bmp: &b::ID2D1Bitmap1,
-    img: &Image,
-    x: f32,
-    y: f32,
-    size: f32,
-    opacity: f32,
-    px: Px,
-) -> Result<()> {
-    let context: b::ID2D1DeviceContext = session.raw().cast()?;
-    let mut placed = Matrix3x2::identity();
-    // SAFETY: `context` is the active Direct2D draw pass for this session.
-    unsafe { context.GetTransform(&mut placed) };
-    let plain = placed.m12 == 0.0
-        && placed.m21 == 0.0
-        && (placed.m11 - px.scale).abs() < 0.001
-        && (placed.m22 - px.scale).abs() < 0.001;
-    if plain {
-        let (dest_px, exact) = icon_dest_px(img.width, img.height, x, y, size, px.scale);
-        let tx = Matrix3x2::translation(placed.m31.round(), placed.m32.round());
-        // SAFETY: `context` is active, `bmp` belongs to its device, and transform (and
-        // antialias mode for 1:1 copies) are restored before returning. Whole pixels onto
-        // whole pixels avoid bilinear smoothing from subpixel positions or fractional DPI.
-        unsafe {
-            context.SetTransform(&tx);
-            if exact {
-                let mode = context.GetAntialiasMode();
-                context.SetAntialiasMode(b::D2D1_ANTIALIAS_MODE_ALIASED);
-                context.DrawBitmap(
-                    bmp,
-                    Some(&dest_px),
-                    opacity,
-                    b::D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                    None,
-                    None,
-                );
-                context.SetAntialiasMode(mode);
-            } else {
-                context.DrawBitmap(
-                    bmp,
-                    Some(&dest_px),
-                    opacity,
-                    b::D2D1_INTERPOLATION_MODE_LINEAR,
-                    None,
-                    None,
-                );
-            }
-            context.SetTransform(&placed);
-        }
-        return Ok(());
-    }
-    let (iw, ih) = (img.width as f32, img.height as f32);
-    let k = (size / iw).min(size / ih);
     let (dw, dh) = (iw * k, ih * k);
-    let dest = b::D2D_RECT_F {
-        left: x + (size - dw) / 2.0,
-        top: y + (size - dh) / 2.0,
-        right: x + (size + dw) / 2.0,
-        bottom: y + (size + dh) / 2.0,
-    };
-    // SAFETY: `context` is active and `bmp` belongs to its device.
-    unsafe {
-        context.DrawBitmap(
-            bmp,
-            Some(&dest),
-            opacity,
-            b::D2D1_INTERPOLATION_MODE_LINEAR,
-            None,
-            None,
-        );
-    }
-    Ok(())
+    Rect::from_xywh(
+        x + px.snap((size - dw) / 2.0),
+        y + px.snap((size - dh) / 2.0),
+        dw,
+        dh,
+    )
 }
 
 /// Icon box of an item: the bitmap (aspect-preserved inside `size`), cross-faded over the
@@ -2411,8 +2317,9 @@ fn draw_item_icon(
         if icon_alpha < 1.0 && !failed {
             tile(alpha * (1.0 - icon_alpha));
         }
-        let bmp = bitmaps.get_or_upload_native(session, icon_key, img)?;
-        draw_bitmap_crisp(session, &bmp, img, x, y, size, dim * alpha * icon_alpha, px)?;
+        let bmp = bitmaps.get_or_upload(session, icon_key, img)?;
+        let dest = icon_rect(img.width, img.height, x, y, size, px);
+        session.draw_bitmap(&bmp, &dest, dim * alpha * icon_alpha);
     } else if failed {
         // No icon obtainable (broken shortcut, missing handler): a generic document glyph
         // from Segoe Fluent Icons instead of a permanent grey tile.
@@ -2433,11 +2340,11 @@ fn draw_item_icon(
     if let Some((mark, beside_arrow)) = cloud {
         let edge = ((size / 3.0).max(12.0) * px.scale).round();
         let picture = cloud_mark_picture(mark, edge as u32);
-        let bmp = bitmaps.get_or_upload_native(session, &picture.0, &picture.1)?;
+        let bmp = bitmaps.get_or_upload(session, &picture.0, &picture.1)?;
         let edge = edge / px.scale;
         let left = px.snap(x) + if beside_arrow { edge } else { 0.0 };
-        let top = px.snap(y + size) - edge;
-        draw_bitmap_crisp(session, &bmp, &picture.1, left, top, edge, dim * alpha, px)?;
+        let dest = Rect::from_xywh(left, px.snap(y + size) - edge, edge, edge);
+        session.draw_bitmap(&bmp, &dest, dim * alpha);
     }
     Ok(())
 }
@@ -5242,7 +5149,7 @@ impl FenceChrome {
                     );
                 }
                 let icon_x = cols.name_x;
-                let icon_y = row.y + (row.h - rows.icon_size) / 2.0;
+                let icon_y = row.y + px.snap((row.h - rows.icon_size) / 2.0);
                 draw_item_icon(
                     session,
                     theme,
@@ -7928,8 +7835,9 @@ impl FenceChrome {
             cell.focused && alpha >= 1.0,
             cell.drop_target * alpha,
         );
-        let icon_x = cell.x + (cell.w - content.icon_size) / 2.0;
-        let icon_y = cell.y + content.icon_top;
+        // By whole pixels inside the cell: a cell at rest begins on one (`Grid::on_pixels`).
+        let icon_x = cell.x + px.snap((cell.w - content.icon_size) / 2.0);
+        let icon_y = cell.y + px.snap(content.icon_top);
         draw_item_icon(
             session,
             theme,
@@ -11185,31 +11093,32 @@ mod tests {
         assert_eq!(empty_text_top(10.0), 0.0);
     }
 
+    /// From pull request #395: in a box that begins on a whole pixel (`Grid::on_pixels`) the
+    /// picture made for it has its own size in pixels and begins on a whole one.
     #[test]
-    fn icon_dest_snaps_to_whole_pixels_and_detects_exact_copies() {
-        // 364 px fence with 4 columns of 80 DIP cells puts the first 48 px icon at x = 21.5.
-        let (r, exact) = icon_dest_px(48, 48, 21.5, 16.0, 48.0, 1.0);
-        assert!(exact);
-        assert_eq!((r.left, r.top, r.right, r.bottom), (22.0, 16.0, 70.0, 64.0));
-
-        // Fractional DPI (125 %, 150 %, 175 %): exact pixel match stays snapped and 1:1.
-        for (scale, px_size) in [(1.25f32, 60u32), (1.5, 72), (1.75, 84)] {
-            let (r, exact) = icon_dest_px(px_size, px_size, 21.5, 16.3, 48.0, scale);
-            assert!(exact, "scale {scale}");
-            assert_eq!(r.left, r.left.round());
-            assert_eq!(r.top, r.top.round());
-            assert_eq!(r.right - r.left, px_size as f32);
-            assert_eq!(r.bottom - r.top, px_size as f32);
+    fn icons_stand_on_whole_pixels_and_are_drawn_pixel_for_pixel() {
+        let rect_px = |w, h, at: (f32, f32), size: f32, scale: f32| {
+            let (x, y) = (at.0 / scale, at.1 / scale);
+            let r = icon_rect(w, h, x, y, size, Px::new(scale));
+            [r.left, r.top, r.right, r.bottom].map(|v| (v * scale * 100.0).round() / 100.0)
+        };
+        for (scale, icon) in [(1.0, 48), (1.25, 60), (1.5, 72), (1.75, 84), (2.0, 96)] {
+            let to = icon as f32;
+            assert_eq!(
+                rect_px(icon, icon, (22.0, 16.0), 48.0, scale),
+                [22.0, 16.0, 22.0 + to, 16.0 + to],
+                "{scale}"
+            );
+            // A 16:9 picture: as wide as the box, on whole rows.
+            let high = icon * 9 / 16;
+            let r = rect_px(icon, high, (22.0, 16.0), 48.0, scale);
+            assert_eq!((r[0], r[2] - r[0], r[3] - r[1]), (22.0, to, high as f32));
+            assert_eq!(r[1], r[1].round(), "{scale}");
         }
-
-        // Non-square thumbnail keeps its aspect ratio and snaps to whole pixels.
-        let (r, exact) = icon_dest_px(48, 36, 21.5, 16.0, 48.0, 1.0);
-        assert!(exact);
-        assert_eq!((r.left, r.top, r.right, r.bottom), (22.0, 22.0, 70.0, 58.0));
-
-        // Zoomed / resized icon is not marked exact, but still snaps its destination box.
-        let (r, exact) = icon_dest_px(48, 48, 10.25, 8.75, 64.0, 1.0);
-        assert!(!exact);
-        assert_eq!((r.left, r.top, r.right, r.bottom), (10.0, 9.0, 74.0, 73.0));
+        // A picture of another size than the box (an icon that is being made larger) fills it.
+        assert_eq!(
+            rect_px(48, 48, (10.0, 9.0), 64.0, 1.0),
+            [10.0, 9.0, 74.0, 73.0]
+        );
     }
 }
