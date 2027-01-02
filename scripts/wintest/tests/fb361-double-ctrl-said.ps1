@@ -1,7 +1,8 @@
 # 「双击 Ctrl」 that opens nothing says why in the log (feedback #361 and #323 point 2: the setting was on, two
 # presses of Ctrl opened no Peek, and the log had no line for it). Every try that opens nothing writes one info
 # line with the rule that refused it and its numbers: the second press too late, a press held too long, a key
-# between the presses, a full-screen program in front. The line at the next change of the setting counts what
+# between the presses, or a full-screen program in front while the full-screen option is off.
+# Turning the option on lets it open, then a second double tap returns the focus. The next change of the setting counts what
 # came in since it was switched on (keys, presses of Ctrl, taps, double taps, refused tries) and says whether
 # the raw keyboard input still goes to PecoFence's window. At most six such lines a minute.
 # Runs on a 1600x900 box at 100 %.
@@ -65,13 +66,24 @@ $form.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $form.BackColor = [Drawing.Color]::Black
 $form.Show(); $form.Activate(); [Windows.Forms.Application]::DoEvents()
 [G]::SetForegroundWindow($form.Handle) | Out-Null
-for ($i = 0; $i -lt 20; $i++) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
-$o = Opened; $n = (Refused).Count
-DoubleCtrl; Start-Sleep -Seconds 1
-$line = @(Refused | Select-Object -Skip $n)
-$form.Close(); $form.Dispose()
+try {
+  for ($i = 0; $i -lt 20; $i++) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+  $o = Opened; $n = (Refused).Count
+  DoubleCtrl; Start-Sleep -Seconds 1
+  $line = @(Refused | Select-Object -Skip $n)
+  Check 'a double tap over a full-screen window is refused by default' ((Opened) -eq $o -and $line.Count -eq 1 -and $line[0] -match 'a full-screen program is in front' -and (Num $line[0] 'state') -ge 2) "opened $((Opened) - $o); $($line -join ' | ')"
+
+  Pf settings set peek.allowFullscreenDoubleCtrl true | Out-Null
+  $n = (Refused).Count
+  DoubleCtrl; Start-Sleep -Seconds 1
+  $box = [G]::FindWindowW('PecoFence.PeekSearch', [NullString]::Value)
+  Check 'the full-screen option allows double Ctrl to show the search box' ((Opened) -eq $o + 1 -and (Refused).Count -eq $n -and $box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box)) "opened $((Opened) - $o); foreground $(Fg)"
+  DoubleCtrl; Start-Sleep -Seconds 1
+  Check 'double Ctrl closes Peek and returns the focus to the full-screen window' (-not [G]::IsWindowVisible($box) -and [L]::GetForegroundWindow() -eq $form.Handle) "foreground $(Fg)"
+} finally {
+  $form.Close(); $form.Dispose()
+}
 Start-Sleep -Milliseconds 800
-Check 'a double tap over a full-screen window opens nothing and one line says so with the state Windows gave' ((Opened) -eq $o -and $line.Count -eq 1 -and $line[0] -match 'a full-screen program is in front' -and (Num $line[0] 'state') -ge 2) "opened $((Opened) - $o); $($line -join ' | ')"
 DeskClick 1500 820 | Out-Null
 Start-Sleep -Milliseconds 1600
 
@@ -85,7 +97,7 @@ $said = (NoTap).Count - $n
 Pf settings set peek.doubleCtrl false | Out-Null; Start-Sleep -Milliseconds 800
 $off = @(Lines | Where-Object { $_ -match 'double Ctrl on=false' }) | Select-Object -Last 1
 Check 'ten presses 700 ms apart are nine tries: six lines' ($said -eq 6) "lines: $said"
-Check 'the line at the change counts keys, presses, taps, double taps and refused tries, three of them without a line' ((Num $off 'presses') -ge 20 -and (Num $off 'taps') -ge 14 -and (Num $off 'doubles') -eq 2 -and (Num $off 'refused') -ge 14 -and (Num $off 'unsaid') -eq 3 -and (Num $off 'keys') -ge (Num $off 'presses')) "$off"
+Check 'the line at the change counts keys, presses, taps, double taps and refused tries, three of them without a line' ((Num $off 'presses') -ge 20 -and (Num $off 'taps') -ge 14 -and (Num $off 'doubles') -eq 4 -and (Num $off 'refused') -ge 14 -and (Num $off 'unsaid') -eq 3 -and (Num $off 'keys') -ge (Num $off 'presses')) "$off"
 Check 'the raw keyboard input still goes to PecoFence' ($off -match 'sink_ours=true') "$off"
 
 PfQuit

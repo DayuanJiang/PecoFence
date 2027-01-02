@@ -30,7 +30,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'fast', dockWaitMs: 100, dockSlideMs: 100, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: true },
+    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, allowFullscreenDoubleCtrl: false, showSearch: true },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -3532,12 +3532,18 @@ async function runTests() {
   await test('双击 Ctrl is one of the shortcut choices; a combination replaces it', async () => {
     doc = await reset();
     const box = doc.getElementById('peekHotkey'), edit = doc.getElementById('peekHotkeyEdit'), help = doc.getElementById('peekHotkeyHelp');
+    const fullscreen = doc.querySelector('[data-bind="peek.allowFullscreenDoubleCtrl"]');
+    const fullscreenCard = fullscreen.closest('.card');
+    assert(fullscreenCard.hidden, 'Full-screen option shown for a combination shortcut');
     const before = win().testMessages.length;
     choose('double');
     const patch = win().testMessages.slice(before).find(m => m.type === 'patchSettings');
     assert(patch && patch.settings.peek.doubleCtrl === true && !win().testMessages.slice(before).some(m => m.name === 'setPeekHotkey'), 'Double Ctrl not posted as peek.doubleCtrl');
     await settle();
     assert(choice().value === 'double' && edit.hidden && help.textContent.includes('按两下') && !help.className.includes('error'), 'Double Ctrl not shown: ' + choice().value + ' ' + help.textContent);
+    assert(!fullscreenCard.hidden && fullscreen.getAttribute('aria-checked') === 'false', 'Full-screen option missing or on by default');
+    fullscreen.click(); await settle();
+    assert(current().settings.peek.allowFullscreenDoubleCtrl === true, 'Full-screen choice was not saved');
     // The combination is not registered meanwhile: that is no error.
     current().peekHotkey.active = null;
     win().testRefresh(); await settle();
@@ -3549,12 +3555,13 @@ async function runTests() {
     assert(choice().value === 'double' && edit.hidden && current().settings.peek.doubleCtrl === true, 'Esc did not go back to 双击 Ctrl');
     // Peek off: the list is off too.
     doc.querySelector('[data-bind="peek.enabled"]').click(); await settle();
-    assert(choice().disabled && choice().value === 'double', 'List usable while Peek is off');
+    assert(choice().disabled && choice().value === 'double' && fullscreenCard.hidden, 'Shortcut controls usable while Peek is off');
     doc.querySelector('[data-bind="peek.enabled"]').click(); await settle();
     // A combination from the list replaces it.
     choose('6:32'); await settle();
     assert(sent('setPeekHotkey').at(-1).mods === 6 && current().settings.peek.doubleCtrl === false && choice().value === '6:32', 'A combination did not replace 双击 Ctrl');
     assert(!help.textContent.includes('按两下'), 'Help still describes 双击 Ctrl: ' + help.textContent);
+    assert(fullscreenCard.hidden && current().settings.peek.allowFullscreenDoubleCtrl === true, 'Changing shortcuts did not preserve the full-screen choice');
   });
   await test('The Windows desktop shortcut starts unset, records a combination and clears', async () => {
     doc = await reset();

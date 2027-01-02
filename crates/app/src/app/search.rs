@@ -101,9 +101,11 @@ impl App {
     }
 
     /// Ctrl pressed twice: the search box (with the Peek), or the Peek ends when the box is
-    /// already open. Ignored while a full-screen program (a game, a video) is in front.
+    /// already open. Opening over a full-screen program is opt-in.
     pub(super) fn search_by_double_ctrl(&mut self) {
-        if let Some(state) = desktop::fullscreen_app_state() {
+        if !self.state.config.settings.peek.allow_fullscreen_double_ctrl
+            && let Some(state) = desktop::fullscreen_app_state()
+        {
             crate::double_ctrl::refused(
                 "a full-screen program is in front, as Windows says",
                 state,
