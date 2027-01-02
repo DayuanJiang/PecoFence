@@ -522,12 +522,12 @@ mod ipc {
         // A size stored outside the range blocks only a change of the size itself; any other
         // change rounds it into the range, as loading the file does.
         let stored = Settings {
-            icon_size: 50,
+            icon_size: 140,
             ..Settings::default()
         };
         let patched = patch_settings_path(&stored, "peek.enabled", json!(false)).unwrap();
-        assert_eq!(patched.icon_size, 52);
-        assert!(patch_settings_path(&stored, "iconSize", json!(54)).is_err());
+        assert_eq!(patched.icon_size, 128);
+        assert!(patch_settings_path(&stored, "iconSize", json!(130)).is_err());
         assert_eq!(
             patch_settings_path(&stored, "iconSize", json!(52))
                 .unwrap()

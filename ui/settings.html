@@ -247,6 +247,8 @@
   .slider { max-width: 100%; }
   .icon-size { display: flex; align-items: flex-start; gap: 8px; max-width: 100%; }
   .icon-size .slider { min-width: 0; }
+  /* Slider and box are as wide as a slider alone: the row stays one line where it was one. */
+  .icon-size .slider-track { width: 236px; }
   /* (The slider is for the pointer: no spin buttons.) */
   .icon-size input[type=number] { flex: none; min-width: 0; width: 56px; appearance: textfield; }
   .icon-size input[type=number]::-webkit-inner-spin-button { display: none; }
