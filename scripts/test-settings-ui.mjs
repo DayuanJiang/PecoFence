@@ -1719,6 +1719,42 @@ async function runTests() {
     release('cornerSize');
     doc = await reset();
   });
+  await test('Icon sizes can be read and typed beside the sliders', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, box = doc.getElementById('iconSizeValue');
+    const type = (el, v) => { el.focus(); el.value = v; el.dispatchEvent(new win.Event('input')); };
+    const saves = () => win.testMessages.filter(m => m.type === 'patchSettings').length;
+    const before = saves();
+    assert(box.value === '48' && box.getAttribute('aria-labelledby') === doc.getElementById('iconSize').getAttribute('aria-labelledby'), 'Missing value or label');
+    type(box, '2'); win.testRefresh();
+    assert(box.value === '2' && saves() === before, 'Refresh replaced a partial entry');
+    type(box, '42'); keyOn('iconSizeValue', 'keydown', 'Enter'); await settle();
+    assert(box.value === '42' && current().settings.iconSize === 42 && saves() === before + 1, 'The size is not the one typed, or it was saved twice');
+    assert(doc.activeElement === box && doc.getElementById('iconSize').value === '42', 'Enter took the keyboard out of the box, or the slider stands elsewhere');
+    box.blur();
+    assert(saves() === before + 1, 'Leaving the box saved it again');
+    type(box, '96'); keyOn('iconSizeValue', 'keydown', 'Escape');
+    assert(box.value === '42' && doc.activeElement === box, 'Esc did not bring the size back');
+    type(box, ''); box.blur();
+    assert(box.value === '42' && saves() === before + 1, 'Cancelled or empty entry was saved');
+    // One pixel with the keys of the box, and the slider goes on from there to its own steps.
+    box.focus(); box.stepUp(); box.dispatchEvent(new win.Event('input')); keyOn('iconSizeValue', 'keydown', 'Enter'); await settle();
+    assert(box.value === '43' && current().settings.iconSize === 43, 'The box does not count by one');
+    tap('iconSize', 'ArrowRight');
+    assert(box.value === '44', 'The slider goes from 43 to ' + box.value);
+    type(box, '42'); box.blur(); tap('iconSize', 'ArrowLeft');
+    assert(box.value === '40', 'The slider goes from 42 to ' + box.value);
+    type(box, '80');
+    slide('iconSize', '120'); box.blur(); release('iconSize'); await settle();
+    assert(box.value === '120' && current().settings.iconSize === 120, 'Pending entry overrode a track click');
+    doc.querySelector('[data-page=fences]').click();
+    pickFence(doc, 'fence-a');
+    const size = doc.getElementById('fenceIconSizeValue');
+    type(size, '160'); size.blur(); await settle();
+    const sent = win.testMessages.filter(m => m.type === 'setFence' && m.prop === 'iconSize');
+    assert(sent.length === 1 && sent[0].id === 'fence-a' && sent[0].value === 128 && size.value === '128', 'Fence size was not clamped and saved once');
+    doc = await reset();
+  });
   await test('Icon size sliders cover 24 to 128 px, snap to the menu sizes and label them', async () => {
     doc.querySelector('[data-page=general]').click();
     const input = doc.getElementById('iconSize'), preview = doc.getElementById('desktopPreview');
@@ -5164,6 +5200,11 @@ async function runTests() {
     assert(opacity.value === '__mixed' && opacity.selectedOptions[0].textContent === '不同设置' && opacity.selectedOptions[0].disabled, 'Opacity clear and default: ' + opacity.value);
     assert(doc.getElementById('fenceTitleSize').value === 'normal' && !rowNote('titleSize'), 'A shared value is not shown as it is');
     assert(rowNote('iconSize') === '不同设置' && rowNote('tint') === '不同设置', 'Slider or swatches do not say 不同设置: ' + rowNote('iconSize') + ' | ' + rowNote('tint'));
+    const size = doc.getElementById('fenceIconSizeValue');
+    size.focus(); size.blur();
+    const help = doc.getElementById('fenceIconSize').getAttribute('aria-describedby');
+    assert(size.getAttribute('aria-describedby') === help + ' iconSizeNote' && doc.getElementById('iconSizeNote').textContent === '不同设置', 'Number field lacks help or the mixed setting description');
+    assert(size.value === '' && doc.getElementById('fenceIconSize').getAttribute('aria-valuetext') === '不同设置', 'Blur showed one fence’s size for the whole selection');
     assert([...doc.getElementById('fenceTintSwatches').children].filter(b => b.tabIndex === 0).length === 1, 'No swatch can take the keyboard while the tints differ');
     const lock = doc.querySelector('[data-fence=locked]');
     assert(lock.classList.contains('mixed') && lock.getAttribute('aria-checked') === 'mixed' && lock.getAttribute('role') === 'checkbox', 'A switch that differs is not shown as mixed');
@@ -5178,7 +5219,19 @@ async function runTests() {
     // Back to one fence: nothing of it is left on the rows.
     fenceRow(doc, 'c').click(); await settle();
     assert(!doc.querySelector('#fenceBody .fence-mixed-indicator, #fenceBody option[data-mixed], #fenceBody .toggle.mixed, #fenceBody .scope-hidden'), 'Something of the several fences stayed on the rows of one');
+    assert(size.getAttribute('aria-describedby') === help, 'Number field lost its help after a batch edit');
     assert(opacity.value === 'clear' && lock.getAttribute('role') === 'switch' && lock.getAttribute('aria-checked') === 'false' && doc.getElementById('fenceLabelLines').options[0].textContent === '不显示', 'One fence again: ' + opacity.value);
+  });
+
+  await test('Typing an icon size applies to the selection and a draft stays with its fence', async () => {
+    await openList();
+    fenceRow(doc, 'c').click(); boxOf('d').click(); await settle();
+    const size = doc.getElementById('fenceIconSizeValue');
+    const type = v => { size.focus(); size.value = v; size.dispatchEvent(new frame.contentWindow.Event('input')); };
+    type('32'); size.blur(); await settle();
+    assert(fenceOf('c').iconSize === 32 && fenceOf('d').iconSize === 32, 'Matching the first fence did not update the other');
+    type('80'); fenceRow(doc, 'a').click(); await settle(); size.blur(); await settle();
+    assert(fenceOf('a').iconSize === 48 && size.value === '48', 'Draft followed the selection');
   });
 
   await test('栅栏: 图标融入背景 of a fence is offered only while the setting is on, for one fence and for several, and 应用到所有栅栏 does not copy it (GitHub #222)', async () => {

@@ -459,8 +459,14 @@ const ASSOCSTR_DELEGATEEXECUTE: ASSOCSTR = 18;
 const ASSOCSTR_PROGID: ASSOCSTR = 20;
 
 /// One string of the registration that opens files of `path`'s kind (its default verb), as
-/// Windows resolves it for this user: the user's pick first, then the classes.
+/// Windows resolves it for this user: the user's pick first, then the classes. A namespace
+/// item (This PC, the Recycle Bin) is no file and has no kind: asked for one, Windows answers
+/// for the files without an extension.
 fn kind_string(path: &Path, what: ASSOCSTR) -> Result<String> {
+    const NO_ASSOCIATION: HRESULT = HRESULT(0x80070483_u32 as i32);
+    if is_namespace_path(path) {
+        return Err(NO_ASSOCIATION.into());
+    }
     let ext = path.extension().unwrap_or_default().to_string_lossy();
     let assoc = to_wide(&format!(".{ext}"));
     let mut buf = [0u16; 1024];
@@ -3102,6 +3108,19 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// On some Windows 10 desktops the Recycle Bin's default verb brings up a "no association"
+/// dialog (GitHub #394). Explorer opens the folder when it is asked directly. This is the second
+/// try: the first one names the fence's monitor for the folder's window (feedback #164).
+fn recycle_bin_launch(path: &Path, verb: Option<&str>) -> Option<(PathBuf, &'static str)> {
+    if verb.is_some() || !is_recycle_bin_path(path) {
+        return None;
+    }
+    let explorer = PathBuf::from(crate::crashlog::windows_dir()).join("explorer.exe");
+    explorer
+        .is_absolute()
+        .then_some((explorer, "shell:RecycleBinFolder"))
+}
+
 /// Opens an item with the shell (default verb), or runs `verb` (`"runas"`, `"properties"`,
 /// `"openas"`…). A file or a namespace item goes in as its id list, as Explorer opens it: as a
 /// path, one without an extension (a folder `Foo`, a file `README`) was completed with `.com`,
@@ -3184,9 +3203,15 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
             "open: the monitor named to Windows for the window that opens (by_owner: the monitor of the window the open is asked from, else the pointer's); a folder's window opens on it"
         );
     }
+    let bin_in_explorer = recycle_bin_launch(path, verb);
+    let quiet = if bin_in_explorer.is_some() {
+        SEE_MASK_FLAG_NO_UI
+    } else {
+        0
+    };
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32 | SEE_MASK_HMONITOR,
+        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC | quiet) as u32 | SEE_MASK_HMONITOR,
         hwnd: owner.unwrap_or_default(),
         Anonymous: SHELLEXECUTEINFOW_0 {
             hMonitor: HANDLE(monitor.0),
@@ -3208,10 +3233,25 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         ..Default::default()
     };
     // SAFETY: all referenced buffers outlive the call.
-    let result = unsafe { ShellExecuteExW(&mut info).ok() };
+    let mut result = unsafe { ShellExecuteExW(&mut info).ok() };
     if !pidl.is_null() {
         // SAFETY: the id list came from SHParseDisplayName and is freed once.
         unsafe { ILFree(Some(pidl)) };
+    }
+    if let (Err(error), Some((exe, folder))) = (&result, &bin_in_explorer) {
+        let (exe, folder) = (path_wide(exe), to_wide(folder));
+        info.fMask = SEE_MASK_NOASYNC as u32 | SEE_MASK_HMONITOR;
+        info.lpIDList = std::ptr::null_mut();
+        info.lpFile = PCWSTR(exe.as_ptr());
+        info.lpParameters = PCWSTR(folder.as_ptr());
+        let refused = error.to_string();
+        // SAFETY: as above; the id list is no longer named.
+        result = unsafe { ShellExecuteExW(&mut info).ok() };
+        tracing::info!(
+            error = refused,
+            started = result.is_ok(),
+            "open: the Recycle Bin does not open by its default verb here, File Explorer is asked for its folder"
+        );
     }
     result
 }
@@ -4694,6 +4734,33 @@ mod namespace_tests {
         assert!(!is_recycle_bin_path(Path::new(
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
         )));
+    }
+
+    /// Feedback #450: Windows was asked for the files without an extension in its place; with
+    /// their program gone, This PC and the Recycle Bin went to the "Open with" verb.
+    #[test]
+    fn a_namespace_item_has_no_kind() {
+        let _com = crate::com::OleGuard::init();
+        for clsid in ["{20D04FE0-3AEA-1069-A2D8-08002B30309D}", RECYCLE_BIN_CLSID] {
+            let item = PathBuf::from(format!("::{clsid}"));
+            for what in [ASSOCSTR_COMMAND, ASSOCSTR_EXECUTABLE, ASSOCSTR_DEFAULTICON] {
+                assert!(kind_string(&item, what).is_err());
+            }
+            assert!(!kind_program_gone(&item));
+        }
+    }
+
+    #[test]
+    fn only_the_recycle_bin_default_open_goes_through_explorer() {
+        let bin = PathBuf::from(format!("::{RECYCLE_BIN_CLSID}"));
+        let (exe, folder) = recycle_bin_launch(&bin, None).unwrap();
+        assert!(exe.is_absolute());
+        assert!(exe.ends_with("explorer.exe"));
+        assert_eq!(folder, "shell:RecycleBinFolder");
+        assert!(recycle_bin_launch(&bin, Some("properties")).is_none());
+        let pc = Path::new("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
+        assert!(recycle_bin_launch(pc, None).is_none());
+        assert!(recycle_bin_launch(Path::new("Recycle Bin.lnk"), None).is_none());
     }
 
     #[test]

@@ -327,12 +327,11 @@ pub(super) fn parse_fence_prop(
             FenceProp::Title(super::ipc::checked_name("title", title)?)
         }
         "iconSize" => {
-            use crate::layout::{ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP};
+            use crate::layout::{ICON_SIZE_MAX, ICON_SIZE_MIN};
             match value.as_u64() {
                 Some(size) if crate::layout::is_icon_size(size) => FenceProp::IconSize(size as u32),
                 _ => {
-                    let range =
-                        format!("{ICON_SIZE_MIN} to {ICON_SIZE_MAX} in steps of {ICON_SIZE_STEP}");
+                    let range = format!("whole numbers from {ICON_SIZE_MIN} to {ICON_SIZE_MAX}");
                     return Err(bad(&[range.as_str()]));
                 }
             }

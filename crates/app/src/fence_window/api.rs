@@ -396,6 +396,7 @@ impl FenceWindow {
             tab_hover_switch: None,
             tab_hover_quick: false,
             tab_strip_left: None,
+            hover_held: None,
             tab_swap_at_once: false,
             place_next_items: false,
             auto_height,
@@ -1815,6 +1816,9 @@ impl FenceWindow {
             // A strip too wide for its room scrolled to show the new active tab.
             let _ = v.tab_rects();
             let scrolled = (v.tab_scroll.get() - strip_scroll).abs() > 0.5;
+            if scrolled || active_changed {
+                v.hold_hover(scrolled);
+            }
             if !same_titles || scrolled {
                 // Reorder, rename, or a tab added / removed (merge, tear-off, close): the
                 // survivors slide from where they were painted into their new slots (WinUI
