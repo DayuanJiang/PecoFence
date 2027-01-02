@@ -398,7 +398,19 @@ impl App {
             let (from_h, to_h) = (from.bottom - from.top, spot.bottom - spot.top);
             // `shorter`: no spot had room for its height (a screen made smaller).
             tracing::info!(%id, from = ?(from.left, from.top), to = ?(spot.left, spot.top), from_h, to_h, shorter = to_h < from_h, hang = ?fences[i].1.hang, "overlapping fence moved");
+            // Only an existing spot can be restored. The movers get new ones below.
+            let saved = self
+                .state
+                .fence(id)
+                .filter(|_| !movers.contains(&id))
+                .map(|f| f.geometry.clone());
             self.relocate(id, from, spot, false);
+            if let Some(saved) = saved
+                && let Some(f) = self.state.fence_mut(id)
+                && pecofence_core::geometry::keep_saved_place(&saved, &mut f.geometry)
+            {
+                tracing::info!(%id, y = saved.y, work_h = saved.work_h, "overlapping fence back at its saved place");
+            }
         }
     }
 
