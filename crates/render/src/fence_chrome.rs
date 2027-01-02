@@ -1409,6 +1409,17 @@ fn draw_plate(
                 (rect[3] - folded).max(1),
             ];
             let rest_h = (rect[3] - (rest_top * scale).round() as i32).max(1);
+            // (On a clearer plate the picture is drawn whole, see `glass_material_alpha`: sharper,
+            // so that it still looks clearer than the default plate.)
+            let live = live.map(|l| crate::LiveGlass {
+                frost_sigma: l.frost_sigma
+                    * if opacity < 1.0 {
+                        crate::gpu_glass::LIVE_FROST_CLEAR
+                    } else {
+                        1.0
+                    },
+                ..l
+            });
             material.borrow_mut().set_lens(theme.lens);
             let result = material.borrow_mut().draw(
                 session,
@@ -1419,7 +1430,7 @@ fn draw_plate(
                 Vector2::new(out as f32, inset as f32),
                 scale,
                 radius,
-                opacity.min(1.0) * plate_a,
+                glass_material_alpha(opacity, plate_a, live.is_some()),
                 hover,
                 live.as_ref(),
             );
@@ -1758,6 +1769,21 @@ pub const GLASS_OPACITY: f32 = 0.55;
 
 pub(crate) fn glass_alpha(opacity: f32) -> f32 {
     (GLASS_OPACITY * opacity).clamp(0.1, 1.0)
+}
+
+/// Alpha the Liquid Glass plate is drawn at. A real-time capture on a 更透明 fence is the
+/// desktop's own wallpaper one frame late: under the plate's alpha the real wallpaper shows
+/// through as a second, refracted copy of the same picture, a few pixels apart, for as long as
+/// the fence stands. That is one picture twice, so the capture is drawn at full strength, with
+/// less blur (`LIVE_FROST_CLEAR`), and only the tint layer above it thins. A still capture keeps
+/// the see-through look (it is not the desktop's picture any more, only a softer pane), and a
+/// plate fading in keeps its fade.
+fn glass_material_alpha(opacity: f32, plate_a: f32, live: bool) -> f32 {
+    if live && opacity < 1.0 && plate_a >= 0.999 {
+        1.0
+    } else {
+        opacity.min(1.0) * plate_a
+    }
 }
 
 const NOISE_BITMAP_KEY: &str = "backdrop:noise";
@@ -8083,6 +8109,153 @@ fn balanced_wrap_span(text: &str, format: &TextFormat, width: f32) -> (f32, f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_capture_on_a_clearer_plate_is_one_picture() {
+        // 更透明 (0.55) with the plate fully shown: the real-time frame must cover the
+        // desktop's own wallpaper behind it, not blend with it into a double image.
+        assert_eq!(glass_material_alpha(0.55, 1.0, true), 1.0);
+        // A still capture is not the desktop's picture: it keeps the see-through look.
+        assert_eq!(glass_material_alpha(0.55, 1.0, false), 0.55);
+        // 默认 (1.0) and 更厚实 (1.6) are opaque either way.
+        assert_eq!(glass_material_alpha(1.0, 1.0, true), 1.0);
+        assert_eq!(glass_material_alpha(1.6, 1.0, true), 1.0);
+        // A plate fading in (全透明) keeps its fade, live frame or not.
+        assert_eq!(glass_material_alpha(1.0, 0.5, true), 0.5);
+        assert_eq!(glass_material_alpha(1.0, 0.5, false), 0.5);
+    }
+
+    #[test]
+    fn a_live_line_shows_once_on_a_clearer_plate_and_sharper_than_on_the_default_one() {
+        use crate::gpu_bindings as b;
+        use crate::gpu_glass::{GpuGlass, LIVE_FROST_DIP, LiveGlass, LiveTexture};
+        use windows_core::Interface;
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let (w, h) = (400u32, 200u32);
+        // A bright picture with one dark line 4 px wide: the player's frame, and the desktop
+        // that is 12 px further on.
+        let (frame_x, desktop_x) = (194usize, 206usize);
+        let picture = |line: usize| {
+            let mut image = Image::solid(w, h, [200, 200, 200]);
+            for y in 0..h as usize {
+                for x in line..line + 4 {
+                    image.bgra[(y * w as usize + x) * 4..][..3].fill(20);
+                }
+            }
+            image
+        };
+        let frame = picture(frame_x);
+        let desc = b::D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: b::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: b::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            // D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, as a captured frame.
+            BindFlags: 0x28,
+            ..Default::default()
+        };
+        let data = b::D3D11_SUBRESOURCE_DATA {
+            pSysMem: frame.bgra.as_ptr().cast(),
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        };
+        let device: b::ID3D11Device = gpu.d3d_device().cast().unwrap();
+        let mut texture = None;
+        // SAFETY: `desc` and `data` describe `frame`, which outlives the call.
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }
+            .ok()
+            .unwrap();
+        let texture = texture.unwrap();
+        let theme = Theme::dark().with_liquid_glass();
+        let sources = Rc::new(vec![crate::MonitorBackdrop::build(
+            &picture(desktop_x),
+            crate::WallpaperPosition::Stretch,
+            0,
+            0,
+            w as i32,
+            h as i32,
+            [0; 3],
+            theme.acrylic_tint(),
+            2,
+        )]);
+        let chrome = FenceChrome::new().unwrap();
+        // The middle row of the plate over the desktop, as one sees it, and its alpha there.
+        let row = |opacity: f32, live: bool| {
+            let material = RefCell::new(GpuGlass::default());
+            let target = gpu.create_render_target(w, h).unwrap();
+            let live = live.then_some(LiveGlass {
+                texture: LiveTexture {
+                    texture: texture.as_raw() as usize,
+                    left: 0,
+                    top: 0,
+                    width: w,
+                    height: h,
+                },
+                frost_sigma: LIVE_FROST_DIP,
+                sample: None,
+            });
+            target
+                .draw(|s| {
+                    chrome.draw(
+                        s,
+                        &mut BitmapCache::new(),
+                        &theme,
+                        1.0,
+                        w as f32,
+                        h as f32,
+                        Backdrop::GpuGlass {
+                            material: &material,
+                            wallpaper: &sources,
+                            rect: [0, 0, w as i32, h as i32],
+                            scale: 1.0,
+                            live,
+                        },
+                        "",
+                        None,
+                        None,
+                        None,
+                        false,
+                        0.0,
+                        opacity,
+                        &[],
+                        None,
+                        TitleDeco::default(),
+                        TitleState::default(),
+                        FenceStyle::default(),
+                    )
+                })
+                .unwrap();
+            let (plate, desktop) = (target.read_pixels().unwrap(), picture(desktop_x).bgra);
+            let start = (h / 2 * w * 4) as usize;
+            let seen = (0..w as usize).map(|x| {
+                let i = start + x * 4;
+                let a = f32::from(plate[i + 3]) / 255.0;
+                f32::from(plate[i + 1]) + f32::from(desktop[i + 1]) * (1.0 - a)
+            });
+            (seen.collect::<Vec<_>>(), plate[start + 100 * 4 + 3])
+        };
+        // How much darker than the ground beside it the row is at a line's place.
+        let dark = |row: &[f32], line: usize| row[150] - row[line + 2];
+        let (clear, clear_alpha) = row(0.55, true);
+        let (default, _) = row(1.0, true);
+        assert_eq!(clear_alpha, 255, "the frame covers the desktop");
+        assert!(dark(&clear, desktop_x) < 3.0, "no second line: {clear:?}");
+        let (at_clear, at_default) = (dark(&clear, frame_x), dark(&default, frame_x));
+        assert!(
+            at_clear > 100.0 && at_clear > 1.5 * at_default,
+            "sharper than the default plate: {at_clear} against {at_default}"
+        );
+        // A still wallpaper goes on showing through.
+        let (still, still_alpha) = row(0.55, false);
+        assert!((130..160).contains(&still_alpha), "{still_alpha}");
+        assert!(dark(&still, desktop_x) > 40.0);
+    }
 
     #[test]
     fn the_text_of_an_empty_fence_breaks_into_lines_of_about_one_length() {

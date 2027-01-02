@@ -16,6 +16,9 @@
   - For plugin authors: `permissions.fileManager` in `plugin.json` names the file manager's window, its program files and the question that PecoFence sends to the window (`WM_COPYDATA`); `pf.fileManager.folder(fn)` in `main.js` reads the folder from the answer. Such a plugin can do nothing else, needs `minPecoFence` 0.6.0, and asks the user again when an update changes the window, the programs or the question. A path that is not in the answer is not taken. `pecofence-plugin-check` tries `main.js` on the real answers in the plugin's README.
   - The log says which plugin's window was noted, how long the answer took and why there was no folder (`dialog jump: folder read by a plugin`, `dialog jump: folder not read by a plugin`).
   - For the desktop tests: the new steps files `dialog-jump-managers.ps1` (the line `dialog-jump-plugin`, and by hand `dialog-jump-arke` and `dialog-jump-arke-admin`, which need Arke) and `dialog-jump-plugin-install.ps1` (a debug build).
+- A Liquid Glass fence set to 「更透明」 shows a moving wallpaper once (GitHub #279 by @ASE-128; with 「动态壁纸实时渲染」 on). The desktop showed through its glass, and the desktop is the picture in the glass one moment further on: everything that moved stood there twice, a few pixels apart. The glass covers the desktop now while the live picture runs, with 30 % of the blur of 「默认」, so that such a fence still looks clearer than the others. With a still wallpaper it looks as before.
+  - `make-windows.ps1` builds the setup with Inno Setup 6.3 or later too, by the same pull request. Inno Setup 7 comes first where both are installed; releases are built with 7.
+  - Unit tests: `a_live_capture_on_a_clearer_plate_is_one_picture`, `a_live_line_shows_once_on_a_clearer_plate_and_sharper_than_on_the_default_one`.
 - Fences snapped one above the other keep their gap when the taskbar takes space and gives it back. The lower one could end up further down each time (GitHub #392).
 
 ## 0.5.7
