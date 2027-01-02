@@ -35,6 +35,8 @@
   - `make-windows.ps1` builds the setup with Inno Setup 6.3 or later too, by the same pull request. Inno Setup 7 comes first where both are installed; releases are built with 7.
   - Unit tests: `a_live_capture_on_a_clearer_plate_is_one_picture`, `a_live_line_shows_once_on_a_clearer_plate_and_sharper_than_on_the_default_one`.
 - Fences snapped one above the other keep their gap when the taskbar takes space and gives it back. The lower one could end up further down each time (GitHub #392).
+- When PecoFence could show a live wallpaper in Liquid Glass as it plays and 「动态壁纸实时渲染」 is off, a button under the hint at 主题风格 turns it on (GitHub #399 by @sch401, pull request #407 by @snowyukitty). The hint named the switch, which is further down the page.
+  - Settings page test: 「The Liquid Glass wallpaper hint can turn on real-time rendering once」.
 
 ## 0.5.7
 
