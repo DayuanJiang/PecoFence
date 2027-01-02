@@ -28,6 +28,7 @@ pub fn ui_language() -> &'static str {
         0x19 => "ru",
         0x10 => "it",
         0x1f => "tr",
+        0x15 => "pl",
         _ => "en",
     }
 }

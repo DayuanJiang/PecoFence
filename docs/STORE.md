@@ -132,7 +132,7 @@ PecoFence first; both builds share the single-instance mutex.
 - The second Start menu entry: `PecoFenceSettings` is `pecofence.exe --open-settings`,
   and the Start menu shows it under the settings window's title in the display language
   (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by
-  `scripts/make-msix.ps1` from `locales/<language>.json` for the manifest's twelve
+  `scripts/make-msix.ps1` from `locales/<language>.json` for the manifest's thirteen
   languages). While PecoFence runs it opens the Settings window in the running copy, at
   once; when PecoFence does not run it starts PecoFence, and the Settings window opens when
   it is up (`crates/core/src/second_start.rs`). The entry is there because the Store refuses
@@ -180,7 +180,7 @@ below the same package went into the public Submission 24, copied from the fligh
 Packages page ("Copy packages from package flights", the package's box, "Use selected
 package(s)"; the package of 0.5.5 is marked for removal and leaves at Save), and was
 submitted for certification on 2026-12-10 at 14:59 JST with the What's new of
-`docs/store/v2-i18n` in twelve languages.
+`docs/store/v2-i18n` in thirteen languages.
 
 What the flight showed on 2026-12-10, on a Windows 11 guest (build 26300) and a Windows 10
 22H2 guest, each updated from the public 0.5.5 through the Store with the testers' account
@@ -377,9 +377,9 @@ Looked at and not taken for 0.5.6:
 3. Age ratings: IARC questionnaire, utility with no user-generated or online content.
 4. Packages: upload `dist/pecofence-<version>-x64.msix`.
 5. Store listings: all eleven app languages (en-US, zh-CN, zh-TW, ja, ko, de, fr, es,
-   pt-BR, ru, it). Turkish, a language of the package since 0.5.6, has a listing of text
-   only: `docs/store/v2-i18n/tr.json` holds its fields, and its screenshots, hero art and
-   trailer are the English ones. Partner Center marks a language that a package newly
+   pt-BR, ru, it). Turkish, a language of the package since 0.5.6, and Polish, since 0.6.0,
+   have a listing of text only: `tr.json` and `pl.json` in `docs/store/v2-i18n` hold their fields, and
+   their screenshots, hero art and trailer are the English ones. Partner Center marks a language that a package newly
    declares as Incomplete and wants its whole listing before the submission can go
    (description, features, short description, seven keywords, the screenshots with their
    captions, the hero art, the trailer chosen from the uploaded videos with its thumbnail

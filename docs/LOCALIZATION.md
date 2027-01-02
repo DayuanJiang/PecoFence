@@ -19,6 +19,7 @@ Existing configurations without a `language` field retain Simplified Chinese.
 | `ru` | Russian |
 | `it` | Italian |
 | `tr` | Turkish |
+| `pl` | Polish |
 
 Chinese display locales using Traditional Chinese resolve to `zh-TW`. Portuguese
 display locales use the supported Brazilian Portuguese catalog.
