@@ -1278,14 +1278,15 @@ impl App {
 
     /// The fence window `item` is in, which owns Windows' boxes about it.
     pub(super) fn owner_of_item(&self, item: ItemId) -> HWND {
-        self.state
-            .portal_of_item(item)
-            .or_else(|| {
-                let f = self.state.fences().iter().find(|f| f.contains_item(item));
-                f.map(|f| f.id)
-            })
+        self.fence_of_item(item)
             .and_then(|f| self.window_for(f))
             .map_or_else(|| self.control.hwnd(), |w| w.hwnd())
+    }
+
+    /// The fence `item` is in.
+    pub(super) fn fence_of_item(&self, item: ItemId) -> Option<FenceId> {
+        let holds = || self.state.fences().iter().find(|f| f.contains_item(item));
+        (self.state.portal_of_item(item)).or_else(|| holds().map(|f| f.id))
     }
 
     /// Why `name` can never be the name of `item`, in the user's words: it holds a character
@@ -1437,10 +1438,7 @@ impl App {
         let asked = (item, name.to_string());
         let again = self.refused_reopened.take().is_some_and(|a| a == asked);
         let ours = desktop::window_pid(desktop::foreground_window()) == std::process::id();
-        let fence = self.state.portal_of_item(item).or_else(|| {
-            let f = self.state.fences().iter().find(|f| f.contains_item(item));
-            f.map(|f| f.id)
-        });
+        let fence = self.fence_of_item(item);
         let free = crate::rename::active_target().is_none();
         tracing::info!(
             again,
@@ -3445,6 +3443,16 @@ impl App {
         let takes = self.state.move_target_folder(to).is_none()
             && self.state.fence(to).is_some_and(|f| f.holds_items());
         Some((far, gap, to, takes))
+    }
+
+    /// The one selected icon of the fence that has the keyboard, and the fence it is in.
+    pub(super) fn icon_with_keyboard(&self) -> Option<(ItemId, FenceId)> {
+        let front = desktop::foreground_window();
+        let window = self.fences.values().find(|w| w.hwnd() == front)?;
+        let &[item] = window.selected_items().as_slice() else {
+            return None;
+        };
+        Some((item, self.fence_of_item(item)?))
     }
 
     /// Icons the user dragged into `to` from another fence, or onto the desktop: they are

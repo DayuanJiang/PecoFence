@@ -1115,6 +1115,7 @@ impl App {
                 .iter()
                 .any(|d| desktops.iter().flatten().any(|x| x == d));
         let t0 = Instant::now();
+        let with_keyboard = self.icon_with_keyboard();
         let report = if touches_desktop {
             self.sync_desktop_if_available("fs change")
         } else {
@@ -1200,6 +1201,13 @@ impl App {
                     {
                         w.reveal_arrived(*item);
                     }
+                }
+                // The new folder that was just named, which a rule for that name took: Enter
+                // opens it there, as on a Windows desktop.
+                if let Some((item, was)) = with_keyboard
+                    && let Some(fence) = self.fence_of_item(item).filter(|f| *f != was)
+                {
+                    self.show_dropped(&[item], fence);
                 }
             }
             tracing::debug!(

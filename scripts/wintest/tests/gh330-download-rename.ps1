@@ -14,6 +14,7 @@
 # extension that another program makes: a file the rules filed, a download under a temporary name
 # PecoFence does not know, and a .tmp that lasted more than a minute go to the fence the rule for
 # the new name names (on 0.5.6 they stayed where the old name had been put).
+# GitHub #404: a file made a moment ago gets its first real name: the rules see that one too.
 # --var Any=0 expects what the builds before that change did (the first of the three stays, the
 # other two are not run).
 
@@ -101,7 +102,10 @@ Check "the finished file is in the rule's fence" ($end -eq 'Docs330') "'gh330-fi
 
 Case 'a rename that is no download keeps the fence'
 $docsTitle = "$($docs.targetTitle)"
-foreach ($n in 'gh330-mine.txt', 'gh330-inside.txt', 'gh330-rule.txt') { DeskFile $n | Out-Null }
+# (gh330-inside.txt is an hour old: a file made a moment ago gets its first real name, see GitHub #404 below.)
+function OldOnDesk($p) { (Get-Item -LiteralPath $p).CreationTime = (Get-Date).AddHours(-1); Move-Item -LiteralPath $p $PfDesk }
+Set-Content "$PfDocs\gh330-inside.txt" 'an hour old' -Encoding ASCII; OldOnDesk "$PfDocs\gh330-inside.txt"
+foreach ($n in 'gh330-mine.txt', 'gh330-rule.txt') { DeskFile $n | Out-Null }
 Check 'three text files are filed by the first-run rule' ((Lands 'gh330-mine.txt' $docsTitle) -eq $docsTitle -and (Lands 'gh330-inside.txt' $docsTitle) -eq $docsTitle -and (Lands 'gh330-rule.txt' $docsTitle) -eq $docsTitle) "mine: $(Where330 'gh330-mine.txt'); inside: $(Where330 'gh330-inside.txt'); rule: $(Where330 'gh330-rule.txt')"
 Pf item move (Desk 'gh330-mine.txt') --to Hand330 | Out-Null
 Check 'one of them is moved into another fence by hand' ((Lands 'gh330-mine.txt' 'Hand330') -eq 'Hand330') "is: $(Where330 'gh330-mine.txt')"
@@ -135,6 +139,32 @@ function AnyRename330() {
   Check "the finished file is in the rule's fence" ($end -eq 'Docs330') "'gh330-slow.pdf' is: $end"
 }
 if ($Any -eq '1') { AnyRename330 }
+
+Case 'the first real name of a new file (GitHub #404)'
+# 「新建文件夹」 goes where a folder of that name goes; the name typed next brings the rule for it,
+# whether PecoFence (the name box goes the way of item rename) or another program renames it.
+Pf rule add --name AA404 --name-contains AA404 --to Hand330 --index 0 | Out-Null
+$was = @{}
+foreach ($n in 'gh330-new 1', 'gh330-new 2', 'gh330-new 3') { New-Item -ItemType Directory (Desk $n) | Out-Null }
+New-Item -ItemType Directory "$PfDocs\gh330-new 4" | Out-Null; OldOnDesk "$PfDocs\gh330-new 4"
+DeskFile 'gh330-new 5.txt' | Out-Null
+Start-Sleep -Seconds 3
+foreach ($n in 'gh330-new 1', 'gh330-new 2', 'gh330-new 3', 'gh330-new 4') { $was[$n] = Where330 $n }
+Check 'four new folders stand where a folder of that name goes' (@($was.Values | Where-Object { $_ -in 'in no fence', 'Hand330' }).Count -eq 0) "$(($was.Values | Sort-Object -Unique) -join ', ')"
+Pf item rename (Desk 'gh330-new 1') 'gh330 AA404 one' | Out-Null
+$end = Lands 'gh330 AA404 one' 'Hand330'
+Check "named in PecoFence, it is in the fence of the rule for its name" ($end -eq 'Hand330') "is: $end"
+Rename-Item -LiteralPath (Desk 'gh330-new 2') -NewName 'gh330 AA404 two'
+$end = Lands 'gh330 AA404 two' 'Hand330'
+Check 'named by another program, too' ($end -eq 'Hand330') "is: $end"
+Pf item rename (Desk 'gh330-new 3') 'gh330 other' | Out-Null
+Rename-Item -LiteralPath (Desk 'gh330-new 4') -NewName 'gh330 AA404 old'
+$end = Lands 'gh330 AA404 old' 'Hand330'
+Check 'a folder an hour old goes by the rule for its new name as well' ($end -eq 'Hand330') "is: $end"
+Check 'a name no rule asks for changes nothing' ((Where330 'gh330 other') -eq $was['gh330-new 3']) "is: $(Where330 'gh330 other')"
+Pf item rename (Desk 'gh330-new 5.txt') 'gh330-new 5.pdf' --keep-ext false | Out-Null
+$end = Lands 'gh330-new 5.pdf' 'Docs330'
+Check 'a new file that gets another extension in PecoFence goes by the rule for it' ($end -eq 'Docs330') "is: $end"
 
 Case 'end'
 Check 'no error in the log' (@(PfLogErrors).Count -eq 0) "$(@(PfLogErrors) | Select-Object -First 2)"

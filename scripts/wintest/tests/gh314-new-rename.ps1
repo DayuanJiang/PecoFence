@@ -8,7 +8,8 @@
 #      document, a folder and a zipped folder (a file that is not empty); they land in 「桌面」,
 #      arranged like the desktop
 #   L  the same with 「桌面」 as a plain fence
-#   R  the desktop's own menu while a rule takes text documents into a fence
+#   R  the desktop's own menu while a rule takes text documents into a fence; GitHub #404: a rule for
+#      the name that is typed takes the folder the desktop's menu made, and leaves one made in a fence
 #   G  the same with 「桌面」 arranged like the desktop without 自由摆放, and the typed name kept
 #      by a click elsewhere
 #   O  the desktop's own menu while a rule takes the file into a fence that is rolled up: it opens
@@ -201,7 +202,11 @@ if ($Explorer) {
     Case 'R: the desktop''s own menu while a rule takes text documents into a fence'
     Pf rule add --name 'gh314 txt' --ext txt --to Alpha --index 0 | Out-Null; Start-Sleep -Seconds 1
     One 'R the desktop menu, a rule takes the file into Alpha' $PfDesk { DeskMenu @('New', 'Text Document') } 'gh314 r'
-    foreach ($r in @(Rules)) { if ($r -and $r.name -eq 'gh314 txt') { Pf rule remove "$($r.id)" | Out-Null } }
+    Pf rule add --name 'gh314 txt name' --name-contains gh404desk --to Alpha --index 0 | Out-Null
+    Pf rule add --name 'gh314 txt fence' --name-contains gh404fence --to inbox --index 0 | Out-Null; Start-Sleep -Seconds 1
+    One 'R the desktop menu, a rule asks for the typed name: a folder' $PfDesk { DeskMenu @('New', 'Folder') } 'gh404desk' 0x0D $true 'Alpha'
+    One 'R Alpha''s menu, a rule for 「桌面」 asks for the typed name: a folder' $PfDesk { FenceMenu Alpha @('New', 'Folder') } 'gh404fence' 0x0D $true 'Alpha'
+    foreach ($r in @(Rules)) { if ($r -and $r.name -like 'gh314 txt*') { Pf rule remove "$($r.id)" | Out-Null } }
   }
   if ($Part -match 'G') {
     Case 'G: the desktop''s own menu, 「桌面」 arranged like the desktop without 自由摆放'
