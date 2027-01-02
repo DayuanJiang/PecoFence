@@ -67,8 +67,11 @@ release build with `-SkipBuild -TargetDir target/package`. `-Format Portable` av
 requiring Inno Setup; `scripts/make-portable.ps1` remains a compatibility entry point.
 `-Format Installer` builds only setup. No MSIX staging directory is reused.
 
-The compiler is found through `-Iscc`, `ISCC`, PATH or common Inno Setup 7 install
-locations (`scripts/find-iscc.ps1`, which the packaging test also uses). `-Python` accepts a Python executable path, including one returned by
+The compiler is found through `-Iscc`, `ISCC`, PATH or the common install locations of
+Inno Setup 7, then of Inno Setup 6 (`scripts/find-iscc.ps1`, which the packaging test also uses).
+Inno Setup 6.3 or later builds the setup EXE too once `ChineseSimplified.isl` and
+`ChineseTraditional.isl` are in its `Languages` folder (Inno Setup 6 comes without them, 7 has
+them); the releases and the packaging test need 7. `-Python` accepts a Python executable path, including one returned by
 `uv python find 3.12`. Packaging does not install development tools locally.
 CI uses the pinned URL/SHA-256 in `packaging/inno/toolchain.json`.
 

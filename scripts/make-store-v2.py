@@ -27,7 +27,7 @@ LANGUAGES = [dict(entry, storeCode="en-US" if entry["code"] == "en" else entry["
 EXPECTED_LOCALES = {entry["storeCode"] for entry in LANGUAGES}
 # Listings of languages the website does not have: their file holds the texts, which go into
 # Partner Center by hand, and their screenshots are the English ones (docs/STORE.md).
-TEXT_ONLY_LOCALES = {"tr"}
+TEXT_ONLY_LOCALES = {"tr", "pl"}
 
 
 # Screenshots per language: the five of the second pack, then search and dialog jump (0.3.0,

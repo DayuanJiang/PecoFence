@@ -10,16 +10,26 @@
     ["wheel", "touchmove", "keydown"].forEach(function (type) {
       window.addEventListener(type, function () { scrolledOn = true; }, { passive: true });
     });
-    window.addEventListener("hashchange", function () { scrolledOn = false; });
+    // Opening a chapter also starts in the introduction. Remember a return even if the page bounces.
+    var lastY = window.scrollY, scrolledBack = false;
+    window.addEventListener("scroll", function () {
+      if (window.scrollY < lastY) scrolledBack = true;
+      lastY = window.scrollY;
+    });
+    window.addEventListener("hashchange", function () { scrolledOn = scrolledBack = false; });
     select.addEventListener("change", function () {
       var target = select.options[select.selectedIndex].getAttribute("data-href");
       if (!target) return;
       var hash = window.location.hash;
-      if ((!hash || scrolledOn) && window.scrollY > 0) {
+      if (!hash || scrolledOn || (scrolledBack && window.scrollY <= 0)) {
         var currentLink = document.querySelector(".toc a.here");
         var chapter = currentLink && document.getElementById(currentLink.hash.slice(1));
         // The manual highlights the first chapter even before it comes into view.
-        if (chapter && chapter.getBoundingClientRect().top < window.innerHeight) hash = currentLink.hash;
+        if (chapter && window.scrollY > 0 && chapter.getBoundingClientRect().top < window.innerHeight) {
+          hash = currentLink.hash;
+        } else if (chapter && scrolledBack) {
+          hash = "";
+        }
       }
       window.location.href = target + hash;
     });
