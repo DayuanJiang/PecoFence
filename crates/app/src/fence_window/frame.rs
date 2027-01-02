@@ -488,6 +488,7 @@ impl FrameHandle {
             v.shadow.resync_grab();
             if let Some(rolled) = rolled_at_end {
                 v.rolled_up = rolled;
+                v.queue.push(Command::RolledFrontChanged);
                 if v.script.is_some() {
                     v.queue.push(Command::ToolShownChanged);
                 }

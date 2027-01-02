@@ -36,6 +36,10 @@
 - A Liquid Glass fence set to 「更透明」 shows a moving wallpaper once (GitHub #279 by @ASE-128; with 「动态壁纸实时渲染」 on). The desktop showed through its glass, and the desktop is the picture in the glass one moment further on: everything that moved stood there twice, a few pixels apart. The glass covers the desktop now while the live picture runs, with 30 % of the blur of 「默认」, so that such a fence still looks clearer than the others. With a still wallpaper it looks as before.
   - `make-windows.ps1` builds the setup with Inno Setup 6.3 or later too, by the same pull request. Inno Setup 7 comes first where both are installed; releases are built with 7.
   - Unit tests: `a_live_capture_on_a_clearer_plate_is_one_picture`, `a_live_line_shows_once_on_a_clearer_plate_and_sharper_than_on_the_default_one`.
+- New switch for each fence, off by default: 设置 › 栅栏 › 行为 › 收起时保持置顶 (GitHub pull request #393 by @LostEvangel). A fence docked at the top or at a side of the screen then stays above other windows while it is rolled up, and the pointer opens it there. It makes way for a program that fills the screen: a film, a game, a slide show.
+  - Command line: `pecofence-cli fence set <fence> keepRolledAboveWindows true`.
+  - Opened with a double-click it stays in front too, until another window comes to the front.
+  - Desktop test: the new steps file `rolled-front.ps1` (the line `rolled-front`).
 - Fences snapped one above the other keep their gap when the taskbar takes space and gives it back. The lower one could end up further down each time (GitHub #392).
 - When PecoFence could show a live wallpaper in Liquid Glass as it plays and 「动态壁纸实时渲染」 is off, a button under the hint at 主题风格 turns it on (GitHub #399 by @sch401, pull request #407 by @snowyukitty). The hint named the switch, which is further down the page.
   - Settings page test: 「The Liquid Glass wallpaper hint can turn on real-time rendering once」.

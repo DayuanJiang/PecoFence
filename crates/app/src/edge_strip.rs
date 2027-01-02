@@ -155,16 +155,29 @@ fn click_through(hwnd: HWND, on: bool) {
     );
 }
 
-/// Whether the window in front fills this monitor: a game, a video, a presentation. A maximized
-/// window with a title reaches as far where the taskbar hides itself, and the desktop does too.
+/// Whether a program fills this monitor (a game, a video, a presentation): the window in front,
+/// or, while that is on another monitor, the one in the middle of this.
 pub fn filled_by_a_program(monitor: &RECT) -> bool {
-    let front = desktop::root_ancestor(desktop::foreground_window());
+    let (x, y) = (
+        (monitor.left + monitor.right) / 2,
+        (monitor.top + monitor.bottom) / 2,
+    );
+    [
+        desktop::foreground_window(),
+        desktop::window_from_point(x, y),
+    ]
+    .into_iter()
+    .any(|w| fills(desktop::root_ancestor(w), monitor))
+}
+
+/// Whether the window `front` does. A maximized window with a title reaches as far where the
+/// taskbar hides itself, and the desktop does too.
+fn fills(front: HWND, monitor: &RECT) -> bool {
     let (r, m) = (window::window_rect(front), monitor);
-    let fills = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+    let all = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
     const WS_CAPTION: u32 = 0x00C0_0000;
     let titled = desktop::style(front) & WS_CAPTION == WS_CAPTION;
-    fills
-        && !(titled && desktop::is_zoomed(front))
+    all && !(titled && desktop::is_zoomed(front))
         && desktop::window_pid(front) != std::process::id()
         && !matches!(
             desktop::class_name(front).as_str(),

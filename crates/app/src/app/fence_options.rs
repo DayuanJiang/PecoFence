@@ -86,6 +86,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "locked",
     "expandUpward",
     "raiseOnHover",
+    "keepRolledAboveWindows",
     "dock",
     "excludeFromQuickHide",
     "opacity",
@@ -215,6 +216,7 @@ pub(super) enum FenceProp {
     /// 向上展开: the bottom edge stays put when the height changes.
     ExpandUpward(bool),
     RaiseOnHover(bool),
+    KeepRolledAboveWindows(bool),
     /// 停靠到屏幕两侧.
     Dock(Option<HorizontalAnchor>),
     ExcludeFromQuickHide(bool),
@@ -367,6 +369,7 @@ pub(super) fn parse_fence_prop(
         "autoHeight" => FenceProp::AutoHeight(as_bool()?),
         "locked" => FenceProp::Locked(as_bool()?),
         "expandUpward" => FenceProp::ExpandUpward(as_bool()?),
+        "keepRolledAboveWindows" => FenceProp::KeepRolledAboveWindows(as_bool()?),
         "raiseOnHover" => FenceProp::RaiseOnHover(as_bool()?),
         "dock" => FenceProp::Dock(match value.as_str() {
             Some("left") => Some(HorizontalAnchor::Left),
@@ -1055,7 +1058,7 @@ impl App {
                 "titleIcon": !f.hide_title_icon,
             })
         });
-        serde_json::json!({
+        let mut dto = serde_json::json!({
             "id": f.id,
             "title": f.title,
             "kind": match f.kind {
@@ -1119,7 +1122,9 @@ impl App {
                 s["titleIcon"] = serde_json::Value::Bool(!f.hide_title_icon);
                 s
             }),
-        })
+        });
+        dto["keepRolledAboveWindows"] = h.keep_rolled_above_windows.into();
+        dto
     }
 
     /// `{"type":"setFence","id":…,"prop":…,"value":…}` from the page.
@@ -1392,6 +1397,11 @@ impl App {
             FenceProp::AutoHeight(on) => self.set_fence_auto_height(fence, on),
             FenceProp::Locked(on) => self.set_fence_locked(fence, on),
             FenceProp::ExpandUpward(on) => self.set_fence_expand_upward(fence, on),
+            FenceProp::KeepRolledAboveWindows(on) => {
+                self.state.set_keep_rolled_above_windows(host, on);
+                self.sync_rolled_front();
+                self.schedule_save();
+            }
             FenceProp::RaiseOnHover(on) => {
                 self.state.set_raise_on_hover(host, on);
                 if !on

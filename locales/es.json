@@ -1320,5 +1320,7 @@
   "查看插件": "Ver plugins",
   "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "¿Quitar «{0}»? Los cuadros de diálogo ya no irán a la carpeta abierta en este administrador de archivos.",
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Este plugin no tiene nada que mostrar aquí: hace que los cuadros Abrir y Guardar vayan a la carpeta abierta en otro administrador de archivos.",
-  "发给它的原文：{0}": "El texto que se le envía: {0}"
+  "发给它的原文：{0}": "El texto que se le envía: {0}",
+  "收起时保持置顶": "Mantener delante al contraer",
+  "停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外": "Un grupo acoplado se mantiene delante de las demás ventanas mientras está contraído, salvo si hay un programa a pantalla completa"
 }

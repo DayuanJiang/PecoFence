@@ -1928,6 +1928,7 @@ impl App {
             locked: host.locked,
             expand_upward: host.expand_upward,
             raise_on_hover: host.raise_on_hover,
+            keep_rolled_above_windows: host.keep_rolled_above_windows,
             dock: host.dock,
             bottom_anchored: host.bottom_anchored,
             item_count: self.state.unsorted_held_items_of(f).count(),

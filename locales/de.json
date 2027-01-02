@@ -1320,5 +1320,7 @@
   "查看插件": "Plugins ansehen",
   "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "„{0}“ entfernen? Dialoge springen dann nicht mehr in den Ordner, der in diesem Dateimanager geöffnet ist.",
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Dieses Plugin hat hier nichts anzuzeigen: Mit ihm springen Öffnen- und Speichern-Dialoge in den Ordner, der in einem anderen Dateimanager geöffnet ist.",
-  "发给它的原文：{0}": "Der Text, der ihm geschickt wird: {0}"
+  "发给它的原文：{0}": "Der Text, der ihm geschickt wird: {0}",
+  "收起时保持置顶": "Eingeklappt im Vordergrund halten",
+  "停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外": "Ein am Rand angedockter Bereich bleibt eingeklappt vor anderen Fenstern, außer wenn ein Programm im Vollbild läuft"
 }

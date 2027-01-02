@@ -1320,5 +1320,7 @@
   "查看插件": "Mostra i plugin",
   "移除“{0}”？以后对话框不能再跳到这个文件管理器里打开的文件夹。": "Rimuovere «{0}»? Le finestre di dialogo non andranno più alla cartella aperta in questo file manager.",
   "这个插件没有内容可以显示：它让“打开”和“保存”对话框跳到另一个文件管理器里打开的文件夹。": "Questo plugin non ha nulla da mostrare qui: porta le finestre Apri e Salva alla cartella aperta in un altro file manager.",
-  "发给它的原文：{0}": "Il testo che gli viene inviato: {0}"
+  "发给它的原文：{0}": "Il testo che gli viene inviato: {0}",
+  "收起时保持置顶": "Mantieni in primo piano quando ridotto",
+  "停靠在屏幕边缘的栅栏收起后，仍留在其他窗口前面。有程序全屏时除外": "Un riquadro ancorato resta davanti alle altre finestre quando è ridotto, tranne se un programma è a schermo intero"
 }

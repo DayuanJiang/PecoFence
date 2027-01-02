@@ -12,6 +12,8 @@ use pecofence_render::fence_chrome::{DOCK_GAP, DOCK_STRIP_W};
 const NEAR_EDGE: f32 = 10.0;
 /// How much of the edge (px) notices a pointer over another window.
 const EDGE_PX: i32 = 2;
+/// How often a fence that stays above the windows looks whether a program fills the screen.
+const FILLED_LOOK_MS: u32 = 1000;
 
 fn area_rect(wa: &WorkArea) -> RECT {
     RECT {
@@ -370,6 +372,41 @@ impl App {
         self.sync_dock_edges();
     }
 
+    /// Keep docked strips in front, including while a hover temporarily opens the fence. One that
+    /// was opened by hand there stays until another window comes to the front; where a program
+    /// fills the screen none does.
+    pub(super) fn sync_rolled_front(&self) {
+        let mut anchor = self.anchor.borrow_mut();
+        let Some(anchor) = anchor.as_mut() else {
+            return;
+        };
+        let front = desktop::foreground_window();
+        let mut windows: Vec<_> = self
+            .state
+            .fences()
+            .iter()
+            .filter(|f| f.tab_host.is_none() && f.keep_rolled_above_windows)
+            .filter_map(|f| {
+                let w = self.fences.get(&f.id)?;
+                let r = self.state.fence_px_rect(f);
+                let docked = f.dock.is_some()
+                    || self
+                        .work_area_at((r.left + r.right) / 2, r.top)
+                        .is_some_and(|area| r.top == area.top);
+                let opened_here = w.hwnd() == front && anchor.keeps_in_front(front);
+                (docked && (w.rests_rolled() || w.hover_expanded() || opened_here))
+                    .then(|| (w.hwnd(), r.left, r.top))
+            })
+            .collect();
+        if !windows.is_empty() {
+            // The window in front goes full screen without a word to us (F11, a film).
+            window::set_timer(self.control.hwnd(), TIMER_DOCK_EDGES, FILLED_LOOK_MS);
+        }
+        windows.retain(|&(_, x, y)| !self.edge_is_filled(x, y));
+        windows.sort_unstable_by_key(|(hwnd, ..)| hwnd.0 as isize);
+        anchor.set_rolled_front(windows.into_iter().map(|(hwnd, ..)| hwnd).collect());
+    }
+
     /// What notices the pointer at the edge lies over each strip whose fence opens above other
     /// windows (悬停展开时显示在窗口前面).
     pub(super) fn sync_dock_edges(&mut self) {
@@ -419,18 +456,19 @@ impl App {
     pub(super) fn show_dock_edges(&self) {
         for (id, (r, edge)) in &self.dock_edges {
             let shown = (self.fences.get(id)).is_some_and(|w| desktop::is_visible(w.hwnd()));
-            edge.show(shown && !self.edge_is_filled(r));
+            edge.show(shown && !self.edge_is_filled(r.left, r.top));
         }
+        self.sync_rolled_front();
     }
 
-    fn edge_is_filled(&self, r: &RECT) -> bool {
-        monitors::query(monitors::monitor_from_point(r.left, r.top))
+    fn edge_is_filled(&self, x: i32, y: i32) -> bool {
+        monitors::query(monitors::monitor_from_point(x, y))
             .is_some_and(|m| filled_by_a_program(&m.bounds))
     }
 
     pub(super) fn dock_edge_rested(&mut self, id: FenceId) {
         if let (Some(w), Some((r, _))) = (self.fences.get(&id), self.dock_edges.get(&id))
-            && !self.edge_is_filled(r)
+            && !self.edge_is_filled(r.left, r.top)
         {
             w.open_from_edge();
         }
