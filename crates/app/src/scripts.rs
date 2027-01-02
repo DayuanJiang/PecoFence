@@ -132,7 +132,7 @@ pub struct RunEnv {
     /// `PECOFENCE_WIDTH` and `PECOFENCE_HEIGHT`: the content's size in DIPs.
     pub size: (u32, u32),
     /// `PECOFENCE_LANGUAGE`: PecoFence's display language (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`,
-    /// `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr`).
+    /// `de`, `fr`, `es`, `pt-BR`, `ru`, `it`, `tr` or `pl`).
     pub language: &'static str,
 }
 

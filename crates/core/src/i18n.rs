@@ -38,6 +38,8 @@ pub enum Language {
     Italian,
     #[serde(rename = "tr")]
     Turkish,
+    #[serde(rename = "pl")]
+    Polish,
 }
 
 impl Language {
@@ -66,6 +68,7 @@ impl Language {
             "ru" => Self::Russian,
             "it" => Self::Italian,
             "tr" => Self::Turkish,
+            "pl" => Self::Polish,
             _ => Self::English,
         }
     }
@@ -93,6 +96,7 @@ impl Language {
             Self::Russian => "ru",
             Self::Italian => "it",
             Self::Turkish => "tr",
+            Self::Polish => "pl",
         }
     }
 }
@@ -111,6 +115,7 @@ static PORTUGUESE: OnceLock<HashMap<String, String>> = OnceLock::new();
 static RUSSIAN: OnceLock<HashMap<String, String>> = OnceLock::new();
 static ITALIAN: OnceLock<HashMap<String, String>> = OnceLock::new();
 static TURKISH: OnceLock<HashMap<String, String>> = OnceLock::new();
+static POLISH: OnceLock<HashMap<String, String>> = OnceLock::new();
 
 pub const SUPPORTED: &[Language] = &[
     Language::SimplifiedChinese,
@@ -125,6 +130,7 @@ pub const SUPPORTED: &[Language] = &[
     Language::Russian,
     Language::Italian,
     Language::Turkish,
+    Language::Polish,
 ];
 
 pub fn set_language(language: Language) {
@@ -142,6 +148,7 @@ pub fn set_language(language: Language) {
             Language::Russian => 9,
             Language::Italian => 10,
             Language::Turkish => 11,
+            Language::Polish => 12,
         },
         Ordering::Relaxed,
     );
@@ -160,6 +167,7 @@ pub fn language() -> Language {
         9 => Language::Russian,
         10 => Language::Italian,
         11 => Language::Turkish,
+        12 => Language::Polish,
         _ => Language::SimplifiedChinese,
     }
 }
@@ -176,6 +184,7 @@ pub fn catalog(language: Language) -> &'static HashMap<String, String> {
         Language::Russian => (&RUSSIAN, include_str!("../../../locales/ru.json")),
         Language::Italian => (&ITALIAN, include_str!("../../../locales/it.json")),
         Language::Turkish => (&TURKISH, include_str!("../../../locales/tr.json")),
+        Language::Polish => (&POLISH, include_str!("../../../locales/pl.json")),
         _ => (&ENGLISH, include_str!("../../../locales/en.json")),
     };
     slot.get_or_init(|| serde_json::from_str(source).expect("validated translation catalog"))
@@ -283,7 +292,7 @@ mod tests {
         assert_eq!(han_for("zh-TW"), ("zh-TW", "Microsoft JhengHei UI"));
         assert_eq!(han_for("ja"), ("ja-JP", "Yu Gothic UI"));
         assert_eq!(han_for("ko"), ("ko-KR", "Malgun Gothic"));
-        for other in ["en", "de", "fr", "es", "pt-BR", "ru", "it", "tr", ""] {
+        for other in ["en", "de", "fr", "es", "pt-BR", "ru", "it", "tr", "pl", ""] {
             assert_eq!(han_for(other), ("zh-CN", "Microsoft YaHei UI"), "{other}");
         }
     }
@@ -319,6 +328,7 @@ mod tests {
         assert_eq!(Language::System.resolve("de-DE"), Language::German);
         assert_eq!(Language::System.resolve("it-IT"), Language::Italian);
         assert_eq!(Language::System.resolve("tr-TR"), Language::Turkish);
+        assert_eq!(Language::System.resolve("pl-PL"), Language::Polish);
         assert_eq!(Language::System.resolve("ar-SA"), Language::English);
         assert_eq!(
             Language::System.resolve("zh-Hant-HK"),
@@ -600,7 +610,7 @@ mod tests {
         let foreign = |language: Language| -> &'static [char] {
             match language {
                 Language::Japanese | Language::TraditionalChinese => &['“', '”', '‘'],
-                Language::German => &['「', '」', '«', '»', '‘'],
+                Language::German | Language::Polish => &['「', '」', '«', '»', '‘'],
                 Language::French | Language::Spanish | Language::Russian | Language::Italian => {
                     &['「', '」', '“', '”', '‘']
                 }
