@@ -44,6 +44,11 @@ compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=
 compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
+# GitHub #372: the hover switches to a tab that the title row cuts off, and a pointer that rests anywhere on a strip switches one tab at most (0.5.7: a tab cut off by 2 px never switched)
+tab-hover-cut      6   ec2    release tab-hover-cut.ps1
+tab-hover-cut-150  4   resize release free-placement.ps1             --part WFQMC --steps tab-hover-cut.ps1 --var Scale=150
+# GitHub #374: with the hover switching tabs the wheel and Ctrl+Tab over the tabs still go from tab to tab while the hand moves the pointer by a pixel: the title row, a left tab column, a rolled-up fence (0.5.7 switches back after every notch)
+tab-wheel-hover    2   ec2    release tab-wheel-hover.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
 rules              2   ec2    debug   holdout-rules.ps1
 fixes-024-A        3   ec2    release holdout2-fixes.ps1             --var Part=A
@@ -164,7 +169,7 @@ free-place-scale   3   resize release free-placement.ps1             --part C
 icon-grid-scale    5   resize release free-placement.ps1             --part S --steps icon-grid-scale.ps1
 icon-grid-monitors 1   manual release icon-grid-scale.ps1            --var Part=M
 first-run-layout   1   ec2    release first-run-layout.ps1
-# Feedback #368, #325: a first start takes the icon size the Windows desktop had. Windows' desktop is set to 大图标 and Explorer ended and started again (it saves the size when it ends): the first start has 默认图标大小 96 and its fences and 「桌面」 show 96; the next start of that configuration keeps 96 with the desktop back at 48; 57 in the saved value becomes 56; no saved value gives 48. Four checks fail on a build without the change (48 each time). The steps put 中等图标 back.
+# Feedback #368, #325: a first start takes the icon size the Windows desktop had. Windows' desktop is set to 大图标 and Explorer ended and started again (it saves the size when it ends): the first start has 默认图标大小 96 and its fences and 「桌面」 show 96; the next start of that configuration keeps 96 with the desktop back at 48; 57 in the saved value is taken as 57 (56 until 0.5.7); no saved value gives 48. Four checks fail on a build without the change (48 each time). The steps put 中等图标 back.
 first-run-icon-size 3  ec2    release fb368-first-run-icon-size.ps1
 # The same at 150 % (a session of 2400x1350): the saved value is the same number at every scale.
 first-run-icon-size-150 4 resize release free-placement.ps1          --part C --steps fb368-first-run-icon-size.ps1 --var Scale=150
@@ -470,6 +475,8 @@ owner-frames-B     2   ec2    release owner-frame-pacing.ps1         --var Part=
 owner-settings-open 2  ec2    release owner-settings-host.ps1        --var Part=OK
 owner-settings-page 2  ec2    debug   owner-settings-host.ps1        --var Part=RDK
 issues-settings    2   ec2    debug   issues-settings.ps1
+# GitHub #408, #382: the number beside the icon size slider. With real keys: 42 typed is 42 in the fence, the up key counts by one, Enter, Esc, a click elsewhere, 300 gives 128; the fence keeps its columns at every size from 41 to 55 (on 0.5.7 there is no box, and the sizes go by 4).
+icon-size-box      1   ec2    release icon-size-box.ps1
 owner-settings-ui  1   ec2    debug   owner-settings-ui.ps1
 # Small wishes of 0.5.7: the fence picker of Settings marks a fence hidden while empty (feedback #376); 关于 has the link 更新内容, which opens the running version's release page (feedback #281); the tip of an icon writes the size by its magnitude (feedback #262); a marker file beside the program makes a copy portable (feedback #326).
 wishes-a1          1   ec2    debug   wishes-a1.ps1

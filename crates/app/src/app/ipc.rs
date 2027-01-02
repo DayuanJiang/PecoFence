@@ -350,16 +350,15 @@ pub(super) fn patch_settings_path(
         && size != u64::from(current.icon_size)
         && !crate::layout::is_icon_size(size)
     {
-        use crate::layout::{ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP};
+        use crate::layout::{ICON_SIZE_MAX, ICON_SIZE_MIN};
         return Err(IpcError::new(
             ErrorCode::ValidationFailed,
             format!(
-                "iconSize {size} is not between {ICON_SIZE_MIN} and {ICON_SIZE_MAX} in steps of \
-                 {ICON_SIZE_STEP}"
+                "iconSize {size} is not a whole number from {ICON_SIZE_MIN} to {ICON_SIZE_MAX}"
             ),
         )
         .details(json!({
-            "expected": { "min": ICON_SIZE_MIN, "max": ICON_SIZE_MAX, "step": ICON_SIZE_STEP }
+            "expected": { "min": ICON_SIZE_MIN, "max": ICON_SIZE_MAX, "step": 1 }
         })));
     }
     // The idle opacity too: loading takes the nearest value in range.

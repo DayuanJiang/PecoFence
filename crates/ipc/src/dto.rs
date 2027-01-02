@@ -233,7 +233,7 @@ pub struct FenceDto {
     pub tab_host: Option<Uuid>,
     /// Tabs hosted by this fence (strip order), empty when it is a plain window.
     pub tabs: Vec<Uuid>,
-    /// Icon edge in DIPs: 24 to 128 in steps of 4.
+    /// Icon edge in DIPs: 24 to 128.
     pub icon_size: u32,
     /// `compact` | `normal` | `loose`: the preset nearest to `spacingPx`.
     pub spacing: String,

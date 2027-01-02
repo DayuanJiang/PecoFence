@@ -171,7 +171,7 @@ in; only the tab currently shown can be measured, so another tab is `unsupported
 `fence detach` it first).
 
 `fence set` properties (values as shown by `fence get`): `title` (or `fence rename`), `iconSize` 24
-to 128 in steps of 4 (the fence menu offers 32/48/64/96), `spacing` compact/normal/loose,
+to 128 (the fence menu offers 32/48/64/96), `spacing` compact/normal/loose,
 `spacingPx` -12 to 32 in steps of 4 (DIPs the icon cell gains in width: compact is -12, normal 0,
 loose 16. In List and Details each step changes the row height by 2 DIPs without changing the
 header or icon size. `fence get` reports both settings, with `spacing` naming the nearest preset), `iconAlign`

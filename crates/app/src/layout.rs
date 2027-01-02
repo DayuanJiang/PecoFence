@@ -5,11 +5,10 @@ use pecofence_core::{DateBucket, FenceView, IconAlign, ViewLayout};
 /// Left edge of the fence title (DIPs): the first icon column lines up with it.
 const TITLE_X: f32 = 16.0;
 
-pub use pecofence_core::model::{ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP};
+pub use pecofence_core::model::{ICON_SIZE_MAX, ICON_SIZE_MIN};
 
 pub fn is_icon_size(size: u64) -> bool {
     (ICON_SIZE_MIN as u64..=ICON_SIZE_MAX as u64).contains(&size)
-        && size.is_multiple_of(ICON_SIZE_STEP as u64)
 }
 
 /// The four sizes of the fence menu, which Ctrl+wheel steps through: 32 / 48 / 96 are the
@@ -558,7 +557,9 @@ impl Grid {
 
     pub fn grouped(metrics: GridMetrics, width: f32, count: usize, spans: &[GroupSpan]) -> Self {
         let usable = (width - metrics.pad_x * 2.0).max(metrics.cell_w);
-        let columns = ((usable / metrics.cell_w).floor() as usize).max(1);
+        // A window is a whole number of pixels wide, up to half a pixel less than its columns take
+        // (three of 75 DIPs at 125 %: 281.25): that is no column less.
+        let columns = (((usable + 0.5) / metrics.cell_w).floor() as usize).max(1);
         let bands = Bands::new(columns, metrics.cell_h, metrics.pad_y, count, spans);
         Self {
             metrics,
@@ -2135,7 +2136,7 @@ mod tests {
     #[test]
     fn every_cell_size_shows_whole_rows_at_a_shared_height() {
         let mut layouts: Vec<(String, ItemLayout, f32, f32)> = Vec::new();
-        for icon in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for lines in [0u8, 1, 2, 3] {
                 for spacing in spacing_values() {
                     let m = GridMetrics::for_icon_size(icon, lines).with_spacing(spacing);
@@ -2277,7 +2278,7 @@ mod tests {
     /// short row has as much room on its left as on its right, and full rows do not move.
     #[test]
     fn a_centred_short_row_is_centred_for_every_cell() {
-        for icon_size in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon_size in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for label_lines in [0u8, 1, 2, 3] {
                 for spacing in spacing_values() {
                     let spec = GridSpec {
@@ -2335,7 +2336,7 @@ mod tests {
     /// columns' hover plates stay inside the content.
     #[test]
     fn bare_cells_stay_inside_the_content_at_every_spacing() {
-        for icon in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for spacing in spacing_values() {
                 let m = GridMetrics::for_icon_size(icon, 0).with_spacing(spacing);
                 let name = format!("icon {icon} spacing {spacing}");
@@ -2345,6 +2346,28 @@ mod tests {
                 assert_eq!(g.columns, 4, "{name}");
                 let (first, last) = (g.cell(0), g.cell(3));
                 assert!(first.x >= 0.0 && last.x + last.w <= w, "{name}");
+            }
+        }
+    }
+
+    /// A window as wide as some columns shows that many at every icon size and scale, although its
+    /// width in pixels is rounded: 75 DIP cells at 125 % take 281.25 pixels, and with 281 a fence
+    /// of three columns lost one.
+    #[test]
+    fn a_window_of_whole_columns_shows_them_all() {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
+            for lines in [0u8, 2] {
+                for spacing in spacing_values() {
+                    let m = GridMetrics::for_icon_size(icon, lines).with_spacing(spacing);
+                    for scale in [1.0f32, 1.1, 1.25, 1.5, 1.75, 2.25] {
+                        for cols in 1..=7 {
+                            let px = (m.width_for_columns(cols) * scale).round();
+                            let got = Grid::new(m, px / scale, 20).columns;
+                            let name = format!("{icon}, {lines} lines, {spacing}, {scale}");
+                            assert_eq!(got, cols as usize, "{name}");
+                        }
+                    }
+                }
             }
         }
     }
@@ -2391,7 +2414,7 @@ mod tests {
 
     #[test]
     fn label_stays_inside_the_cell_for_every_spacing() {
-        for icon in (ICON_SIZE_MIN..=ICON_SIZE_MAX).step_by(ICON_SIZE_STEP as usize) {
+        for icon in ICON_SIZE_MIN..=ICON_SIZE_MAX {
             for lines in [1u8, 2, 3] {
                 for line_h in [16.0, 20.0] {
                     let mut prev: Option<GridMetrics> = None;
@@ -2400,9 +2423,8 @@ mod tests {
                             .with_line_h(line_h)
                             .with_spacing(spacing);
                         let name = format!("spacing {spacing} icon {icon} lines {lines}");
-                        // Every size stays on the 4 px grid the column snap relies on.
-                        assert_eq!(m.cell_w % 4.0, 0.0, "{name}: cell_w {}", m.cell_w);
-                        assert_eq!(m.cell_h % 4.0, 0.0, "{name}: cell_h {}", m.cell_h);
+                        assert_eq!(m.cell_w.fract(), 0.0, "{name}: cell_w {}", m.cell_w);
+                        assert_eq!(m.cell_h.fract(), 0.0, "{name}: cell_h {}", m.cell_h);
                         assert!(
                             m.cell_w - pecofence_render::fence_chrome::ICON_LABEL_SIDE_INSET * 2.0
                                 >= m.icon,
@@ -2454,7 +2476,7 @@ mod tests {
                     m.cell_h,
                     "{icon} {spacing:?}: centred"
                 );
-                assert_eq!(m.cell_w % 4.0, 0.0);
+                assert_eq!(m.cell_w.fract(), 0.0);
                 assert_eq!(m.pad_x, pad, "{icon} {spacing:?}");
                 let w = m.width_for_columns(3);
                 assert_eq!(((w - m.pad_x * 2.0) / m.cell_w).round(), 3.0);
@@ -2502,11 +2524,11 @@ mod tests {
     }
 
     #[test]
-    fn icon_sizes_are_multiples_of_four_from_24_to_128() {
-        for size in [24, 28, 52, 96, 124, 128] {
+    fn icon_sizes_are_whole_numbers_from_24_to_128() {
+        for size in [24, 25, 42, 52, 96, 127, 128] {
             assert!(is_icon_size(size), "{size}");
         }
-        for size in [0, 20, 23, 25, 50, 66, 129, 132, 256, u64::MAX] {
+        for size in [0, 20, 23, 129, 132, 256, u64::MAX] {
             assert!(!is_icon_size(size), "{size}");
         }
         assert!(ICON_SIZE_PRESETS.iter().all(|&s| is_icon_size(s as u64)));
