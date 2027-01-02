@@ -755,11 +755,9 @@ impl Grid {
     }
 }
 
-/// Row metrics for the List / Details layouts (DIPs). Rows are one line of their text (the
-/// icon-label font, which Settings › Accessibility › Text size makes larger) plus 12, and 28 at
-/// least: 28 at the default 12 DIP text, 32 and 36 at 15 and 18 DIPs (text size 125 % and
-/// 150 %; Explorer's rows are 28, 31 and 36). The small icon stays 20 DIPs. Details adds a
-/// header as tall as a row that stays put while the rows scroll.
+/// List and Details start with one line of text plus 12 DIPs, at least 28. Windows' Text
+/// size at 100 %, 125 % and 150 % gives 28, 32 and 36 DIPs (Explorer uses 28, 31 and 36).
+/// The fixed Details header keeps this height. Icon size and spacing adjust the rows only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMetrics {
     pub row_h: f32,
@@ -789,11 +787,15 @@ impl RowMetrics {
 
     /// The rows' icon for a fence's 「图标大小」 (feedback #120): 20 DIPs at the default 48 and
     /// in proportion to it, 16 to 48; an icon taller than the row text makes the row taller.
+    /// Each 4 DIP step of 「图标间距」 changes the row by 2 DIPs (GitHub #380). Even at
+    /// compact (-6 DIPs) the row has 2 DIPs to spare around the icon and 6 around the text.
     /// The details header keeps the height of the text.
-    pub fn with_icon_size(self, icon_size: u32) -> Self {
+    pub fn with_icons(self, icon_size: u32, spacing: i32) -> Self {
+        use pecofence_core::Spacing;
         let icon = (icon_size as f32 * 20.0 / 48.0).round().clamp(16.0, 48.0);
+        let extra = spacing.clamp(Spacing::PX_MIN, Spacing::PX_MAX) as f32 / 2.0;
         Self {
-            row_h: self.row_h.max(icon + 8.0),
+            row_h: self.row_h.max(icon + 8.0) + extra,
             icon,
             ..self
         }
@@ -810,8 +812,8 @@ pub fn row_text_scale(text: f32) -> f32 {
 pub fn icon_dip(layout: ViewLayout, icon_size: u32) -> f32 {
     match layout {
         ViewLayout::Icons => icon_size as f32,
-        ViewLayout::List => RowMetrics::list(0.0).with_icon_size(icon_size).icon,
-        ViewLayout::Details => RowMetrics::details(0.0).with_icon_size(icon_size).icon,
+        ViewLayout::List => RowMetrics::list(0.0).with_icons(icon_size, 0).icon,
+        ViewLayout::Details => RowMetrics::details(0.0).with_icons(icon_size, 0).icon,
     }
 }
 
@@ -2715,12 +2717,31 @@ mod tests {
         assert_eq!(row_text_scale(10.0), 1.0);
     }
 
+    #[test]
+    fn row_spacing_changes_the_pitch_but_not_the_icon_or_header() {
+        use pecofence_core::Spacing::{Compact, Loose, Normal};
+        for base in [RowMetrics::list(16.0), RowMetrics::details(16.0)] {
+            assert_eq!(base.with_icons(48, Normal.px()), base);
+            assert_eq!(base.with_icons(48, Loose.px()).row_h, 36.0);
+            let compact = base.with_icons(24, Compact.px());
+            assert_eq!((compact.row_h, compact.icon), (22.0, 16.0));
+            let rows = ItemLayout::rows(compact, 300.0, 15);
+            assert_eq!(rows.fixed_top(), base.header_h);
+            assert_eq!(rows.content_height(), 338.0);
+            assert_eq!(rows.hit_test(10.0, 27.0, 15), Some(1));
+            assert_eq!(rows.whole_rows_h(60.0), 52.0);
+        }
+        let big = RowMetrics::list(24.0);
+        assert_eq!(big.with_icons(48, Compact.px()).row_h, 30.0);
+        assert_eq!(big.with_icons(96, Compact.px()).row_h, 42.0);
+    }
+
     /// List and details rows follow the fence's 「图标大小」 (feedback #120): the default 48 keeps
     /// the 20 DIP icon and the 28 DIP row, a larger size makes both larger; the header keeps the
     /// height of its text.
     #[test]
     fn row_icon_follows_the_icon_size() {
-        let at = |size| RowMetrics::details(16.0).with_icon_size(size);
+        let at = |size| RowMetrics::details(16.0).with_icons(size, 0);
         assert_eq!((at(48).icon, at(48).row_h), (20.0, 28.0));
         assert_eq!((at(32).icon, at(32).row_h), (16.0, 28.0));
         assert_eq!((at(24).icon, at(24).row_h), (16.0, 28.0));
@@ -2729,7 +2750,7 @@ mod tests {
         assert_eq!((at(128).icon, at(128).row_h), (48.0, 56.0));
         assert!([24, 48, 96, 128].iter().all(|&s| at(s).header_h == 28.0));
         // Larger row text still sets the row when it is taller than the icon.
-        assert_eq!(RowMetrics::list(40.0).with_icon_size(64).row_h, 52.0);
+        assert_eq!(RowMetrics::list(40.0).with_icons(64, 0).row_h, 52.0);
         assert_eq!(icon_dip(ViewLayout::List, 96), 40.0);
         assert_eq!(icon_dip(ViewLayout::Icons, 96), 96.0);
     }
