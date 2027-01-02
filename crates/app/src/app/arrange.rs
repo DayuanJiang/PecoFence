@@ -82,7 +82,7 @@ impl App {
             ViewLayout::List => Some(crate::layout::RowMetrics::list(line_h)),
             ViewLayout::Details => Some(crate::layout::RowMetrics::details(line_h)),
         }
-        .map(|rm| rm.with_icon_size(shown.view.icon_size));
+        .map(|rm| rm.with_icons(shown.view.icon_size, shown.view.spacing));
         Some(match rows {
             Some(rm) => GridSteps {
                 cols: None,
