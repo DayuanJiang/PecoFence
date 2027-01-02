@@ -7,16 +7,16 @@
     "Nowe pliki.\nWłaściwe miejsce.",
     "Dwa style. Twój pulpit.",
     "Wpisz nazwę i znajdź plik.",
-    "Właściwy folder w Otwórz i Zapisz."
+    "Właściwy folder przy otwieraniu i zapisywaniu."
   ],
   "sub": [
-    "Projekty, inspiracje, codzienne pliki. Wszystko w jednym porządku.",
+    "Projekty, inspiracje, codzienne pliki. Wszystko na swoim miejscu.",
     "Wyświetl pliki z pulpitu nad aplikacją, w której pracujesz.",
     "Od plików projektu po inspiracje. Wystarczy przełączyć kartę.",
     "Ustaw regułę dla typu pliku.\nResztę posortuje PecoFence.",
     "Jasny lub ciemny. Dopasuj panele do swojej tapety.",
     "Naciśnij Ctrl + Alt + Spacja i zacznij pisać. Pasujące pliki z paneli pojawią się od razu.",
-    "Przełącz się na Eksplorator plików i wróć — okno przejdzie do otwartego tam folderu."
+    "Przełącz się na Eksplorator plików i wróć, a okno przejdzie do otwartego tam folderu."
   ],
   "captions": [
     "Foldery projektów, plik PDF i materiały graficzne w panelach Liquid Glass.",
@@ -27,27 +27,27 @@
     "Wpisanie „study” w Szybkim podglądzie wyświetla sześć plików z panelu Inspiration. Ctrl+1 do Ctrl+6 otwierają je od razu.",
     "Po powrocie z Eksploratora plików okno Otwórz w Notatniku pokazuje folder Campaign otwarty w Eksploratorze."
   ],
-  "short": "PecoFence porządkuje pulpit Windows: układa ikony w szklanych panelach i automatycznie sortuje nowe pliki. Naciśnij skrót i zacznij pisać, aby znaleźć plik. W oknach Otwórz i Zapisz możesz przeskakiwać do folderu otwartego w Eksploratorze plików. Wszystko może też skonfigurować asystent AI. Darmowy i otwartoźródłowy, ok. 2–5 MB pamięci w spoczynku, dla Windows 10 i 11.",
+  "short": "PecoFence porządkuje pulpit Windows: układa ikony w szklanych panelach i automatycznie sortuje nowe pliki. Naciśnij skrót i zacznij pisać, aby znaleźć plik. W oknach Otwórz i Zapisz możesz przeskakiwać do folderu otwartego w Eksploratorze plików. Wszystko może też skonfigurować asystent AI. Darmowy i otwartoźródłowy, ok. 2 do 5 MB pamięci w spoczynku, dla Windows 10 i 11.",
   "uploadCaptions": [
-    "Projekty, inspiracje i codzienne pliki — każde w osobnym panelu Liquid Glass.",
-    "Szybki podgląd wyświetla panele nad otwartym dokumentem. Ctrl + Alt + Spacja otwiera, Esc wraca do pracy.",
+    "Projekty, inspiracje i codzienne pliki: każda grupa w osobnym panelu Liquid Glass.",
+    "Szybki podgląd wyświetla panele nad otwartym dokumentem. Ctrl + Alt + Spacja otwiera, Esc zamyka.",
     "Projects i Inspiration dzielą jeden panel. Przełączaj się między nimi jednym kliknięciem karty.",
-    "Reguły rozszerzeń automatycznie przeniosły nowe pliki PNG i Markdown do paneli Obrazy i Dokumenty.",
+    "Reguły rozszerzeń automatycznie przypisały nowe pliki PNG i Markdown do paneli Obrazy i Dokumenty.",
     "Liquid Glass na ciemnej tapecie z folderami projektów, inspiracjami i codziennymi dokumentami pod ręką.",
     "Pisz przy otwartym Szybkim podglądzie: „study” pokazuje sześć plików z paneli, a Enter lub Ctrl+cyfra otwiera wybrany.",
-    "Przełącz się na Eksplorator plików i wróć — okno Otwórz przejdzie do folderu Campaign otwartego w Eksploratorze."
+    "Przełącz się na Eksplorator plików i wróć, a okno Otwórz przejdzie do folderu Campaign otwartego w Eksploratorze."
   ],
   "labels": {
     "projects": "PROJEKTY",
     "inspiration": "INSPIRACJE",
-    "autosort": "AUTO-SORT",
+    "autosort": "AUTOSORTOWANIE",
     "light": "JASNY",
     "dark": "CIEMNY"
   },
-  "description": "Uporządkowany pulpit i pliki, które od razu znajdziesz.\n\nDaj każdemu projektowi własne miejsce. PecoFence układa ikony pulpitu Windows 11 i 10 w panele — półprzezroczyste szklane grupy, które ogarniesz jednym spojrzeniem.\n\nMNIEJ RĘCZNEGO PORZĄDKOWANIA\nUstaw reguły według typu pliku, nazwy, wieku lub rozmiaru. Nowe pliki na pulpicie trafiają automatycznie do właściwego panelu, bez zmiany ich lokalizacji na dysku.\n\nSZUKAJ PODCZAS PISANIA\nNaciśnij Ctrl + Alt + Spacja, aby otworzyć Szybki podgląd i wyświetlić panele nad bieżącą aplikacją. Zacznij pisać, aby od razu zobaczyć pasujące pliki i foldery. Enter otwiera wybrany element, Ctrl+1 do Ctrl+9 otwierają pierwszych dziewięć, a Esc wraca do pracy. Po włączeniu wyszukiwania Everything przeszukasz również cały komputer.\n\nWŁAŚCIWY FOLDER W OKNACH OTWÓRZ I ZAPISZ\nWłącz Przeskok w oknach plików, przełącz się na Eksplorator plików i wróć — okno dialogowe od razu przejdzie do folderu otwartego w Eksploratorze. Działa też Ctrl+G oraz kliknięcie panelu folderu.\n\nKONFIGURACJA PRZEZ ASYSTENTA AI\nPecoFence zawiera narzędzie pecofence-cli. Powiedz asystentowi (np. Claude Code, Codex lub Cursor), jak chcesz ułożyć pulpit — odczyta bieżącą konfigurację i wprowadzi zmiany. Migawki i eksport konfiguracji chronią Twój układ.\n\nNARZĘDZIA I WTYCZKI NA PULPICIE\nNotatki z listą zadań, zegar, pogoda, odliczanie, stan komputera i historia schowka są dostępne w sklepie z wtyczkami w Ustawieniach › Narzędzia. Możesz też załadować własną wtyczkę z folderu lokalnego.\n\nLEKKI I OTWARTY\nNatywna aplikacja zużywająca ok. 2–5 MB pamięci w spoczynku. Darmowa i otwartoźródłowa na licencji Apache 2.0, bez konta, dla Windows 10 22H2 / Windows 11 x64.",
+  "description": "Uporządkowany pulpit i pliki, które od razu znajdziesz.\n\nDaj każdemu projektowi własne miejsce. PecoFence układa ikony pulpitu Windows 11 i 10 w półprzezroczyste szklane panele, które ogarniesz jednym spojrzeniem.\n\nMNIEJ RĘCZNEGO PORZĄDKOWANIA\nUstaw reguły według typu pliku, nazwy, wieku lub rozmiaru. Nowe pliki na pulpicie trafiają automatycznie do właściwego panelu, bez zmiany ich lokalizacji na dysku.\n\nSZUKAJ PODCZAS PISANIA\nNaciśnij Ctrl + Alt + Spacja, aby otworzyć Szybki podgląd i wyświetlić panele nad bieżącą aplikacją. Zacznij pisać, aby od razu zobaczyć pasujące pliki i foldery. Enter otwiera wybrany element, Ctrl+1 do Ctrl+9 otwierają kolejno pierwszych dziewięć, a Esc zamyka podgląd. Po włączeniu wyszukiwania Everything przeszukasz również cały komputer.\n\nWŁAŚCIWY FOLDER W OKNACH OTWÓRZ I ZAPISZ\nWłącz Przeskok w oknach plików, przełącz się na Eksplorator plików i wróć, a okno dialogowe od razu przejdzie do folderu otwartego w Eksploratorze. Działa też Ctrl+G oraz kliknięcie panelu folderu.\n\nKONFIGURACJA PRZEZ ASYSTENTA AI\nPecoFence zawiera narzędzie pecofence-cli. Powiedz asystentowi (np. Claude Code, Codex lub Cursor), jak chcesz ułożyć pulpit, a odczyta on bieżącą konfigurację i wprowadzi zmiany. Migawki i eksport konfiguracji chronią Twój układ.\n\nNARZĘDZIA I WTYCZKI NA PULPICIE\nNotatki z listą zadań, zegar, pogoda, odliczanie, stan komputera i historia schowka są dostępne w sklepie z wtyczkami w Ustawieniach › Narzędzia. Możesz też załadować własną wtyczkę z folderu lokalnego.\n\nLEKKI I OTWARTY\nNatywna aplikacja zużywająca ok. 2 do 5 MB pamięci w spoczynku. Darmowa i otwartoźródłowa na licencji Apache 2.0, bez konta, dla Windows 10 22H2 / Windows 11 x64.",
   "features": [
     "Automatyczne porządkowanie pulpitu za pomocą reguł według typu, nazwy, wieku i rozmiaru pliku",
-    "Inteligentne panele z wynikami zapisanego wyszukiwania na żywo (np. pobrane z ostatnich 7 dni)",
+    "Inteligentne panele na bieżąco pokazują wyniki zapisanego wyszukiwania (np. pliki pobrane w ostatnich 7 dniach)",
     "Osobne panele dla każdego pulpitu wirtualnego Windows",
     "Szybki podgląd (Ctrl + Alt + Spacja) i wyszukiwanie w panelach oraz na całym komputerze z Everything",
     "Przeskok w oknach Otwórz i Zapisz do folderu otwartego w Eksploratorze plików",
@@ -55,9 +55,9 @@
     "Panele z kartami oraz panele folderów pokazujące dowolny katalog na dysku",
     "Sklep z wtyczkami (notatki, zegar, pogoda i inne) oraz ładowanie własnych wtyczek lokalnych",
     "Motywy Fluent i Liquid Glass z indywidualnym kolorem i nieprzezroczystością paneli",
-    "Dwukrotne kliknięcie ukrywa panele; zwijanie do paska tytułu i dokowanie przy krawędziach ekranu",
+    "Dwukrotne kliknięcie pustego pulpitu ukrywa panele; zwijanie do paska tytułu i dokowanie przy krawędziach ekranu",
     "Migawki układu, codzienne kopie zapasowe oraz eksport i import konfiguracji",
-    "Natywna aplikacja zużywająca ok. 2–5 MB pamięci w spoczynku",
+    "Natywna aplikacja zużywająca ok. 2 do 5 MB pamięci w spoczynku",
     "Darmowy, otwartoźródłowy i dostępny offline w trzynastu językach, w tym po polsku"
   ],
   "keywords": [
@@ -69,6 +69,6 @@
     "grupowanie ikon",
     "foldery na pulpicie"
   ],
-  "trailerTitle": "PecoFence — uporządkuj pulpit albo pozwól zrobić to AI",
+  "trailerTitle": "PecoFence: uporządkuj pulpit albo pozwól zrobić to AI",
   "releaseNotes": "Co nowego w tej aktualizacji:\n• Menu kontekstowe ikony może wyglądać jak w systemie Windows 11: Styl menu › Windows 11.\n• Panele można zadokować przy lewej lub prawej krawędzi ekranu jako wąski pasek wysuwany po najechaniu.\n• Zwinięty panel może otwierać się nad innymi oknami: Pokaż na wierzchu po najechaniu.\n• Podpisy ikon wyglądają jak na pulpicie Windows, bez obwódki.\n• Notatki, zegary i wtyczki mogą być kartami w innym panelu.\n• Ustawienia › Panele wyświetlają listę paneli: edytuj kilka naraz i zapisuj ustawienia dla nowych paneli.\n• W panelach folderów pliki można układać ręcznie: Sortuj według › Ręcznie.\n• W systemie Windows 11 „Nowy panel” jest dostępny w menu kontekstowym pulpitu.\n• Panele mogą się nakładać i mieć proste rogi, a podpisy ikon mają cztery rozmiary.\n• Kliknij panel i zacznij pisać, aby odfiltrować ikony.\n• Szybki podgląd otwiera się od razu z polem wyszukiwania.\nPoprawki:\n• Okno otwarte z panelu nie zostaje już pod panelami.\n• Pliki przeciągane z 7-Zip i FileZilla trafiają do panelu, a folder przeciągnięty z paska adresu Eksploratora nie ginie.\n• Okna systemowe Windows (np. potwierdzenie usunięcia) znów są ciemne w trybie ciemnym."
 }

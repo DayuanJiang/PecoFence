@@ -636,7 +636,7 @@ Every run gets these environment variables:
 | `PECOFENCE_THEME` | `light` or `dark`, PecoFence's theme |
 | `PECOFENCE_FENCE` | the fence's id |
 | `PECOFENCE_WIDTH`, `PECOFENCE_HEIGHT` | the size of the fence's content in DIPs |
-| `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr` |
+| `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru`, `it`, `tr` or `pl` |
 
 A to-do list kept in a text file and ticked from the fence (Windows PowerShell 5.1 reads a script
 without a BOM in the ANSI code page: save a script that contains non-ASCII text, such as emoji or
