@@ -117,7 +117,7 @@ def plugin_store(out):
 def store_note_codes(languages, folder=None):
     """The languages whose update card line goes into update.json: the website's, then every
     other language that has a Store notes file in this checkout (docs/store/v2-i18n). Such a
-    language is a display language of the program without pages here (Turkish), and its user
+    language is a display language of the program without pages here (Turkish, Polish), and its user
     asks this file like everybody else when GitHub cannot be reached."""
     codes = [language["code"] for language in languages]
     for path in sorted((folder or ROOT / "docs/store/v2-i18n").glob("*.json")):
