@@ -901,7 +901,7 @@ impl FenceViewState {
             ViewLayout::Details => RowMetrics::details(line_h),
             _ => RowMetrics::list(line_h),
         }
-        .with_icon_size(self.icon_size)
+        .with_icons(self.icon_size, self.spacing)
     }
 
     /// Details header column under a client-pixel point.
