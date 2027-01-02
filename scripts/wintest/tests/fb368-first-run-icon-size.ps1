@@ -4,7 +4,7 @@
 #      默认图标大小 96, its fences and 「桌面」 show 96, and the log says what was read
 #   B  the next start of that configuration, with the desktop back at 中等图标 (48): still 96
 #      (an existing configuration keeps its own size)
-#   C  a size from Ctrl+wheel that no fence takes (57 written to the value): the nearest step, 56
+#   C  a size from Ctrl+wheel (57 written to the value): that size (56, the nearest multiple of 4, until 0.5.7)
 #   D  no saved value: 48
 # A and C fail on a build without the change (48). Works at 100 % and 150 %.
 # The steps set Windows' desktop to 大图标 with Ctrl+Shift+2, end Explorer with the taskbar's own
@@ -150,7 +150,7 @@ PfQuit
 Set-ItemProperty $Bag IconSize 57 -Type DWord
 FirstStart
 $def = (Pf settings get iconSize).Trim()
-Check 'C 57 becomes 56' ($def -eq '56') "settings iconSize: $def; $(LogLine)"
+Check 'C 57 is taken as it is' ($def -eq '57') "settings iconSize: $def; $(LogLine)"
 
 Case 'D no saved value'
 PfQuit
